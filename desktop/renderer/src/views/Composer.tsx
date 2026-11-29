@@ -644,8 +644,8 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
         setAttachments((a) => [...a, { id: newId(), label: basename(f), input: IMAGE_EXT.test(f) ? { type: 'localImage', path: f } : { type: 'file', path: f, name: basename(f) } }])
         continue
       }
-      // Electron 32+ removed File.path; the preload resolves it ('' for in-memory files)
-      const p = window.odex.fs.pathForFile(f)
+      // the page can't see a File's path; the host resolves it ('' for in-memory files)
+      const p = await window.odex.fs.pathForFile(f)
       if (f.type.startsWith('image/')) {
         const url = await fileToDataUrl(f)
         setAttachments((a) => [...a, { id: newId(), label: f.name || 'image', preview: url, input: p ? { type: 'localImage', path: p } : { type: 'image', url, name: f.name } }])

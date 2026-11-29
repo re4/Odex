@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-odex-attach"
+description = "Enables the odex_attach command without any pre-configured scope."
+commands.allow = ["odex_attach"]
+
+[[permission]]
+identifier = "deny-odex-attach"
+description = "Denies the odex_attach command without any pre-configured scope."
+commands.deny = ["odex_attach"]

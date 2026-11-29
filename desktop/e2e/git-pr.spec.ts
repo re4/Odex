@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
-import { addProject, desktopDir, engineReady, launch, startMock, type Launched, type Mock } from './harness'
+import { addProject, closeWindow, desktopDir, engineReady, launch, startMock, type Launched, type Mock } from './harness'
 
 /**
  * Settings → Git / Code review, the GitHub token, and the pull-request flows (badge, inbox, review,
@@ -416,5 +416,5 @@ test('review file buttons open at the first change; detached review window', asy
   await expect(win.getByRole('complementary', { name: 'Side panel' })).toHaveCount(0)
   await win.setViewportSize({ width: 900, height: 700 }).catch(() => {})
   await win.screenshot({ path: path.join(SHOTS, 'review-detached-light.png') })
-  await win.close()
+  await closeWindow(win)
 })

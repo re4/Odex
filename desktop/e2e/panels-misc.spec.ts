@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { addProject, desktopDir, engineReady, launch, startMock, type Launched, type Mock } from './harness'
+import { addProject, closeWindow, desktopDir, engineReady, host, launch, startMock, type Launched, type Mock } from './harness'
 
 // Side panel (+ menu, reorder, layouts), Files (HTML preview, back/forward, recent, agent-edit
 // annotations, image save), Sources save-as, the summary card, "Always allow" rules, MCP server
@@ -62,11 +62,9 @@ async function openSide(page: Page, tab?: string): Promise<void> {
   }
 }
 
-/** Make the next native save / open dialog return `result` (main process stub). */
+/** Make the next native save dialog return `path_` (scripted in the host). */
 async function stubSaveDialog(path_: string): Promise<void> {
-  await L.app.evaluate(({ dialog }, p) => {
-    ;(dialog as any).showSaveDialog = async () => ({ canceled: false, filePath: p })
-  }, path_)
+  await host(L.page, 'setDialog', 'save', [path_])
 }
 
 async function send(page: Page, text: string): Promise<void> {
@@ -120,7 +118,7 @@ test.afterAll(async () => {
 })
 
 test('side panel + menu opens a terminal, a browser tab and a file', async () => {
-  const { page, app, project } = L
+  const { page, project } = L
   await openSide(page, 'Review')
   await side(page).getByRole('button', { name: 'New side panel tab' }).click()
   const menu = page.getByRole('menu')
@@ -140,9 +138,7 @@ test('side panel + menu opens a terminal, a browser tab and a file', async () =>
 
   // File… goes through the native open dialog (stubbed) into the Files tab
   const target = path.join(project, 'README.md')
-  await app.evaluate(({ dialog }, p) => {
-    ;(dialog as any).showOpenDialog = async () => ({ canceled: false, filePaths: [p] })
-  }, target)
+  await host(page, 'setDialog', 'openFiles', [target])
   await side(page).getByRole('button', { name: 'New side panel tab' }).click()
   await page.getByRole('menu').getByRole('menuitem', { name: 'File…' }).click()
   await expect(sideTab(page, 'Files')).toHaveAttribute('aria-selected', 'true')
@@ -308,7 +304,7 @@ test('the Plan tab shows the latest context summary after /compact', async () =>
 })
 
 test('Sources: save as and reveal; images in Files save as too', async () => {
-  const { page, app, project } = L
+  const { page, project } = L
   await openSide(page, 'Sources')
   const row = side(page).getByRole('listitem', { name: 'main.py' })
   await expect(row).toBeVisible()
@@ -321,13 +317,9 @@ test('Sources: save as and reveal; images in Files save as too', async () => {
   expect(fs.readFileSync(dest, 'utf8')).toBe(fs.readFileSync(path.join(project, 'main.py'), 'utf8'))
   await expect(page.getByText(/Saved a copy of main\.py/)).toBeVisible()
   // reveal goes to the OS file manager (stubbed)
-  await app.evaluate(({ shell }) => {
-    ;(globalThis as any).__revealed = []
-    ;(shell as any).showItemInFolder = (p: string) => (globalThis as any).__revealed.push(p)
-  })
   await row.hover()
   await row.getByRole('button', { name: 'Reveal main.py' }).click()
-  await expect.poll(() => app.evaluate(() => (globalThis as any).__revealed as string[])).toEqual([expect.stringMatching(/main\.py$/)])
+  await expect.poll(() => host<string[]>(page, 'recorded', 'reveal')).toEqual([expect.stringMatching(/main\.py$/)])
 
   // image preview → Save as…
   await openSide(page, 'Files')
@@ -384,7 +376,11 @@ test('MCP server instructions reach the model request', async () => {
   await send(page, 'check the mcp instructions')
   await expect(page.getByText('MCP check done.')).toBeVisible()
   const reqs = await mock.requests()
-  const turn = reqs.filter((r) => !r.body?.response_format && JSON.stringify(r.body?.messages ?? []).includes('check the mcp instructions')).pop()
+  // the agent turn's request, not the thread-title request (which quotes the same text and may land after it)
+  const turn = reqs
+    .filter((r) => !r.body?.response_format && JSON.stringify(r.body?.messages ?? []).includes('check the mcp instructions'))
+    .filter((r) => !JSON.stringify(r.body?.messages ?? []).includes('Write a short title'))
+    .pop()
   expect(turn).toBeTruthy()
   const system = JSON.stringify(turn.body.messages.filter((m: any) => m.role === 'system'))
   expect(system).toContain('# MCP server instructions')
@@ -459,12 +455,12 @@ test('memories: suggest from a thread', async () => {
 })
 
 test("the tray tooltip shows today's token usage", async () => {
-  const { app } = L
+  const { page } = L
   // refreshed shortly after each turn (non-zero: this app ran several turns today)
   await expect
-    .poll(async () => app.evaluate(() => (globalThis as any).__odexTray?.tooltip as string | undefined), { timeout: 30_000 })
+    .poll(async () => (await host(page, 'tray'))?.tooltip as string | undefined, { timeout: 30_000 })
     .toMatch(/^Odex — \d+ running.* · (?!0 )[\d.]+[kM]? tokens today$/)
-  const st = await app.evaluate(() => (globalThis as any).__odexTray)
+  const st = await host(page, 'tray')
   expect(st.usageLabel).toMatch(/tokens today$/)
 })
 
@@ -525,8 +521,8 @@ test('Quick Chat opens a small window with a projectless quick chat', async () =
   await qc.waitForLoadState('domcontentloaded')
   expect(qc.url()).toContain('quickchat=1')
   await expect(qc.getByText('Quick chat', { exact: true })).toBeVisible()
-  const sizes = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => ({ url: w.webContents.getURL(), size: w.getSize() })))
-  expect(sizes.find((s) => s.url.includes('quickchat=1'))?.size).toEqual([520, 640])
+  const quick = async () => (await host<Array<{ label: string; width: number; height: number; alwaysOnTop: boolean }>>(page, 'windows')).filter((w: { label: string }) => w.label === 'quickchat')
+  expect((await quick()).map((w) => [w.width, w.height])).toEqual([[520, 640]])
   const box = qc.getByRole('textbox', { name: 'Message' })
   await expect(box).toBeVisible()
   await box.fill('quick hello')
@@ -541,9 +537,7 @@ test('Quick Chat opens a small window with a projectless quick chat', async () =
   await expect(qc.getByRole('complementary', { name: 'Side panel' })).toHaveCount(0)
   // pin on top
   await qc.getByRole('button', { name: 'Keep on top' }).click()
-  await expect
-    .poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('quickchat=1'))?.isAlwaysOnTop()))
-    .toBe(true)
+  await expect.poll(async () => (await quick())[0]?.alwaysOnTop).toBe(true)
   if (SHOTS) {
     for (const theme of ['light', 'dark'] as const) {
       await qc.evaluate((th) => (window as any).odex.settings.set({ theme: th }), theme)
@@ -556,10 +550,9 @@ test('Quick Chat opens a small window with a projectless quick chat', async () =
   // the same shortcut focuses the existing window instead of opening another
   await page.keyboard.press('Control+Alt+N')
   await page.waitForTimeout(500)
-  const count = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().includes('quickchat=1')).length)
-  expect(count).toBe(1)
+  expect((await quick()).length).toBe(1)
   // the main window never picked up quick-chat UI state
   const ui = await page.evaluate(() => JSON.parse(localStorage.getItem('odex.ui') || '{}'))
   expect(ui.sidebarOpen).not.toBe(false)
-  await qc.close()
+  await closeWindow(qc)
 })

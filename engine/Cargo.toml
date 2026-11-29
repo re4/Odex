@@ -23,6 +23,34 @@ members = [
     "exec",
     "cli",
     "mock-vllm",
+    # The desktop app (Tauri shell); lives next to the UI it hosts.
+    "../desktop/src-tauri",
+]
+# Plain `cargo build` / `cargo test` cover the engine. The desktop app is built from desktop/
+# (`npm run build`) or with `-p odex-desktop`; on Linux it needs the GTK/WebKit dev packages.
+default-members = [
+    "protocol",
+    "config",
+    "llm",
+    "context",
+    "apply-patch",
+    "execpolicy",
+    "sandbox",
+    "hooks",
+    "file-search",
+    "git",
+    "mcp-client",
+    "computer-use",
+    "browser-bridge",
+    "comfyui",
+    "automations",
+    "memories",
+    "tools",
+    "core",
+    "app-server",
+    "exec",
+    "cli",
+    "mock-vllm",
 ]
 
 [workspace.package]
@@ -101,3 +129,10 @@ url = "2"
 encoding_rs = "0.8"
 pretty_assertions = "1"
 wildmatch = "2"
+
+# Release builds ship to users: optimize across crates and drop symbols (a smaller, faster binary;
+# the build takes longer).
+[profile.release]
+lto = "thin"
+codegen-units = 8
+strip = true

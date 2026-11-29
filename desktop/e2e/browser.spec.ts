@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
-import { desktopDir, engineReady, launch, startMock, type Launched, type Mock } from './harness'
+import { desktopDir, engineReady, host, launch, startMock, type Launched, type Mock } from './harness'
 
 /**
  * In-app browser: tabs, navigation, the native view following the panel and
@@ -62,12 +62,26 @@ test.afterAll(async () => {
 
 const state = (p: Page) => p.evaluate(() => (window as any).odex.browser.state())
 
-/** Number of fixture pages attached to the main window as native views. */
-function attachedPages(): Promise<number> {
-  return L.app.evaluate(({ BrowserWindow }, host) => {
-    const w = BrowserWindow.getAllWindows()[0]
-    return w.contentView.children.filter((v: any) => v.webContents && !v.webContents.isDestroyed() && v.webContents.getURL().startsWith(host)).length
-  }, base)
+interface TabView {
+  id: string
+  url: string
+  window: string
+  hidden: boolean
+  onScreen: boolean
+}
+
+/** Where the host really put each tab's native view. */
+const views = () => host<TabView[]>(L.page, 'browserViews')
+
+/** The tab showing a fixture page. */
+async function fixtureTab(): Promise<string> {
+  const v = (await views()).filter((t) => t.url.startsWith(base))
+  return (v.find((t) => t.onScreen) ?? v[0]).id
+}
+
+/** Number of fixture pages shown in the main window as native views. */
+async function attachedPages(): Promise<number> {
+  return (await views()).filter((v) => v.onScreen && v.window === 'main' && v.url.startsWith(base)).length
 }
 
 async function shot(name: string): Promise<void> {
@@ -81,11 +95,8 @@ async function scrollSettings(to: 'top' | 'bottom'): Promise<void> {
 
 /** The native page view is not part of page.screenshot(): capture it separately. */
 async function pageShot(name: string): Promise<void> {
-  const b64 = await L.app.evaluate(async ({ webContents }, host) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getURL().startsWith(host))
-    return wc ? (await wc.capturePage()).toPNG().toString('base64') : ''
-  }, base)
-  if (b64) fs.writeFileSync(path.join(shotsDir, `${name}.png`), Buffer.from(b64, 'base64'))
+  const shot = await host<{ data?: string }>(L.page, 'browserCdp', await fixtureTab(), 'Page.captureScreenshot', { format: 'png' })
+  if (shot?.data) fs.writeFileSync(path.join(shotsDir, `${name}.png`), Buffer.from(shot.data, 'base64'))
 }
 
 test('opens a tab, navigates and shows the title in the tab strip', async () => {
@@ -109,7 +120,7 @@ test('opens a tab, navigates and shows the title in the tab strip', async () => 
   await expect.poll(async () => (await state(page)).visible).toBe(true)
   const box = (await page.locator('[data-browser-viewport]').boundingBox())!
   const st = await state(page)
-  const zoom = await L.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor())
+  const zoom = (await page.evaluate(async () => (await (window as any).odex.settings.get()).zoom)) || 1
   expect(Math.abs(st.bounds.x - box.x * zoom)).toBeLessThanOrEqual(2)
   expect(Math.abs(st.bounds.y - box.y * zoom)).toBeLessThanOrEqual(2)
   expect(Math.abs(st.bounds.width - box.width * zoom)).toBeLessThanOrEqual(2)
@@ -129,13 +140,9 @@ test('the native view hides while the command palette or a menu is open', async 
   await expect(palette).toBeHidden()
   await expect.poll(attachedPages).toBe(1)
 
-  // app shortcuts still work while the page has keyboard focus
-  await L.app.evaluate(({ webContents }, host) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getURL().startsWith(host))!
-    wc.focus()
-    wc.sendInputEvent({ type: 'keyDown', keyCode: 'K', modifiers: ['control'] })
-    wc.sendInputEvent({ type: 'keyUp', keyCode: 'K', modifiers: ['control'] })
-  }, base)
+  // app shortcuts still work while the page has keyboard focus: Ctrl+K pressed in the tab
+  // (the host's accelerator handling is driven directly; OS key delivery isn't simulated)
+  expect(await host(L.page, 'browserKey', await fixtureTab(), 0x4b, { ctrl: true })).toBe(true)
   await expect(palette).toBeVisible()
   await expect.poll(attachedPages).toBe(0)
   await page.keyboard.press('Escape')
@@ -171,19 +178,23 @@ test('switching the side panel tab hides the page', async () => {
 })
 
 test('comment mode attaches a page comment to the composer', async () => {
-  const { page, app } = L
+  const { page } = L
   await page.getByRole('button', { name: 'Comment on page' }).click()
   await expect(page.getByText(/Click an element or drag/)).toBeVisible()
-  // click the heading inside the page (real input events into the tab)
-  await app.evaluate(async ({ webContents }, host) => {
-    const wc = webContents.getAllWebContents().find((w) => w.getURL().startsWith(host))!
-    const r = JSON.parse(await wc.executeJavaScript('JSON.stringify(document.querySelector("#hello").getBoundingClientRect())'))
-    const x = Math.round(r.x + 20)
-    const y = Math.round(r.y + r.height / 2)
-    wc.sendInputEvent({ type: 'mouseMove', x, y })
-    wc.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
-    wc.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
-  }, base)
+  // click the heading inside the page (input events into the tab over the DevTools protocol)
+  const tab = await fixtureTab()
+  const r = await host<{ x: number; y: number; height: number }>(
+    page,
+    'browserEval',
+    tab,
+    '(() => { const r = document.querySelector("#hello").getBoundingClientRect(); return { x: r.x, y: r.y, height: r.height } })()',
+  )
+  const x = Math.round(r.x + 20)
+  const y = Math.round(r.y + r.height / 2)
+  await expect.poll(() => host<boolean>(page, 'browserEval', tab, '!!window.__odexPickCancel')).toBe(true)
+  await host(page, 'browserCdp', tab, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+  await host(page, 'browserCdp', tab, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+  await host(page, 'browserCdp', tab, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
   const dialog = page.getByRole('dialog', { name: /Comment on #hello/ })
   await expect(dialog).toBeVisible()
   await expect.poll(attachedPages).toBe(0)
