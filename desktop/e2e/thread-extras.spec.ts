@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { addProject, engineReady, launch, startMock, type Launched, type Mock } from './harness'
+import { addProject, engineReady, host, launch, startMock, type Launched, type Mock } from './harness'
 
 let mock: Mock
 let L: Launched
@@ -116,9 +116,9 @@ test('archive can be undone with Ctrl+Z', async () => {
 })
 
 test('odex://threads/new deep link prefills the composer without sending', async () => {
-  const { app, page } = L
+  const { page } = L
   const before = (await mock.requests()).length
-  await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0].webContents.send('odex:deeplink', url), `odex://threads/new?prompt=${encodeURIComponent('Draft from a link')}`)
+  await host(page, 'deeplink', `odex://threads/new?prompt=${encodeURIComponent('Draft from a link')}`)
   await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Draft from a link')
   await page.waitForTimeout(500)
   expect((await mock.requests()).length).toBe(before)

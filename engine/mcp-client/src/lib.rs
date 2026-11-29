@@ -29,6 +29,7 @@ mod validate;
 pub use error::McpError;
 pub use manager::McpManager;
 pub use naming::{qualify_tool_name, sanitize_name_part, MAX_TOOL_NAME_LEN};
+pub use oauth::{set_token_sealer, TokenSealer};
 pub use schema::sanitize_schema;
 pub use types::{CallToolResult, McpEvent, McpTool};
 pub use validate::validate_arguments;

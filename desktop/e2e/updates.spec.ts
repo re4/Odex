@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { launch, type Launched } from './harness'
 
-// App updates (main/updater.ts) against a local release feed (ODEX_UPDATE_URL): check, download with
+// App updates (src-tauri/src/updater.rs) against a local release feed (ODEX_UPDATE_URL): check, download with
 // SHA-512 verification, the "Update ready" prompt, and checksum failures. Nothing is ever installed.
 // Windows only: the NSIS updater is what ships there; macOS updates need a signed build.
 test.skip(process.platform !== 'win32', 'NSIS updater (Windows)')
@@ -17,7 +17,7 @@ const INSTALLER = `Odex-Setup-${VERSION}-x64.exe`
 
 interface Feed {
   url: string
-  /** LOCALAPPDATA for the app: electron-updater caches downloads under it. */
+  /** LOCALAPPDATA for the app: the updater caches downloads under it. */
   cache: string
   hits: string[]
   close(): void

@@ -1,4 +1,4 @@
-import type { OdexApi } from '../../preload/index'
+import type { OdexApi } from './lib/bridge'
 
 declare global {
   interface Window {

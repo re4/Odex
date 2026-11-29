@@ -92,13 +92,25 @@ fn ok<T: serde::Serialize>(v: T) -> EResult<Value> {
     serde_json::to_value(v).map_err(|e| EngineError::new(error_codes::INTERNAL_ERROR, e.to_string()))
 }
 
-/// Route one request.
+/// Route one request from the stdio client.
 pub async fn dispatch(engine: &Engine, sink: &RpcSink, method: &str, p: Option<Value>) -> EResult<Value> {
+    dispatch_with(engine, &sink.caps, method, p).await
+}
+
+/// Route one request. `caps` receives the client's capabilities on
+/// `initialize`; hosts that link the engine in-process (the desktop app) own
+/// that cell and report it from their [`EventSink`].
+pub async fn dispatch_with(
+    engine: &Engine,
+    caps: &RwLock<ClientCapabilities>,
+    method: &str,
+    p: Option<Value>,
+) -> EResult<Value> {
     use odex_protocol::method as m;
     match method {
         m::INITIALIZE => {
             let ip: InitializeParams = params(p)?;
-            *sink.caps.write().unwrap() = ip.capabilities.clone();
+            *caps.write().unwrap() = ip.capabilities.clone();
             engine.set_secrets(ip.secrets.clone());
             let settings = engine.user_settings();
             ok(InitializeResponse {

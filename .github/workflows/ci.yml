@@ -1,9 +1,11 @@
-# Odex CI: engine (Rust) and desktop (Electron) on Windows (primary), Linux and macOS, plus installers
-# for tags. Only first-party actions plus dtolnay/rust-toolchain and Swatinem/rust-cache are used.
+# Odex CI: engine (Rust) and desktop app (Rust shell + web UI) on Windows (primary), Linux and macOS,
+# plus installers for tags. Only first-party actions plus dtolnay/rust-toolchain and Swatinem/rust-cache are used.
 #
 # Not run here (see docs/PROGRESS.md "Testing"):
 #   * the Notepad computer-use harness (#[ignore]; needs an interactive desktop)
 #   * the real-vLLM smoke suite (engine/core/tests/real_vllm.rs skips unless ODEX_E2E_BASE_URL is set)
+#   * the Playwright e2e suite on Linux and macOS: it drives the UI over the DevTools protocol, which
+#     only WebView2 (Windows) exposes. Those jobs build the app and run its unit tests.
 
 name: CI
 
@@ -25,7 +27,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
-  # Electron and the engine log here instead of the console.
+  # The app and the engine log to files instead of the console.
   ODEX_LOG: warn
 
 jobs:
@@ -74,12 +76,14 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all --check
 
+      # The desktop crate (../desktop/src-tauri) is linted and tested in the desktop job: on Linux it
+      # needs the GTK/WebKit development packages.
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --exclude odex-desktop --all-targets -- -D warnings
 
       - name: cargo test
         # The soak test runs in its own step below so its timing and output stay visible.
-        run: cargo test --workspace -- --skip soak_200_steps_on_4k_window
+        run: cargo test --workspace --exclude odex-desktop -- --skip soak_200_steps_on_4k_window
 
       - name: Context soak test (4,096-token window, 200 steps)
         run: cargo test -p odex-core --test soak -- --nocapture
@@ -105,6 +109,8 @@ jobs:
       - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -121,8 +127,8 @@ jobs:
         working-directory: .
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb bubblewrap
-          # Electron's and bwrap's sandboxes need unprivileged user namespaces (restricted on Ubuntu 24.04).
+          # the OS webview and tray the app links against, plus the agent sandbox
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
 
       - name: Git identity for tests that commit
@@ -131,10 +137,6 @@ jobs:
           git config --global user.name "Odex CI"
           git config --global user.email "ci@odex.invalid"
           git config --global init.defaultBranch main
-
-      - name: Build engine and mock vLLM (used by the e2e tests)
-        working-directory: engine
-        run: cargo build -p odex-engine -p odex-mock-vllm
 
       - name: npm ci
         run: npm ci
@@ -145,11 +147,26 @@ jobs:
       - name: Lint
         run: npm run lint
 
-      - name: Build
-        run: npm run build
+      # Bundles the UI (Vite) and builds the app with it embedded: engine/target/debug/odex(.exe)
+      - name: Build the app
+        run: npm run build:debug
 
-      - name: Playwright e2e (Electron, against the mock vLLM)
+      - name: cargo clippy (desktop crate)
+        working-directory: engine
+        run: cargo clippy -p odex-desktop --all-targets -- -D warnings
+
+      - name: cargo test (desktop crate)
+        working-directory: engine
+        run: cargo test -p odex-desktop
+
+      - name: Build the mock vLLM (used by the e2e tests)
+        if: runner.os == 'Windows'
+        working-directory: engine
+        run: cargo build -p odex-mock-vllm
+
+      - name: Playwright e2e (WebView2 over CDP, against the mock vLLM)
         id: e2e
+        if: runner.os == 'Windows'
         run: |
           platform=$(node -p process.platform)
           args=()
@@ -160,11 +177,7 @@ jobs:
             args+=(--update-snapshots=all)
             echo "bootstrap=true" >> "$GITHUB_OUTPUT"
           fi
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a npx playwright test "${args[@]}"
-          else
-            npx playwright test "${args[@]}"
-          fi
+          npx playwright test "${args[@]}"
 
       - name: Upload Playwright report
         if: failure()
@@ -225,54 +238,48 @@ jobs:
           cache: npm
           cache-dependency-path: desktop/package-lock.json
 
-      - name: Build release engine
-        working-directory: engine
-        run: cargo build --release -p odex-engine
+      - name: Linux prerequisites
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
 
       - name: npm ci
         run: npm ci
 
-      - name: Use the installed Windows SDK for MSIX packaging
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $root = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $kit = Get-ChildItem $root -Directory -Filter '10.*' -ErrorAction SilentlyContinue |
-            Sort-Object { [version]$_.Name } -Descending |
-            Where-Object { Test-Path (Join-Path $_.FullName 'x64\makeappx.exe') } |
-            Select-Object -First 1
-          if ($kit) {
-            "ELECTRON_BUILDER_WINDOWS_KITS_PATH=$(Join-Path $kit.FullName 'x64')" >> $env:GITHUB_ENV
-          } else {
-            Write-Host 'No Windows SDK found; electron-builder downloads its own toolset.'
-          }
-
+      # `tauri build`: bundles the UI, builds the release app (engine linked in) and packages it.
       - name: Build installers
         run: npm run ${{ matrix.script }}
         env:
           # Signing is optional: these are empty unless the repository defines the secrets.
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
-      # latest*.yml and the .blockmap files are what the in-app updater (desktop/main/updater.ts) reads.
+      # latest.yml is what the in-app updater (desktop/src-tauri/src/updater.rs) reads: the installer's
+      # name and SHA-512. Only the Windows build updates itself.
+      - name: Write update metadata
+        if: runner.os == 'Windows'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          installer=$(ls ../engine/target/release/bundle/nsis/*-setup.exe | head -n 1)
+          bash scripts/release-meta.sh "$installer" "$version"
+
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
           name: installers-${{ matrix.os }}
           if-no-files-found: error
           path: |
-            desktop/release/*.exe
-            desktop/release/*.msix
-            desktop/release/*.dmg
-            desktop/release/*.zip
-            desktop/release/*.AppImage
-            desktop/release/*.deb
-            desktop/release/*.blockmap
-            desktop/release/latest*.yml
+            engine/target/release/bundle/nsis/*.exe
+            engine/target/release/bundle/nsis/latest.yml
+            engine/target/release/bundle/dmg/*.dmg
+            engine/target/release/bundle/appimage/*.AppImage
+            engine/target/release/bundle/deb/*.deb
 
   release:
     name: Draft GitHub release

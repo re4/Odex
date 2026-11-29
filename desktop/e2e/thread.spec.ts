@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { addProject, engineReady, launch, startMock, type Launched, type Mock } from './harness'
+import { addProject, engineReady, host, launch, startMock, type Launched, type Mock } from './harness'
 
 let mock: Mock
 let L: Launched
@@ -88,4 +88,39 @@ test('command palette and settings open', async () => {
   await page.keyboard.press('Enter')
   await expect(page.getByRole('heading', { name: 'Models & Endpoints' })).toBeVisible()
   await expect(page.getByText('Mock vLLM')).toBeVisible()
+})
+
+test('the window has no native frame: caption buttons, a draggable title bar, no browser shortcuts', async () => {
+  const { page } = L
+  test.skip(process.platform === 'darwin', 'macOS keeps its native traffic lights')
+  // the buttons sit in the corner the title bar leaves free for them
+  const controls = page.locator('#odex-window-controls')
+  await expect(controls.getByRole('button')).toHaveCount(3)
+  const bar = (await page.locator('.titlebar').first().boundingBox())!
+  const box = (await controls.boundingBox())!
+  expect(box.x + box.width).toBeCloseTo(bar.x + bar.width, 0)
+  expect(box.width).toBeLessThanOrEqual(150)
+  expect(box.height).toBeCloseTo(bar.height, 0)
+
+  // maximize and restore through them
+  const state = () => page.evaluate(() => (window as any).__odexE2E('windows')).then((w: any[]) => w.find((x) => x.label === 'main'))
+  const before = await state()
+  await controls.getByRole('button', { name: 'Maximize' }).click()
+  await expect(controls.getByRole('button', { name: 'Restore' })).toBeVisible()
+  expect((await state()).width).toBeGreaterThan(before.width)
+  await controls.getByRole('button', { name: 'Restore' }).click()
+  await expect(controls.getByRole('button', { name: 'Maximize' })).toBeVisible()
+  await expect.poll(async () => (await state()).width).toBe(before.width)
+
+  // the title bar is a drag region for the OS; its buttons are not
+  const region = (sel: string) => page.evaluate((s) => getComputedStyle(document.querySelector(s)!).getPropertyValue('app-region'), sel)
+  expect(await region('.titlebar')).toBe('drag')
+  expect(await region('.titlebar button')).toBe('no-drag')
+  if (process.platform === 'win32') {
+    const settings = await host(page, 'webviewSettings')
+    // WebView2 turns `app-region: drag` into real title-bar behavior only with this on
+    expect(settings.nonClientRegionSupport).toBe(true)
+    // F5 / Ctrl+R / Ctrl+F / Ctrl+P belong to the app, not to a browser
+    expect(settings.browserAcceleratorKeys).toBe(false)
+  }
 })
