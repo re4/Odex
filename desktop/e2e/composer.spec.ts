@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { addProject, desktopDir, engineReady, launch, startMock, type Launched, type Mock } from './harness'
+import { addProject, closeWindow, desktopDir, engineReady, launch, startMock, type Launched, type Mock } from './harness'
 
 // Composer: attachments (drop / paste / Files-tree drag), the grouped @ menu (folders, skills,
 // MCP resources and prompts), / mid-draft, /plan, worktree branch + environment chips, starter
@@ -150,29 +150,23 @@ test('dropping and pasting real files attaches them by path; Files-tree drags at
   await setRunMode(page, 'Local')
   const notes = path.join(project, 'notes.txt')
   fs.writeFileSync(notes, 'DROP-MARKER-7731 notes for the agent\n')
-  // a real on-disk File (webUtils.getPathForFile can't resolve synthetic `new File()` objects)
+  // A real file drop, dispatched by the browser itself: the webview tells the host a File's path only
+  // for files that were really dropped or pasted, not for `new File()` or an <input> filled by automation.
+  const zone = (await page.locator('.composer').boundingBox())!
+  const at = { x: Math.round(zone.x + zone.width / 2), y: Math.round(zone.y + zone.height / 2) }
   await page.evaluate(() => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.id = 'e2e-file'
-    input.style.display = 'none'
-    document.body.appendChild(input)
+    // keep the dropped File so the paste below can reuse it
+    document.addEventListener('drop', (e) => ((window as any).__e2eDropped = e.dataTransfer?.files[0]), { capture: true, once: true })
   })
-  await page.setInputFiles('#e2e-file', notes)
-  await page.evaluate(() => {
-    const file = (document.getElementById('e2e-file') as HTMLInputElement).files![0]
-    const dt = new DataTransfer()
-    dt.items.add(file)
-    const target = document.querySelector('.composer')!
-    target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }))
-    target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
-  })
+  const cdp = await page.context().newCDPSession(page)
+  const data = { items: [], files: [notes], dragOperationsMask: 1 }
+  for (const type of ['dragEnter', 'dragOver', 'drop'] as const) await cdp.send('Input.dispatchDragEvent', { type, ...at, data })
+  await cdp.detach()
   await expect(page.locator('.composer-attachments .attachment', { hasText: 'notes.txt' })).toHaveCount(1)
   // paste the same file
   await page.evaluate(() => {
-    const file = (document.getElementById('e2e-file') as HTMLInputElement).files![0]
     const dt = new DataTransfer()
-    dt.items.add(file)
+    dt.items.add((window as any).__e2eDropped as File)
     document.querySelector('.composer textarea')!.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }))
   })
   await expect(page.locator('.composer-attachments .attachment', { hasText: 'notes.txt' })).toHaveCount(2)
@@ -373,7 +367,7 @@ test('pop-out windows never write the shared UI state', async () => {
   expect(saved.sidebarOpen).toBe(true)
   expect(saved.sidebarWidth).toBe(280)
   expect(saved.bottomOpen).not.toBe(true)
-  await pop.close()
+  await closeWindow(pop)
   // state leaked by older builds is repaired on load
   await page.evaluate(() => localStorage.setItem('odex.ui', JSON.stringify({ popout: true, sidebarOpen: false, sidebarWidth: 280 })))
   await page.reload()

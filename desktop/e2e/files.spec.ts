@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { addProject, engineReady, launch, startMock, type Launched, type Mock } from './harness'
+import { addProject, engineReady, host, launch, startMock, type Launched, type Mock } from './harness'
 
 // Screenshots for visual checks (light + dark) land here.
 const SHOTS = process.env.ODEX_SHOTS || path.join(os.tmpdir(), 'odex-shots', 'files')
@@ -175,7 +175,7 @@ test('unsaved edits survive a change on disk and saving asks before overwriting'
 })
 
 test('markdown preview, keyboard navigation and the context menu', async () => {
-  const { page, app } = L
+  const { page } = L
   await item(page, 'README.md').click()
   await page.getByRole('button', { name: 'Show preview' }).click()
   await expect(page.locator('.files-md-preview h1')).toHaveText('Demo project')
@@ -201,7 +201,7 @@ test('markdown preview, keyboard navigation and the context menu', async () => {
   await page.getByRole('menuitem', { name: 'Copy relative path' }).click()
   await expect(page.getByText('Relative path copied')).toBeVisible()
   // the clipboard only takes writes while the window has focus (not guaranteed under test)
-  const clip = await app.evaluate(({ clipboard }) => clipboard.readText())
+  const clip = await host<string>(page, 'clipboard')
   if (clip) expect(clip).toBe('src/lib/util.py')
   await item(page, 'main.py').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'Mention in composer' }).click()

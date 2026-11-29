@@ -535,10 +535,10 @@ Use a TOML literal string (single quotes) for Windows paths so you don't have to
 
 Prefer one of these to `api_key` in plain text:
 
-1. **The desktop app's encrypted store.** Keys you enter in Settings → Models & Endpoints, and the GitHub token for PRs, are encrypted with Electron `safeStorage` (DPAPI on Windows, Keychain on macOS, libsecret on Linux) and saved in `~/.odex/secrets.json`. When the engine starts, the desktop decrypts them and passes them in the `initialize` request; a key saved later is pushed to the running engine with `secrets/set`, so it applies without a restart. The engine keeps them in memory only and never writes them to disk or logs. A stored key (`provider:<id>:api_key`) takes precedence over `api_key` and `api_key_env`. On Linux without a keyring, the app refuses to store keys in plain text; use `api_key_env` instead.
+1. **The desktop app's encrypted store.** Keys you enter in Settings → Models & Endpoints, and the GitHub token for PRs, are encrypted by the operating system (DPAPI on Windows, the Keychain on macOS, libsecret on Linux) and saved in `~/.odex/secrets.json`. When the engine starts, the desktop decrypts them and passes them in the `initialize` request; a key saved later is pushed to the running engine with `secrets/set`, so it applies without a restart. The engine keeps them in memory only and never writes them to disk or logs. A stored key (`provider:<id>:api_key`) takes precedence over `api_key` and `api_key_env`. On Linux without a keyring, the app refuses to store keys in plain text; use `api_key_env` instead.
 2. **`api_key_env`.** The engine reads the variable when it loads the config. This is the right choice for `odex-engine exec`, CI and the smoke suite.
 
-MCP OAuth tokens are the exception: the engine stores them itself, in `~/.odex/mcp_tokens.json` (D-022).
+MCP OAuth tokens are stored by the engine itself, in `~/.odex/mcp_tokens.json` (D-022). The desktop app on Windows encrypts that file with DPAPI as well; the headless engine, and the app on macOS and Linux, write it as plain JSON that only your user can read.
 
 ## Other project files
 

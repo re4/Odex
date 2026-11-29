@@ -4,7 +4,7 @@
 
 Odex is a desktop app for agentic coding, MCP tools and PC control. It runs entirely on models you host, such as Qwen3-Coder, GLM, gpt-oss, DeepSeek, Devstral or Kimi-K2, behind [vLLM](https://docs.vllm.ai) or any server that speaks the Chat Completions API. Its context engine keeps long threads working after the model's context window fills up. Nothing leaves your machines: no accounts, no cloud service and no telemetry.
 
-Odex has two parts. A headless Rust engine (`odex-engine`) runs the agent: threads, tools, sandboxing, context management and storage. An Electron + React desktop app talks to it over JSON-RPC on stdio. The same engine also runs headless with `odex-engine exec` for scripts and CI.
+Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing, context management and storage. The desktop app is a small Rust shell (Tauri) that links the engine in-process and shows the React UI in the operating system's own webview (WebView2 on Windows), so there is no bundled browser and no Node.js at runtime. The same engine also runs headless as `odex-engine exec` for scripts and CI.
 
 > **Status:** pre-release. Windows 11 comes first, then macOS and Linux. See [`docs/PROGRESS.md`](docs/PROGRESS.md) for what's done and what's next.
 
@@ -76,41 +76,36 @@ vllm serve Qwen/Qwen3-Coder-30B-A3B-Instruct \
 
 [`docs/vllm-setup.md`](docs/vllm-setup.md) has the command for every preset (GLM, gpt-oss, DeepSeek, Devstral, Kimi-K2, Llama, ...), multi-GPU setups, API keys and remote endpoints, and troubleshooting.
 
-### 2. Build the engine
+### 2. Run the desktop app
 
-You need a current stable Rust toolchain ([rustup](https://rustup.rs)). On Windows, that means the MSVC toolchain with the Visual Studio C++ build tools.
-
-```bash
-cd engine
-cargo build --release -p odex-engine
-```
-
-### 3. Run the desktop app
-
-You need Node.js 22.13 or later (24 LTS recommended).
+You need a current stable Rust toolchain ([rustup](https://rustup.rs)); on Windows, that means the MSVC toolchain with the Visual Studio C++ build tools. Building the UI bundle also needs Node.js 22.13 or later (24 LTS recommended). Node is a build tool here only: nothing of it runs or ships in the app. On Linux, install the webview and tray development packages first (`libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`).
 
 ```bash
 cd desktop
 npm ci
-npm run dev
+npm run dev          # the app with hot reload for the UI
+npm run build        # an optimized binary: engine/target/release/odex(.exe)
 ```
 
-In development, the app uses the newest `odex-engine` build in `engine/target/{debug,release}`. Set `ODEX_ENGINE_PATH` to use a different binary. On first run, onboarding detects `localhost:8000`, lets you pick models for each role, runs Doctor, and asks for a default permission mode and a first project.
+The engine is compiled into the app, so there is nothing else to build or start. On first run, onboarding detects `localhost:8000`, lets you pick models for each role, runs Doctor, and asks for a default permission mode and a first project.
 
-### 4. Check the endpoint (optional)
+### 3. Check the endpoint (optional)
+
+The headless engine binary has the same Doctor:
 
 ```bash
-engine/target/release/odex-engine --base-url http://localhost:8000/v1 doctor
+cd engine && cargo build --release -p odex-engine
+target/release/odex-engine --base-url http://localhost:8000/v1 doctor
 ```
 
 ## CLI
 
-`odex-engine` is the engine the desktop app runs. You can also use it directly.
+`odex-engine` is the engine as a standalone binary (the desktop app links the same code in-process). Use it for scripts and CI.
 
 ```text
 odex-engine [--home <dir>] [--profile <name>] [--base-url <url>] <command>
 
-  app-server   Serve the JSON-RPC protocol on stdio (what the desktop app runs)
+  app-server   Serve the JSON-RPC protocol on stdio (for other front ends)
   exec         Run one task headlessly
   doctor       Check vLLM endpoints and models
   generate-ts  Write the TypeScript protocol bindings
@@ -185,13 +180,13 @@ engine/                 Rust workspace; builds the odex-engine binary
   core/                 The engine: threads, turns, approvals, tools, subagents, storage, rollouts
   app-server/  exec/  cli/
   mock-vllm/            Mock vLLM server for tests (SSE fixtures, faults, max_model_len enforcement); also a mock ComfyUI
-desktop/                Electron + React + TypeScript (electron-vite)
-  main/  preload/       Main process (engine supervisor, windows, tray, terminals, browser) and bridge
-  renderer/             React UI
+desktop/                The desktop app
+  src-tauri/            Rust shell (a member of the engine workspace): hosts the engine in-process, windows,
+                        tray, terminals (ConPTY), in-app browser (WebView2 + CDP), files, secrets, updates
+  renderer/             React + TypeScript UI (bundled by Vite); src/lib/bridge.ts is its link to the shell
   shared-types/         Generated protocol types plus desktop-only types
-  e2e/                  Playwright Electron tests against the mock vLLM
-  scripts/              prepare-engine.mjs (stages the engine binary for packaging)
-  electron-builder.yml  Installer configuration
+  e2e/                  Playwright tests against the mock vLLM (drives the app's webview over CDP)
+  scripts/              release-meta.sh (writes latest.yml for the in-app updater)
 presets/models.toml     Model presets with their vllm serve flags (compiled into the engine)
 docs/                   PARITY, DECISIONS, PROGRESS, config, vllm-setup, research notes
 .github/workflows/      CI
@@ -206,9 +201,10 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-# Desktop: typecheck, lint, then Playwright e2e (needs the engine and mock binaries)
-cargo build -p odex-engine -p odex-mock-vllm      # in engine/
-cd desktop && npm run typecheck && npm run lint && npm run build && npx playwright test
+# Desktop: typecheck, lint, the shell's unit tests, then Playwright e2e (needs the app and mock binaries)
+cargo build -p odex-mock-vllm                     # in engine/
+cd desktop && npm run typecheck && npm run lint && npm run build:debug && npx playwright test
+cd ../engine && cargo test -p odex-desktop
 ```
 
 Opt-in suites cover the Windows computer-use harness (Notepad) and a real vLLM server. [`docs/PROGRESS.md#testing`](docs/PROGRESS.md#testing) lists every suite and how to run it.
@@ -216,28 +212,21 @@ Opt-in suites cover the Windows computer-use harness (Notepad) and a real vLLM s
 ## Packaging
 
 ```bash
-cd engine && cargo build --release -p odex-engine
-cd ../desktop
-npm run dist:win      # NSIS installer + MSIX  -> desktop/release/
-npm run dist:mac      # dmg
-npm run dist:linux    # AppImage + deb
+cd desktop
+npm run dist:win      # NSIS installer  -> engine/target/release/bundle/nsis/
+npm run dist:mac      # dmg + .app      -> engine/target/release/bundle/{dmg,macos}/
+npm run dist:linux    # AppImage + deb  -> engine/target/release/bundle/{appimage,deb}/
 ```
 
-Each `dist*` script stages the release engine into `desktop/build/bin` (`scripts/prepare-engine.mjs`), builds the app and runs electron-builder with [`desktop/electron-builder.yml`](desktop/electron-builder.yml). Builds are unsigned unless you provide signing credentials through the standard electron-builder environment variables. The MSIX identity fields in that file are placeholders until the app has a Partner Center listing. Tagged commits (`v*`) build installers in CI and attach them to a draft GitHub release.
+Each `dist*` script runs `tauri build`: it bundles the UI, compiles the release app with the engine linked in, and packages it as configured in [`desktop/src-tauri/tauri.conf.json`](desktop/src-tauri/tauri.conf.json). The Windows installer is small because it uses the WebView2 runtime that ships with Windows 11 (and downloads it on older systems). Builds are unsigned unless you configure signing (Tauri's `bundle.windows` signing options, or the `APPLE_*` environment variables on macOS). Tagged commits (`v*`) build installers in CI and attach them to a draft GitHub release.
+
+Installing over a 0.1.x (Electron) copy removes that copy first; settings, threads and saved API keys in `~/.odex` carry over.
 
 ### Releases and updates
 
-Installed copies update themselves from the [GitHub releases page](https://github.com/re4/Odex/releases) with [electron-updater](https://www.electron.build/auto-update) ([`desktop/main/updater.ts`](desktop/main/updater.ts)). The app checks the latest release at startup and every 4 hours, downloads a newer version in the background, verifies its SHA-512, and then asks to restart and install it. Settings → About shows the status, has **Check for updates**, and can turn automatic updates off (then a check only offers the download).
+Installed copies on Windows update themselves from the [GitHub releases page](https://github.com/re4/Odex/releases) ([`desktop/src-tauri/src/updater.rs`](desktop/src-tauri/src/updater.rs)). The app checks the latest release at startup and every 4 hours, downloads a newer installer in the background, verifies its SHA-512, and then asks to restart and install it. Settings → About shows the status, has **Check for updates**, and can turn automatic updates off (then a check only offers the download). macOS and Linux builds don't update themselves yet: download new versions from the releases page.
 
-For that to work, a release must carry the update metadata next to the installers:
-
-| Platform | Upload |
-|---|---|
-| Windows | `Odex-Setup-<version>-x64.exe`, its `.blockmap` and `latest.yml` |
-| macOS | the `.zip` (and `.dmg`), their `.blockmap` files and `latest-mac.yml` (updates need a signed build) |
-| Linux | the `.AppImage` / `.deb` and `latest-linux.yml` |
-
-The CI release job uploads all of these. When publishing by hand, upload the files from `desktop/release/`, publish the release (drafts and pre-releases are ignored), and tag it `v<version>` to match `package.json`. The MSIX package is updated by Windows, not by Odex. `ODEX_UPDATE_URL` points the updater at another feed (any folder served over HTTP with `latest.yml` and the installers), for mirrors and tests. Updater logs go to `~/.odex/logs/updater.log`.
+For that to work, a release must carry the update metadata next to the installer: the NSIS installer (`Odex_<version>_x64-setup.exe`) and `latest.yml`, which names the installer and its SHA-512. `desktop/scripts/release-meta.sh <installer> <version>` writes it, and the CI release job runs it and uploads both. When publishing by hand, upload both files, publish the release (drafts and pre-releases are ignored), and tag it `v<version>`. The format is the one 0.1.x used, so those installs update to the native build on their own. `ODEX_UPDATE_URL` points the updater at another feed (any folder served over HTTP with `latest.yml` and the installer), for mirrors and tests. Updater logs go to `~/.odex/logs/updater.log`.
 
 ## Documentation
 

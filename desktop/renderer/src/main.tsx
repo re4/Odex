@@ -1,3 +1,5 @@
+// first: installs `window.odex` (the bridge to the native host) before anything uses it
+import './lib/bridge'
 import { createRoot } from 'react-dom/client'
 import 'highlight.js/styles/github.css'
 import './styles/tokens.css'

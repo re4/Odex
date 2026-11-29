@@ -9,10 +9,11 @@ ChatGPT names or assets in code, UI text or docs; paths are `~/.odex/` and `.ode
 - `engine/` (Rust): `odex-engine app-server` speaks JSON-RPC over stdio. Every method and type is listed in
   `desktop/shared-types/src/generated/methods.ts` (ClientRequestMap = renderer→engine calls,
   ServerNotificationMap, ServerRequestMap) with types in the same folder. Handlers: `engine/core/src/api.rs`.
-- `desktop/` (Electron 44 + React 19 + TS 5.9 + Vite 7 via electron-vite 5, zustand 5, lucide-react icons).
-  - `main/` Electron main process (`index.ts` IPC handlers, `browser.ts`, `terminals.ts`, ...).
-  - `preload/index.ts` exposes `window.odex` (request, on*, settings, secrets, terminals, browser, dialog,
-    shell, fs, win, app).
+- `desktop/` (a Rust shell on the OS webview via Tauri 2 + React 19 + TS + Vite, zustand 5, lucide-react icons).
+  - `src-tauri/src/` the native host in Rust (`ipc.rs` command router, `engine.rs` in-process engine,
+    `browser.rs`, `terminals.rs`, `windows.rs`, ...).
+  - `renderer/src/lib/bridge.ts` exposes `window.odex` (request, on*, settings, secrets, terminals, browser,
+    dialog, shell, fs, win, app) on top of the host's `odex_call` command.
   - `renderer/src/`: `App.tsx`, `store/app.ts` (zustand `useApp`: threads, projects, models, ui, ...),
     `lib/rpc.ts` (`call('method', params)` typed; `toast(text, kind)`), `lib/actions.ts` (createThread,
     sendMessage, promptText, confirmDialog, openSettings, openSidePanel, copy, normalizeBaseUrl, ...),
@@ -37,16 +38,16 @@ ChatGPT names or assets in code, UI text or docs; paths are `~/.odex/` and `.ode
   files wholesale), and keep `cargo clippy --workspace -- -D warnings` and `cargo fmt` clean.
 
 ## Shared files (edit surgically with Edit, re-read first; others are editing too)
-`main/index.ts`, `preload/index.ts`, `renderer/src/store/app.ts`, `renderer/src/lib/actions.ts`,
+`src-tauri/src/ipc.rs`, `renderer/src/lib/bridge.ts`, `renderer/src/store/app.ts`, `renderer/src/lib/actions.ts`,
 `renderer/src/App.tsx`, `styles/*.css`, engine `api.rs` / `registry.rs` / `app-server/src/lib.rs`.
 
 ## Verify
 - `cd desktop && npx tsc --noEmit -p tsconfig.json` and `npx eslint <your files>`. Ignore errors in files
   another agent owns that are mid-edit; fix all errors in yours.
-- Build into YOUR OWN output dir and run Playwright Electron e2e against the mock vLLM:
-  `cd desktop && ODEX_OUT=out-<yourname> npm run build && ODEX_OUT=out-<yourname> npx playwright test e2e/<your>.spec.ts`
-  (bash syntax; in PowerShell set `$env:ODEX_OUT`). Engine binaries must exist:
-  `cd engine && cargo build -p odex-engine -p odex-mock-vllm` (already built; rebuild if you change the engine).
+- Build the app and run the Playwright e2e against the mock vLLM (Windows: the tests drive the webview over CDP):
+  `cd desktop && npm run build:debug && npx playwright test e2e/<your>.spec.ts`
+  (`ODEX_APP_BIN` points the tests at another build of the app). The mock must exist:
+  `cd engine && cargo build -p odex-mock-vllm` (rebuild the app if you change the engine: it is linked in).
 - `desktop/e2e/harness.ts` gives `startMock(rules)`, `launch({ mockUrl, theme })`, `engineReady(page)`,
   `addProject(page, folder)`. See `desktop/e2e/thread.spec.ts` for a working example (mock rules format is
   documented at the top of `engine/mock-vllm/src/rules.rs`; tool names: shell, exec_command, read_file,

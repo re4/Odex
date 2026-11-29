@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-odex-call"
+description = "Enables the odex_call command without any pre-configured scope."
+commands.allow = ["odex_call"]
+
+[[permission]]
+identifier = "deny-odex-call"
+description = "Denies the odex_call command without any pre-configured scope."
+commands.deny = ["odex_call"]
