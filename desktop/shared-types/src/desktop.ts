@@ -1,4 +1,4 @@
-// Shared between the Electron main process and the renderer.
+// Shared between the native host (src-tauri) and the renderer.
 
 /** Desktop-only preferences (engine settings live in ~/.odex/config.toml). */
 export interface DesktopSettings {
@@ -42,7 +42,7 @@ export interface DesktopSettings {
   autoUpdate: boolean
 }
 
-/** App updates (main/updater.ts), pushed to the renderer on `odex:update-state`. */
+/** App updates (src-tauri/src/updater.rs), pushed to the renderer on `odex:update-state`. */
 export interface UpdateState {
   status: 'unsupported' | 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
   currentVersion: string

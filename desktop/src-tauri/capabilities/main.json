@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The windows that host the Odex UI. They may call the host bridge; nothing else is exposed, and in-app browser tabs (browser-*) are not listed.",
+  "webviews": ["main", "popout-*", "quickchat"],
+  "permissions": ["allow-odex-attach", "allow-odex-call"]
+}

@@ -1,6 +1,7 @@
-import { _electron as electron, type ElectronApplication, type Page } from '@playwright/test'
+import { chromium, type Browser, type Page } from '@playwright/test'
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +16,17 @@ function binary(name: string): string {
     const p = path.join(repoDir, 'engine', 'target', profile, `${name}${exe}`)
     if (fs.existsSync(p)) return p
   }
-  throw new Error(`${name} not built: run \`cargo build -p odex-engine -p odex-mock-vllm\` in engine/`)
+  throw new Error(`${name} not built: run \`cargo build -p odex-mock-vllm\` in engine/`)
+}
+
+/** The desktop app binary: `ODEX_APP_BIN`, else the debug or release build (`npm run build:debug` / `npm run build`). */
+function appBinary(): string {
+  if (process.env.ODEX_APP_BIN) return process.env.ODEX_APP_BIN
+  for (const profile of ['debug', 'release']) {
+    const p = path.join(repoDir, 'engine', 'target', profile, `odex${exe}`)
+    if (fs.existsSync(p)) return p
+  }
+  throw new Error('the app is not built: run `npm run build:debug` in desktop/')
 }
 
 export interface MockRule {
@@ -67,12 +78,52 @@ export async function startMock(rules: MockRule[], opts: { maxModelLen?: number;
   }
 }
 
+/** The running app. Its windows are pages of the OS webview's browser, reached over the DevTools protocol. */
+export interface App {
+  process: ChildProcess
+  browser: Browser
+  /** The app's open windows. */
+  windows(): Page[]
+  /** Resolves with the next window the app opens. */
+  waitForEvent(event: 'window'): Promise<Page>
+}
+
 export interface Launched {
-  app: ElectronApplication
+  app: App
   page: Page
   home: string
   project: string
   close(): Promise<void>
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer()
+    srv.once('error', reject)
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address() as net.AddressInfo
+      srv.close(() => resolve(port))
+    })
+  })
+}
+
+const isAppUrl = (url: string) => /^(https?:\/\/tauri\.localhost|tauri:\/\/localhost)/.test(url)
+const isAppWindow = (p: Page) => isAppUrl(p.url())
+
+/**
+ * Call a test hook in the host (`e2e:*` in src-tauri/src/ipc.rs): scripted dialog answers
+ * (`setDialog`), what would have gone to the OS (`recorded`), the tray, the window list, the
+ * clipboard, and the in-app browser's tabs (`browserViews`, `browserEval`, `browserCdp`, `browserKey`).
+ */
+export function host<T = any>(page: Page, cmd: string, ...args: unknown[]): Promise<T> {
+  return page.evaluate(([c, a]) => (window as any).__odexE2E(c, ...(a as unknown[])), [cmd, args] as const) as Promise<T>
+}
+
+/** Close an app window the way the user would (its own close button). */
+export async function closeWindow(page: Page): Promise<void> {
+  const closed = page.waitForEvent('close', { timeout: 10_000 }).catch(() => {})
+  await page.evaluate(() => void (window as any).odex.win.close()).catch(() => {})
+  await closed
 }
 
 /** Launch the built app with an isolated ~/.odex and profile. */
@@ -118,32 +169,85 @@ export async function launch(
     path.join(home, 'desktop.json'),
     JSON.stringify({ onboarded: opts.onboarded ?? true, theme: opts.theme ?? 'light', notifyTurnComplete: 'never', notifyApprovals: false, keepAwake: false, keepRunningInTray: false, reducedMotion: 'on', ...opts.settings }),
   )
-  const app = await electron.launch({
-    args: [path.join(desktopDir, process.env.ODEX_OUT || 'out', 'main', 'index.js')],
+  // the window opens at the size the tests (and the visual baselines) are written for
+  fs.writeFileSync(path.join(home, 'window-state.json'), JSON.stringify({ width: 1280, height: 820 }))
+  const port = await freePort()
+  const proc = spawn(appBinary(), [], {
     env: {
       ...process.env,
       ODEX_HOME: home,
       ODEX_USER_DATA: path.join(root, 'userdata'),
-      ODEX_ENGINE_PATH: process.env.ODEX_ENGINE_BIN || binary('odex-engine'),
       ODEX_E2E: '1',
       ODEX_LOG: 'warn',
+      // The UI runs in the OS webview: Playwright drives it over the DevTools protocol. A test window
+      // is often behind other windows; it must keep rendering there (synthetic input waits for frames).
+      ODEX_WEBVIEW_ARGS: `--remote-debugging-port=${port} --disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding`,
       ...opts.env,
     } as Record<string, string>,
+    stdio: ['ignore', 'ignore', 'pipe'],
   })
-  const page = await app.firstWindow()
-  await page.setViewportSize({ width: 1280, height: 820 }).catch(() => {})
-  await page.waitForFunction(() => (window as any).odex !== undefined)
+  let stderr = ''
+  proc.stderr!.on('data', (d) => (stderr = (stderr + String(d)).slice(-4000)))
+  let exited: number | null | undefined
+  proc.once('exit', (c) => (exited = c))
+  const kill = () => {
+    try {
+      proc.kill()
+    } catch {
+      /* already gone */
+    }
+  }
+  let browser: Browser | undefined
+  const deadline = Date.now() + 45_000
+  while (!browser && Date.now() < deadline) {
+    if (exited !== undefined) throw new Error(`the app exited (${exited}) before its window opened: ${stderr}`)
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`).catch(() => undefined)
+    if (!browser) await new Promise((r) => setTimeout(r, 200))
+  }
+  if (!browser) {
+    kill()
+    throw new Error(`could not attach to the app's webview on port ${port}: ${stderr}`)
+  }
+  const attachedBrowser = browser
+  const context = attachedBrowser.contexts()[0]
+  let page = context.pages().find(isAppWindow)
+  while (!page && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100))
+    page = context.pages().find(isAppWindow)
+  }
+  if (!page) {
+    kill()
+    throw new Error('the app opened no window')
+  }
+  const main = page
+  await main.waitForFunction(() => (window as any).odex !== undefined)
+  const app: App = {
+    process: proc,
+    browser: attachedBrowser,
+    windows: () => context.pages().filter(isAppWindow),
+    waitForEvent: async () => {
+      // a new webview starts at about:blank: hand it over once it is showing the app
+      const opened = await context.waitForEvent('page')
+      await opened.waitForURL((u) => isAppUrl(u.href), { timeout: 30_000 })
+      return opened
+    },
+  }
   return {
     app,
-    page,
+    page: main,
     home,
     project,
     close: async () => {
-      await app.close().catch(() => {})
+      const gone = new Promise<void>((r) => (exited !== undefined ? r() : proc.once('exit', () => r())))
+      // quit like the user would, so the engine stops cleanly; kill only if that hangs
+      await main.evaluate(() => void (window as any).odex.app.quit()).catch(() => {})
+      await Promise.race([gone, new Promise((r) => setTimeout(r, 8000))])
+      if (exited === undefined) kill()
+      await attachedBrowser.close().catch(() => {})
       try {
-        fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+        fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
       } catch {
-        /* the engine may still hold the sqlite file briefly on Windows */
+        /* the webview may still hold its profile briefly on Windows */
       }
     },
   }

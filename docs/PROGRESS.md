@@ -9,7 +9,7 @@ Keep this file current. It is the resume point after a context reset.
 | M0 | Parity audit, monorepo skeleton, protocol crate with TS codegen, config loading, CI | **done**. CI workflow added in M3 (see below) |
 | M1 | vLLM client, tool parsing and fallbacks, resilience, Doctor, presets | **done** |
 | M2 | Engine core loop, tools, rollouts, app-server JSON-RPC, `exec` | **done** |
-| M3 | Electron shell, thread end to end, onboarding, Models & Endpoints | **done** (onboarding, thread, composer, approvals e2e-tested) |
+| M3 | Desktop shell, thread end to end, onboarding, Models & Endpoints | **done** (onboarding, thread, composer, approvals e2e-tested) |
 | M4 | Permissions/approvals UI, sandboxes, exec policy, hooks trust, project trust | **done** (approval cards, `approval_policy`, project `.odex/rules`, Permissions settings, hooks review) |
 | M5 | Context engine tiers, recall, meter and view, soak test | **done** (meter ring, Context view, Context settings, `/compact` e2e) |
 | M6 | Git/worktrees/review/PR/undo, terminal, actions/environments | **done** (review pane, Git/PR panel, hand-off, terminal, project actions/environments editor) |
@@ -17,6 +17,7 @@ Keep this file current. It is the resume point after a context reset.
 | M8 | Subagents, plan, goal, automations, memories, notifications, tray | **done** (plan approval, goal row, Automations + Activity, Memories) |
 | M9 | Computer use, appshots, in-app browser, browser use | **done** (Browser panel, browser + computer-use settings, agent browser e2e) |
 | M10 | Palette, shortcuts, multi-window, packaging, docs | **done** (palette, rebindable shortcuts, find, undo, pop-out windows, deep links, packaging, docs). Stretch goals not started |
+| M11 | Native shell: Electron and the Node runtime replaced by a Rust (Tauri) shell with the engine in-process | **done** on Windows (D-040 to D-044; all desktop e2e tests pass on it). macOS and Linux code paths are written but have not been compiled or run yet |
 
 ## Engine crates
 
@@ -30,7 +31,8 @@ All built and tested on Windows 11. `cargo test --workspace`, `cargo clippy --wo
 - `tools`: tool schemas (codex/extended/minimal/compact), output capping and refs, edit/write ops.
 - `apply-patch`, `execpolicy`, `sandbox`, `hooks`, `file-search`, `git`, `mcp-client`, `computer-use`, `browser-bridge`, `comfyui`, `automations`, `memories`: see each crate's docs.
 - `core`: the engine (threads, turns, approvals, tools, extensions, subagents, background jobs, store, rollouts).
-- `app-server`: JSON-RPC stdio server. `exec`: headless runs. `cli`: the `odex-engine` binary.
+- `app-server`: JSON-RPC stdio server, and the request router the desktop app calls in-process. `exec`: headless runs. `cli`: the `odex-engine` binary.
+- `../desktop/src-tauri` (`odex-desktop`): the desktop app. Not a default member: build it from `desktop/` or with `-p odex-desktop`.
 
 ## Testing
 
@@ -38,14 +40,15 @@ Every suite below runs on Windows 11. CI (`.github/workflows/ci.yml`) runs the d
 
 | Suite | Where | Run | In CI |
 |---|---|---|---|
-| Engine format and lint | `engine/` | `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` | yes |
-| Engine unit and integration tests | each crate's `src/` and `tests/` | `cargo test --workspace` (in `engine/`) | yes |
+| Engine format and lint | `engine/` | `cargo fmt --all --check` and `cargo clippy --workspace --exclude odex-desktop --all-targets -- -D warnings` | yes |
+| Engine unit and integration tests | each crate's `src/` and `tests/` | `cargo test` (in `engine/`; the engine crates are the default members) | yes |
 | Engine end to end | `engine/core/tests/e2e.rs` | `cargo test -p odex-core --test e2e` | yes |
 | Context soak | `engine/core/tests/soak.rs` | `cargo test -p odex-core --test soak -- --nocapture` (~5 s in debug) | yes, own step |
 | Parallel endurance | `engine/core/tests/soak_parallel.rs` | `cargo test -p odex-core --test soak_parallel -- --nocapture` (~30 s) | yes |
 | Headless browser use | `engine/browser-bridge/tests/headless.rs` | part of `cargo test --workspace` | yes |
 | Desktop typecheck and lint | `desktop/` | `npm run typecheck` and `npm run lint` | yes |
-| Desktop e2e (Playwright + Electron) | `desktop/e2e/*.spec.ts` | `npm run build && npx playwright test` | yes (`xvfb-run` on Linux) |
+| Desktop shell lint and unit tests | `desktop/src-tauri/` | `cargo clippy -p odex-desktop --all-targets -- -D warnings` and `cargo test -p odex-desktop` (in `engine/`) | yes |
+| Desktop e2e (Playwright over CDP) | `desktop/e2e/*.spec.ts` | `npm run build:debug && npx playwright test` | Windows only |
 | Notepad computer-use harness | `engine/computer-use/tests/notepad.rs` | `cargo test -p odex-computer-use --test notepad -- --ignored --test-threads=1` | no |
 | Real-vLLM smoke | `engine/core/tests/real_vllm.rs` | `ODEX_E2E_BASE_URL=http://host:8000/v1 cargo test -p odex-core --test real_vllm -- --nocapture --test-threads=1` | no (skips) |
 
@@ -54,7 +57,7 @@ Every suite below runs on Windows 11. CI (`.github/workflows/ci.yml`) runs the d
 - `soak.rs` runs a **4,096-token model through a 200-step task**. It asserts at least 10 compactions, no request over the window, verbatim requirements surviving, and `recall` finding the compacted secret.
 - `soak_parallel.rs` runs three worktree threads on a 32k model in parallel. Each must finish without context errors and stay isolated from the others.
 
-**Desktop e2e.** Build the engine and mock first: `cargo build -p odex-engine -p odex-mock-vllm` in `engine/`. The harness (`desktop/e2e/harness.ts`) starts the mock, launches the built app with an isolated `ODEX_HOME`, and drives it. Set `ODEX_OUT=out-<name>` to build and test from a separate output directory (for parallel runs). Visual baselines live in `desktop/e2e/__screenshots__/<platform>/`. Refresh them with `npx playwright test --update-snapshots`. In CI, a platform without baselines records them instead of failing, and uploads them as the `visual-baselines-<os>` artifact so they can be committed. A failed run uploads `playwright-report/` and `test-results/` (traces).
+**Desktop e2e.** Build the mock (`cargo build -p odex-mock-vllm` in `engine/`) and the app (`npm run build:debug` in `desktop/`; `ODEX_APP_BIN` points the tests at another build, e.g. the release one). The harness (`desktop/e2e/harness.ts`) starts the mock, launches the app with an isolated `ODEX_HOME` and webview profile, and drives its UI through the webview's DevTools protocol (`chromium.connectOverCDP`). That only exists in WebView2, so the suite runs on Windows. What the tests used to do through Electron's main process goes through host test hooks (`host(page, …)`, the `e2e:*` commands in `src-tauri/src/ipc.rs`, enabled by `ODEX_E2E`): scripted dialog answers, a record of what would have gone to the OS, the tray, window list, clipboard, and scripting and input for browser tabs. Visual baselines live in `desktop/e2e/__screenshots__/<platform>/`. Refresh them with `npx playwright test --update-snapshots`. In CI, a platform without baselines records them instead of failing, and uploads them as the `visual-baselines-<os>` artifact so they can be committed. A failed run uploads `playwright-report/` and `test-results/` (traces).
 
 **Notepad computer-use harness.** It needs an interactive Windows desktop, briefly takes focus, and opens and closes its own Notepad and password-box windows without saving. It's gated by `#[ignore]`, so `cargo test --workspace` and CI skip it. Run it from `engine/`: `cargo test -p odex-computer-use --test notepad -- --ignored --test-threads=1`. It covers background screenshots, `ui_tree` search, typing through UI Automation, password-field refusal and the clipboard.
 
@@ -76,13 +79,14 @@ The suite has been verified against `odex-mock-vllm` with a rules file. It has *
 **exec smoke.** `odex-engine --home <empty dir> --base-url http://host:8000/v1 exec "Create hello.txt containing 'hello from odex', then print it with a shell command." --auto-approve` (see `docs/vllm-setup.md`).
 
 **Packaging.**
-- `npm run dist:win` (in `desktop/`, after `cargo build --release -p odex-engine`) produces `desktop/release/Odex-Setup-<version>-x64.exe` (NSIS) and `Odex-<version>-x64.msix`.
-- To check a package, launch `release/win-unpacked/Odex.exe` with a temporary `ODEX_HOME`: the engine should start from `resources/bin` and a terminal should open (node-pty unpacked from the asar).
-- `dist*` also writes `latest.yml` (`latest-mac.yml`, `latest-linux.yml`) and `.blockmap` files; the in-app updater needs them on the GitHub release (README "Releases and updates"). v0.1.0 was published without them, so 0.1.0 installs can't update themselves: users of 0.1.0 install 0.1.1 by hand once.
+- `npm run dist:win` (in `desktop/`) produces `engine/target/release/bundle/nsis/Odex_<version>_x64-setup.exe`. There is no MSIX any more (D-031 is superseded).
+- To check a build without installing it, launch `engine/target/release/odex.exe` with a temporary `ODEX_HOME` and `ODEX_USER_DATA`: the engine should report ready and a terminal should open.
+- `scripts/release-meta.sh <installer> <version>` writes `latest.yml`; the in-app updater needs it on the GitHub release next to the installer (README "Releases and updates"). v0.1.0 was published without it, so 0.1.0 installs can't update themselves: users of 0.1.0 install a newer version by hand once.
+- The installer's upgrade step for 0.1.x (Electron) installs (`src-tauri/windows/hooks.nsh`) has **not been run**: the build machine has 0.1.2 installed and in use. Try it on a spare machine or VM before the first native release.
 
 ## Desktop e2e coverage
 
-`desktop/e2e/` (128 tests: 127 pass on Windows, 1 opt-in screenshot test skips): onboarding, composer (drag-drop, grouped `@` mentions, `/` mid-draft, branch/environment chips, starter prompts), goal pause/resume/edit, model-change warnings, rollback/redo, `/status` and `/doctor`, Mermaid, lightbox, Ask Odex, Git settings and PR flows against a fake GitHub, environments/worktree retention/move-to-worktree, background sessions, side-panel layout, HTML preview, summary card, always-allow rules, MCP instructions, Quick Chat, thread end to end, approvals (exec escalation), plan mode, `/compact`, terminal, `!cmd`, edit and resend, find, project actions, undo, deep links, review pane (stage/revert/comment, hunks, big diffs, hand-off), files and editor, browser panel and agent browser use, MCP/skills/plugins/hooks, all settings panels with persistence, automations and Activity, app updates against a local release feed (check, background download, checksum failure, the restart prompt; Windows only), and visual snapshots of home and thread in light and dark.
+`desktop/e2e/` (129 tests: 128 pass on Windows against the native app, debug and release builds, 1 opt-in screenshot test skips; the visual snapshots still match the baselines recorded from the Electron build): onboarding, composer (drag-drop, grouped `@` mentions, `/` mid-draft, branch/environment chips, starter prompts), goal pause/resume/edit, model-change warnings, rollback/redo, `/status` and `/doctor`, Mermaid, lightbox, Ask Odex, Git settings and PR flows against a fake GitHub, environments/worktree retention/move-to-worktree, background sessions, side-panel layout, HTML preview, summary card, always-allow rules, MCP instructions, Quick Chat, thread end to end, approvals (exec escalation), plan mode, `/compact`, terminal, `!cmd`, edit and resend, find, project actions, undo, deep links, review pane (stage/revert/comment, hunks, big diffs, hand-off), files and editor, browser panel and agent browser use, MCP/skills/plugins/hooks, all settings panels with persistence, automations and Activity, app updates against a local release feed (check, background download, checksum failure, the restart prompt; Windows only), and visual snapshots of home and thread in light and dark.
 
 ## Parity
 
@@ -91,9 +95,10 @@ A full audit of every keep/adapt/add row in `docs/PARITY.md` (205 rows) found 70
 ## Next
 
 1. Run the real-vLLM smoke suite and Doctor once a server is reachable, then mark the `vllm serve` commands in `docs/vllm-setup.md` as tested.
-2. Push to GitHub so CI runs for the first time (Linux/macOS sandbox, Electron and visual baselines have only run here on Windows), then commit the Linux and macOS baselines from the CI artifacts.
-3. Replace the packaging placeholders (MSIX identity, deb maintainer) and add signing secrets.
-4. Stretch goals (PROMPT §1): SSH remote projects, `/ide-context`, thread sections, permanent worktree projects.
+2. Push to GitHub so CI runs for the first time. The native shell has only been built and run on Windows: expect to fix compile errors in its macOS and Linux paths (`#[cfg(not(windows))]` in `desktop/src-tauri`), then try the app there by hand (there is no e2e on those platforms).
+3. Run the installer's 0.1.x upgrade step on a spare machine (see Packaging).
+4. Add signing (Windows certificate, Apple credentials).
+5. Stretch goals (PROMPT §1): SSH remote projects, `/ide-context`, thread sections, permanent worktree projects.
 
 ## Known issues / gaps
 
@@ -104,9 +109,11 @@ A full audit of every keep/adapt/add row in `docs/PARITY.md` (205 rows) found 70
 
 - The real vLLM endpoint provided for testing (on the developer's LAN) was unreachable from the build machine: a full-tunnel VPN routed LAN traffic into the tunnel. Everything so far is tested against the mock. Run `odex-engine --base-url http://<host>:<port>/v1 doctor` and the real-vLLM smoke suite once a server is reachable.
 - The restricted-token sandbox doesn't isolate the network (D-017). Some tools that spawn children inside the sandbox (e.g. node `child_process`) fail with EPERM; the engine offers a retry without the sandbox.
-- MCP OAuth tokens are stored in a JSON file in `~/.odex`, not via `safeStorage` (D-022).
-- Linux/macOS sandbox and computer-use paths are compile-checked only (no runtime test on this machine). CI is the first place they run: the Linux job installs bubblewrap and lifts Ubuntu's unprivileged-userns restriction for bwrap, headless Chrome and Electron.
+- MCP OAuth tokens (`~/.odex/mcp_tokens.json`) are encrypted with DPAPI by the desktop app on Windows; the headless engine, and the app on macOS/Linux, still write plain JSON (D-022).
+- Linux/macOS sandbox and computer-use paths are compile-checked only (no runtime test on this machine). CI is the first place they run: the Linux job installs bubblewrap and lifts Ubuntu's unprivileged-userns restriction for bwrap and headless Chrome.
+- Native shell on macOS/Linux: not compiled yet (see Next). Known gaps there by design: no self-update, agent browser use goes through the engine's headless browser instead of the in-app tabs (WebKit has no DevTools protocol), dropped non-image files can't be attached by path, and API keys saved by the Electron build must be re-entered.
+- Windows: the caption buttons are drawn by the UI, so hovering Maximize doesn't show the Windows 11 snap-layout flyout (Win+Z and dragging to a screen edge still work).
+- In a browser tab, the keys Odex handles (F5, Ctrl+R, F12, Alt+Left/Right and the app shortcuts forwarded to the UI) are tested through the handler, not through real key presses.
 - Fixed: the extractive fallback summary could grow the context (it copied every user message, up to 4,000 chars each). It is now bounded (D-036) and covered by a unit test.
 - PR flows (create/view/comment) aren't e2e-tested: they need network and the `gh` CLI. OAuth sign-in for MCP HTTP servers isn't e2e-tested either (no OAuth test server).
 - `[notifications]` in config.toml is unused (the desktop keeps those settings in `desktop.json`), and so are `wire_api = "responses"`, `tool_call_format` and `tokenizer_path`. All are documented as reserved in `docs/config.md`.
-- MSIX on this machine (Windows 11 build 26300): electron-builder's downloaded `makeappx.exe` (both the default winCodeSign 2.6.0 bundle and the 26100 kits bundle) fails to start ("side-by-side configuration is incorrect", reported as `spawn UNKNOWN`). Building with `ELECTRON_BUILDER_WINDOWS_KITS_PATH="C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64"` works, and CI sets this automatically when an SDK is installed. NSIS isn't affected.

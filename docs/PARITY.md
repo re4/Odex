@@ -147,7 +147,7 @@ Status lives in `docs/PROGRESS.md`. A row that is "keep" is done only when it is
 
 | Feature | Decision | Reason / notes | MS |
 |---|---|---|---|
-| Terminal tabs per thread, scoped to cwd/worktree | keep | node-pty + xterm.js | M6 |
+| Terminal tabs per thread, scoped to cwd/worktree | keep | portable-pty (ConPTY) in the Rust shell + xterm.js | M6 |
 | Multiple terminals at once | keep | | M6 |
 | Ctrl+` toggle, Ctrl+J bottom panel, Ctrl+L clear | keep | | M6 |
 | Default terminal location (bottom / right) | keep | | M6 |
@@ -327,7 +327,7 @@ Status lives in `docs/PROGRESS.md`. A row that is "keep" is done only when it is
 |---|---|---|---|
 | Appshots (capture window + accessible text) with a hotkey | keep | PROMPT §9 | M9 |
 | Multi-window, per-window state | keep | | M10 |
-| In-app updates | adapt | electron-updater against GitHub Releases (`desktop/main/updater.ts`): background check and download, SHA-512 check, then a prompt to restart and install; Settings → About; opt-out. Unsigned Windows builds update; macOS needs signing; MSIX is updated by Windows (D-039) | M10 |
+| In-app updates | adapt | Against GitHub Releases (`desktop/src-tauri/src/updater.rs`): background check and download, SHA-512 check, then a prompt to restart and install; Settings → About; opt-out. Windows builds update themselves; macOS and Linux don't yet (D-039, D-044) | M10 |
 | `/feedback` with log upload | cut | No telemetry. "Open logs folder" instead | — |
 | Codex Micro, Voice, Pets, Sites, Dots, Space, Remote control | cut | PROMPT Cut | — |
 | Profile / insight cards / referrals / rate limits / sign-in | cut | PROMPT Cut | — |

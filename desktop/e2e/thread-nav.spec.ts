@@ -2,7 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { addProject, engineReady, launch, startMock, type Launched, type Mock, type MockRule } from './harness'
+import { addProject, engineReady, host, launch, startMock, type Launched, type Mock, type MockRule } from './harness'
 
 // Goal pause/resume/edit, model warnings, Activity "Running", fork to a worktree,
 // roll back, redo, recent-thread shortcuts, /status /doctor /memories, the
@@ -125,7 +125,7 @@ test('/status shows thread id, model, endpoint, server version and token usage',
   await dlg.getByRole('button', { name: 'Copy thread id' }).click()
   await expect(page.getByText('Thread id copied')).toBeVisible()
   // the clipboard only takes writes while the window has focus (not guaranteed under test)
-  const clip = await L.app.evaluate(({ clipboard }) => clipboard.readText())
+  const clip = await host<string>(page, 'clipboard')
   if (clip) expect(clip).toBe(t1)
   await page.keyboard.press('Escape')
   await expect(dlg).toBeHidden()
@@ -169,7 +169,7 @@ test('a mermaid block renders as a diagram (light and dark)', async () => {
 })
 
 test('chat images open in a lightbox with zoom and save', async () => {
-  const { page, app, home } = L
+  const { page, home } = L
   const dataUrl = await page.evaluate(() => {
     const c = document.createElement('canvas')
     c.width = 640
@@ -204,9 +204,7 @@ test('chat images open in a lightbox with zoom and save', async () => {
   await lb.getByRole('button', { name: /Fit/ }).click()
   await shots(page, 'lightbox')
   const target = path.join(home, 'saved-image.png')
-  await app.evaluate(({ dialog }, p) => {
-    ;(dialog as any).showSaveDialog = async () => ({ canceled: false, filePath: p })
-  }, target)
+  await host(page, 'setDialog', 'save', [target])
   await lb.getByRole('button', { name: 'Save' }).click()
   await expect.poll(() => fs.existsSync(target)).toBe(true)
   expect(fs.readFileSync(target).subarray(1, 4).toString()).toBe('PNG')

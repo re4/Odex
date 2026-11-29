@@ -50,6 +50,11 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   font-size: var(--font-size-sm);
 }
+/* The bar spans the window's top edge: keep its buttons clear of the caption buttons (Windows / Linux),
+   as the title bar does. */
+:root:not([data-platform='darwin']) .lightbox-bar {
+  padding-right: 150px;
+}
 .lightbox-bar .icon-btn,
 .lightbox-bar .btn {
   color: #e6e7ec;

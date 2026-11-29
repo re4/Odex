@@ -1,0 +1,456 @@
+//! The engine, linked in-process.
+//!
+//! The Electron build ran `odex-engine app-server` as a child process and
+//! spoke JSON-RPC over its stdio. Here the engine is a library: requests are
+//! plain function calls on its own Tokio runtime, notifications arrive as
+//! values, and "restart" rebuilds the engine (dropping its runtime stops every
+//! task and child it owns, like killing the old process did).
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use odex_core::{Engine, EngineOptions, EventSink};
+use odex_protocol::ClientCapabilities;
+
+use crate::hub::{CallError, CallResult};
+use crate::{desktop, notify, secrets, tray, windows, Desktop};
+
+/// Name prefix of the engine runtime's worker threads.
+pub const THREAD_PREFIX: &str = "odex-engine";
+
+static LAST_PANIC: Mutex<Option<String>> = Mutex::new(None);
+
+/// Called by the panic hook for panics on engine threads.
+pub fn note_panic(message: String) {
+    if let Ok(mut g) = LAST_PANIC.try_lock() {
+        *g = Some(message);
+    }
+}
+
+struct Running {
+    engine: Engine,
+    handle: tokio::runtime::Handle,
+    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    caps: Arc<RwLock<ClientCapabilities>>,
+    background: CancellationToken,
+}
+
+struct Status {
+    state: &'static str,
+    error: Option<String>,
+    init: Value,
+}
+
+pub struct EngineHost {
+    status: Mutex<Status>,
+    running: RwLock<Option<Arc<Running>>>,
+    /// Serializes start/stop/restart.
+    lifecycle: tokio::sync::Mutex<()>,
+    notifications: mpsc::UnboundedSender<(String, Value)>,
+    forwarder_rx: Mutex<Option<mpsc::UnboundedReceiver<(String, Value)>>>,
+}
+
+/// The engine's view of the desktop client.
+struct DesktopSink {
+    caps: Arc<RwLock<ClientCapabilities>>,
+    tx: mpsc::UnboundedSender<(String, Value)>,
+}
+
+#[async_trait]
+impl EventSink for DesktopSink {
+    fn notify(&self, method: &str, params: Value) {
+        let _ = self.tx.send((method.to_string(), params));
+    }
+
+    async fn request(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        server_request(method, params).await
+    }
+
+    fn capabilities(&self) -> ClientCapabilities {
+        self.caps.read().unwrap().clone()
+    }
+}
+
+impl Default for EngineHost {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::unbounded_channel();
+        Self {
+            status: Mutex::new(Status { state: "stopped", error: None, init: Value::Null }),
+            running: RwLock::new(None),
+            lifecycle: tokio::sync::Mutex::new(()),
+            notifications: tx,
+            forwarder_rx: Mutex::new(Some(rx)),
+        }
+    }
+}
+
+impl EngineHost {
+    pub fn state(&self) -> &'static str {
+        self.status.lock().unwrap().state
+    }
+
+    /// `{state, error, init}` as the UI expects it.
+    pub fn info(&self) -> Value {
+        let s = self.status.lock().unwrap();
+        json!({ "state": s.state, "error": s.error, "init": s.init })
+    }
+
+    fn set_state(&self, d: &Desktop, state: &'static str) {
+        self.status.lock().unwrap().state = state;
+        d.hub.emit("odex:engine-state", &self.info());
+        if state == "ready" {
+            tray::schedule_usage_refresh(500);
+        }
+    }
+
+    /// Forward engine notifications to the windows. They are drained in
+    /// batches, so a burst of streaming deltas costs one message per window.
+    pub fn spawn_forwarder(&self) {
+        let Some(mut rx) = self.forwarder_rx.lock().unwrap().take() else { return };
+        tauri::async_runtime::spawn(async move {
+            let mut batch: Vec<(String, Value)> = Vec::new();
+            while let Some(first) = rx.recv().await {
+                batch.push(first);
+                while batch.len() < 512 {
+                    match rx.try_recv() {
+                        Ok(m) => batch.push(m),
+                        Err(_) => break,
+                    }
+                }
+                let d = desktop();
+                let out: Vec<Value> =
+                    batch.drain(..).filter_map(|(method, params)| on_notification(&d, method, params)).collect();
+                d.hub.emit_many("odex:notification", &out);
+            }
+        });
+    }
+
+    /// Build the engine and initialize it. Failures end in the `failed` state.
+    pub async fn start(&self) {
+        let _guard = self.lifecycle.lock().await;
+        self.start_locked().await;
+    }
+
+    async fn start_locked(&self) {
+        let d = desktop();
+        if self.running.read().unwrap().is_some() {
+            return;
+        }
+        self.status.lock().unwrap().error = None;
+        self.set_state(&d, "starting");
+        let caps = Arc::new(RwLock::new(ClientCapabilities::default()));
+        let sink = Arc::new(DesktopSink { caps: caps.clone(), tx: self.notifications.clone() });
+        let built = tokio::task::spawn_blocking(move || -> anyhow::Result<Running> {
+            let runtime =
+                tokio::runtime::Builder::new_multi_thread().enable_all().thread_name(THREAD_PREFIX).build()?;
+            let engine = Engine::new(EngineOptions { home: odex_config::OdexHome::resolve(), profile: None })?;
+            engine.set_sink(sink);
+            let background = {
+                let _enter = runtime.enter();
+                engine.start_background(true)
+            };
+            Ok(Running {
+                engine,
+                handle: runtime.handle().clone(),
+                runtime: Mutex::new(Some(runtime)),
+                caps,
+                background,
+            })
+        })
+        .await;
+        let running = match built {
+            Ok(Ok(r)) => Arc::new(r),
+            Ok(Err(e)) => return self.fail(&d, format!("{e:#}")),
+            Err(e) => return self.fail(&d, e.to_string()),
+        };
+        *self.running.write().unwrap() = Some(running);
+        let init = self
+            .request(
+                "initialize",
+                json!({
+                    "clientInfo": { "name": "odex-desktop", "version": env!("CARGO_PKG_VERSION") },
+                    "capabilities": {
+                        "approvals": true,
+                        // the in-app browser speaks CDP through WebView2 (Windows); elsewhere the
+                        // engine drives its own headless browser
+                        "browser": cfg!(windows),
+                        "elicitation": true,
+                        "secrets": true,
+                    },
+                    "secrets": secrets::all(),
+                }),
+            )
+            .await;
+        match init {
+            Ok(v) => {
+                self.status.lock().unwrap().init = v;
+                self.set_state(&d, "ready");
+            }
+            Err(e) => {
+                self.shutdown(Duration::from_millis(500)).await;
+                self.fail(&d, e.message);
+            }
+        }
+    }
+
+    fn fail(&self, d: &Desktop, error: String) {
+        tracing::error!("engine failed to start: {error}");
+        self.status.lock().unwrap().error = Some(error);
+        self.set_state(d, "failed");
+    }
+
+    /// Stop the engine: interrupt turns, fail what the UI was asked, drop the runtime.
+    pub async fn stop(&self) {
+        let _guard = self.lifecycle.lock().await;
+        self.shutdown(Duration::from_millis(2500)).await;
+        self.set_state(&desktop(), "stopped");
+    }
+
+    pub async fn restart(&self) {
+        let _guard = self.lifecycle.lock().await;
+        self.shutdown(Duration::from_millis(2500)).await;
+        self.set_state(&desktop(), "stopped");
+        self.start_locked().await;
+    }
+
+    async fn shutdown(&self, grace: Duration) {
+        let Some(running) = self.running.write().unwrap().take() else { return };
+        let _ = tokio::task::spawn_blocking(move || teardown(running, grace)).await;
+    }
+
+    /// Stop from the main thread while the app exits.
+    pub fn stop_blocking(&self) {
+        if let Some(running) = self.running.write().unwrap().take() {
+            teardown(running, Duration::from_millis(2500));
+        }
+        self.status.lock().unwrap().state = "stopped";
+    }
+
+    /// Call an engine method.
+    pub async fn request(&self, method: &str, params: Value) -> CallResult {
+        let running = self.running.read().unwrap().clone().ok_or_else(|| CallError::new("engine is not running"))?;
+        let method = method.to_string();
+        let r = running.clone();
+        let task = running
+            .handle
+            .spawn(async move { odex_app_server::dispatch_with(&r.engine, &r.caps, &method, Some(params)).await });
+        match task.await {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => Err(CallError { message: e.message, code: Some(e.code) }),
+            Err(e) if e.is_panic() => {
+                let detail = LAST_PANIC.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+                Err(CallError::new(format!(
+                    "The engine hit an internal error ({}). Details are in ~/.odex/logs/engine.log; restart the engine if it keeps failing.",
+                    detail.lines().next().unwrap_or("panic")
+                )))
+            }
+            Err(_) => Err(CallError::new("engine stopped")),
+        }
+    }
+}
+
+fn teardown(running: Arc<Running>, grace: Duration) {
+    running.background.cancel();
+    for rt in running.engine.threads.lock().unwrap_or_else(|e| e.into_inner()).values() {
+        odex_core::turn::interrupt(rt);
+    }
+    // whoever the engine was waiting on in the UI can stop waiting
+    if let Some(d) = crate::try_desktop() {
+        d.server.fail_all(&d, "engine stopped");
+    }
+    // let interrupted turns record their state before their tasks are dropped
+    std::thread::sleep(Duration::from_millis(150));
+    let runtime = running.runtime.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(rt) = runtime {
+        rt.shutdown_timeout(grace);
+    }
+}
+
+// ------------------------------------------------------------- notifications
+
+/// Host-side effects of an engine notification. Returns what to forward to the UI.
+fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Value> {
+    match method.as_str() {
+        "openUrl" => {
+            let source = params.get("source").and_then(Value::as_str).unwrap_or("");
+            // dev-server URLs printed by agent processes open in the browser panel only when enabled
+            if source == "devServer" && !d.settings.bool("openDevServerUrls") {
+                return None;
+            }
+            let url = params.get("url").and_then(Value::as_str).unwrap_or("");
+            if params.get("target").and_then(Value::as_str) == Some("external") && is_http(url) {
+                crate::shell::open_external(url);
+            }
+        }
+        "thread/updated" | "thread/started" => {
+            if let Some(t) = params.get("thread") {
+                let id = t.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let status = t.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = ["name", "preview"]
+                    .iter()
+                    .filter_map(|k| t.get(*k).and_then(Value::as_str))
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("Thread")
+                    .to_string();
+                let archived = t.get("archived").and_then(Value::as_bool).unwrap_or(false);
+                let mut threads = d.threads.lock().unwrap();
+                if archived {
+                    threads.remove(&id);
+                } else {
+                    threads.insert(id, crate::ThreadStatus { status, name });
+                }
+                drop(threads);
+                tray::schedule_refresh();
+            }
+        }
+        "thread/deleted" | "thread/archived" => {
+            if let Some(id) = params.get("threadId").and_then(Value::as_str) {
+                d.threads.lock().unwrap().remove(id);
+                tray::schedule_refresh();
+            }
+        }
+        "turn/completed" => {
+            tray::schedule_usage_refresh(2000);
+            let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or("").to_string();
+            let pref = d.settings.str("notifyTurnComplete");
+            if pref == "always" || (pref == "background" && !windows::any_focused(d)) {
+                let failed = params.pointer("/turn/status").and_then(Value::as_str) == Some("failed");
+                let name = d
+                    .threads
+                    .lock()
+                    .unwrap()
+                    .get(&thread_id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "Thread".into());
+                notify::show(d, if failed { "Turn failed" } else { "Turn complete" }, &name, Some(thread_id));
+            }
+        }
+        _ => {}
+    }
+    Some(json!({ "method": method, "params": params }))
+}
+
+pub fn is_http(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+// ------------------------------------------------------------ server requests
+
+struct PendingRequest {
+    method: String,
+    params: Value,
+    tx: oneshot::Sender<Result<Value, String>>,
+}
+
+/// Requests the engine made of the user (approvals, elicitations) that are
+/// still open. They are kept here, not only broadcast, so a window that opens
+/// later can still show and answer them.
+#[derive(Default)]
+pub struct ServerRequests {
+    next: AtomicU64,
+    pending: Mutex<HashMap<u64, PendingRequest>>,
+}
+
+impl ServerRequests {
+    async fn ask(&self, d: &Arc<Desktop>, method: &str, params: Value) -> anyhow::Result<Value> {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(id, PendingRequest { method: method.to_string(), params: params.clone(), tx });
+        d.hub.emit("odex:server-request", &json!({ "id": id, "method": method, "params": params }));
+        // nobody to ask: open the main window (it picks the request up when it loads)
+        windows::ensure_main(d);
+        match rx.await {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => Err(anyhow::anyhow!(e)),
+            Err(_) => Err(anyhow::anyhow!("request cancelled")),
+        }
+    }
+
+    /// The UI answered request `id`.
+    pub fn respond(&self, d: &Desktop, id: u64, result: Value, error: Option<String>) {
+        let Some(p) = self.pending.lock().unwrap().remove(&id) else { return };
+        let _ = p.tx.send(match error {
+            Some(e) if !e.is_empty() => Err(e),
+            _ => Ok(result),
+        });
+        // other windows can drop their copy of the prompt
+        d.hub.emit("odex:server-request-resolved", &id);
+    }
+
+    /// Open requests, oldest first (for a window that just loaded).
+    pub fn open(&self) -> Vec<Value> {
+        let p = self.pending.lock().unwrap();
+        let mut ids: Vec<&u64> = p.keys().collect();
+        ids.sort();
+        ids.into_iter().map(|id| json!({ "id": id, "method": p[id].method, "params": p[id].params })).collect()
+    }
+
+    pub fn fail_all(&self, d: &Desktop, reason: &str) {
+        let drained: Vec<(u64, PendingRequest)> = self.pending.lock().unwrap().drain().collect();
+        for (id, p) in drained {
+            let _ = p.tx.send(Err(reason.to_string()));
+            d.hub.emit("odex:server-request-resolved", &id);
+        }
+    }
+}
+
+/// A request from the engine: answered here, or by the user in the UI.
+async fn server_request(method: &str, params: Value) -> anyhow::Result<Value> {
+    let d = desktop();
+    match method {
+        "browser/execute" => Ok(d.browser.execute(&d, params).await),
+        "terminal/read" => Ok(d.terminals.read_for_agent(&params)),
+        "secrets/store" => {
+            let key = params.get("key").and_then(Value::as_str).unwrap_or("");
+            secrets::set(key, params.get("value").and_then(Value::as_str))?;
+            Ok(json!({}))
+        }
+        "approval/request" => {
+            if d.settings.bool("notifyApprovals") && !windows::any_focused(&d) {
+                let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = d
+                    .threads
+                    .lock()
+                    .unwrap()
+                    .get(&thread_id)
+                    .map(|t| t.name.clone())
+                    .unwrap_or_else(|| "A thread is waiting for you".into());
+                notify::show(&d, "Approval needed", &name, Some(thread_id));
+            }
+            d.server.ask(&d, method, params).await
+        }
+        _ => d.server.ask(&d, method, params).await,
+    }
+}
+
+// ----------------------------------------------------------------- kill switch
+
+static KILL_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// Engage, release or toggle the kill switch (stops computer and browser use).
+pub async fn toggle_kill_switch(d: &Arc<Desktop>, force: Option<bool>) {
+    let on = force.unwrap_or(!d.kill_switch.load(Ordering::SeqCst));
+    d.kill_switch.store(on, Ordering::SeqCst);
+    d.browser.set_kill_switch(d, on);
+    if !KILL_BUSY.swap(true, Ordering::SeqCst) {
+        let _ = d.engine.request("computerUse/killSwitch", json!({ "engaged": on })).await;
+        KILL_BUSY.store(false, Ordering::SeqCst);
+        // a toggle that raced with the request above wins
+        let now = d.kill_switch.load(Ordering::SeqCst);
+        if now != on {
+            let _ = d.engine.request("computerUse/killSwitch", json!({ "engaged": now })).await;
+        }
+    }
+    d.hub.emit("odex:kill-switch", &d.kill_switch.load(Ordering::SeqCst));
+    tray::schedule_refresh();
+}
