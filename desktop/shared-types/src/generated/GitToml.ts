@@ -19,4 +19,9 @@ commit_prompt?: string | null,
 /**
  * Extra instructions appended to the pull-request draft prompt.
  */
-pr_prompt?: string | null, };
+pr_prompt?: string | null, 
+/**
+ * Seconds between background checks of threads' open pull requests (default 300, at
+ * least 60; `0` turns them off).
+ */
+pr_poll_secs?: number | null, };

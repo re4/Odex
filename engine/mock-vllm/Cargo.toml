@@ -9,6 +9,11 @@ license.workspace = true
 name = "odex-mock-vllm"
 path = "src/main.rs"
 
+# test helper: a stand-in for the ssh client (desktop e2e, remote windows)
+[[bin]]
+name = "odex-fake-ssh"
+path = "src/fake_ssh.rs"
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true

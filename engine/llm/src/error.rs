@@ -72,6 +72,9 @@ static MAX_TOKENS_TOO_LARGE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)'?max_(?:completion_)?tokens'?(?: or '?max_completion_tokens'?)? is too large").unwrap()
 });
 static PROMPT_LEN: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)prompt \(length (\d+)\) is longer than").unwrap());
+// The Responses API: "The engine prompt length 5000 exceeds the max_model_len 4096."
+static ENGINE_PROMPT_LEN: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)prompt length (\d+) exceeds").unwrap());
+static MAX_MODEL_LEN: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)exceeds the max_model_len (\d+)").unwrap());
 
 /// Recognize vLLM / OpenAI-style context-length errors in an HTTP 400 body.
 pub fn parse_overflow(body: &str) -> Option<Overflow> {
@@ -82,14 +85,18 @@ pub fn parse_overflow(body: &str) -> Option<Overflow> {
         || lower.contains("is longer than the maximum")
         || (lower.contains("too large") && lower.contains("max_tokens"))
         || lower.contains("exceeds the model's")
+        || lower.contains("exceeds the max_model_len")
         || lower.contains("cannot be greater than max_model_len");
     if !looks {
         return None;
     }
     let num = |re: &Regex| re.captures(body).and_then(|c| c.get(1)).and_then(|m| m.as_str().parse::<u32>().ok());
-    let mut max_context = num(&MAX_CTX);
+    let mut max_context = num(&MAX_CTX).or_else(|| num(&MAX_MODEL_LEN));
     let requested = num(&TOTAL).or_else(|| num(&REQUESTED));
-    let prompt_tokens = num(&IN_MESSAGES).or_else(|| num(&INPUT_TOKENS)).or_else(|| num(&PROMPT_LEN));
+    let prompt_tokens = num(&IN_MESSAGES)
+        .or_else(|| num(&INPUT_TOKENS))
+        .or_else(|| num(&PROMPT_LEN))
+        .or_else(|| num(&ENGINE_PROMPT_LEN));
     let mut max_tokens_only = MAX_TOKENS_TOO_LARGE.is_match(body);
     if let Some(c) = MAX_TOKENS_GT.captures(body) {
         // max_tokens alone exceeds the window
@@ -207,6 +214,14 @@ mod tests {
         let o = parse_overflow(body).unwrap();
         assert_eq!(o.prompt_tokens, Some(5000));
         assert!(!o.max_tokens_only);
+    }
+
+    #[test]
+    fn responses_api_format() {
+        let body = r#"{"error":{"message":"The engine prompt length 5000 exceeds the max_model_len 4096. Please reduce prompt.","type":"invalid_request_error","param":"input","code":400}}"#;
+        let o = parse_overflow(body).unwrap();
+        assert_eq!((o.max_context, o.prompt_tokens), (Some(4096), Some(5000)));
+        assert!(!o.max_tokens_only, "the prompt itself is too long");
     }
 
     #[test]

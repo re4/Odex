@@ -775,6 +775,40 @@ statusCheckRollup,comments,reviews,commits,createdAt,mergedAt,closedAt,mergedBy"
     Ok(Some(pr_from_rest(&pr, &diff, &issue_comments, &reviews, &review_comments, &commits, &runs, &statuses)))
 }
 
+/// A pull request's state and checks only: what a thread's badge shows. No diff, comments,
+/// reviews or commits, so it is cheap enough to poll (three REST requests, or one `gh` call).
+pub async fn status(cwd: &Path, number: u32, cfg: &GithubConfig) -> Result<Option<PullRequest>> {
+    if cfg.use_gh().await {
+        const FIELDS: &str =
+            "number,title,state,url,isDraft,statusCheckRollup,headRefName,baseRefName,mergedAt,closedAt";
+        let num = number.to_string();
+        let args = vec!["pr", "view", num.as_str(), "--json", FIELDS];
+        let out = cfg.gh(cwd).args(&args).output().await?;
+        if !out.success() {
+            let err = out.stderr_str();
+            if err.contains("no pull requests found") || err.contains("Could not resolve to a PullRequest") {
+                return Ok(None);
+            }
+            return Err(crate::cmd::command_error("gh", args.join(" "), cwd, &out));
+        }
+        let view: Value = serde_json::from_slice(&out.stdout).map_err(|e| GitError::Parse(e.to_string()))?;
+        return Ok(Some(pr_from_gh(&view, "", &Value::Null)));
+    }
+    let api = cfg.api(origin_repo(cwd).await?)?;
+    let pr = match api.get(&format!("/pulls/{number}")).await {
+        Ok(v) => v,
+        Err(GitError::Http { status: 404, .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let sha = s(&pr["head"]["sha"]);
+    let (runs, statuses) = tokio::join!(
+        api.get_or_null(format!("/commits/{sha}/check-runs?per_page=100")),
+        api.get_or_null(format!("/commits/{sha}/status")),
+    );
+    let none = Value::Null;
+    Ok(Some(pr_from_rest(&pr, "", &none, &none, &none, &none, &runs, &statuses)))
+}
+
 fn list_item_from_rest(p: &Value) -> PrListItem {
     let state = if p["merged_at"].is_string() {
         "merged".to_string()
@@ -1312,6 +1346,17 @@ mod tests {
         assert_eq!(pr.checks[0].id.as_deref(), Some("55"));
         assert_eq!(summarize_checks(&pr.checks), (Some("failure".into()), 1));
         assert!(view(&repo.path, Some(404), &cfg).await.unwrap().is_none());
+
+        // the badge only: state and checks in three requests, with nothing else fetched
+        let before = gh.hits.lock().unwrap().len();
+        let badge = status(&repo.path, 7, &cfg).await.unwrap().expect("pr 7");
+        assert_eq!((badge.number, badge.state.as_str(), badge.title.as_str()), (7, "open", "Add run()"));
+        assert_eq!(summarize_checks(&badge.checks), (Some("failure".into()), 1));
+        assert!(badge.files.is_empty() && badge.review_comments.is_empty());
+        let asked: Vec<String> = gh.hits.lock().unwrap()[before..].iter().map(|h| h.path.clone()).collect();
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(asked.iter().all(|p| p.ends_with("/pulls/7") || p.contains("/commits/abc123/")), "{asked:?}");
+        assert!(status(&repo.path, 404, &cfg).await.unwrap().is_none());
 
         // submit a review with an event and inline comments
         let comments = vec![ReviewComment {

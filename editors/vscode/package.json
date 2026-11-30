@@ -1,0 +1,39 @@
+{
+  "name": "odex-ide-context",
+  "displayName": "Odex IDE context",
+  "description": "Tells Odex which file, selection and tabs this editor window shows, for threads with /ide-context turned on.",
+  "version": "0.1.0",
+  "publisher": "odex",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "odex.ideContext.status",
+        "title": "Odex: Show IDE context status"
+      }
+    ],
+    "configuration": {
+      "title": "Odex",
+      "properties": {
+        "odex.home": {
+          "type": "string",
+          "default": "",
+          "description": "Odex's home folder, when it is not ~/.odex (the same folder as ODEX_HOME). Reports are written to its ide/ subfolder."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

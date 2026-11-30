@@ -717,6 +717,13 @@ async fn run_turn(
     let main = engine.main_model(&t0);
     let vision = main.as_ref().map(|h| h.model.capabilities.vision).unwrap_or(false);
     let mut user_msg = build_user_message(engine, &t0, &input, vision).await;
+    // what the editor shows, for a message the user typed (`/ide-context`)
+    if t0.ide_context && !opts.synthetic && mode != TurnMode::Review {
+        if let Some(ctx) = crate::ide_context::for_thread(engine, &t0) {
+            let text = crate::ide_context::render(&ctx, Path::new(&t0.cwd));
+            user_msg.content.insert(0, ContentPart::Text { text: format!("{text}\n\n") });
+        }
+    }
     if let Some(h) = &opts.hidden_context {
         user_msg.content.insert(0, ContentPart::Text { text: format!("{h}\n\n") });
     }

@@ -137,6 +137,28 @@ mod tests {
         assert_eq!(p.match_model("deepseek-ai/DeepSeek-V3.1-Terminus").unwrap().id, "deepseek-v3_1");
         assert_eq!(p.match_model("mistralai/Devstral-Small-2507").unwrap().id, "devstral");
         assert_eq!(p.match_model("Qwen/Qwen3-VL-8B-Instruct").unwrap().id, "qwen3-vl");
+        // newer families: the more specific preset wins over the family's older one
+        for (model, preset) in [
+            ("thinkingmachines/Inkling-2-Small", "inkling"),
+            ("thinkingmachines/Inkling-2-Mini", "inkling"),
+            ("thinkingmachines/Inkling-NVFP4", "inkling"),
+            ("google/gemma-4-31B-it", "gemma-4"),
+            ("moonshotai/Kimi-K3", "kimi-k3"),
+            ("moonshotai/Kimi-K3.1-Pro", "kimi-k3"),
+            ("moonshotai/Kimi-K2.7-Code", "kimi-k2-thinking"),
+            ("zai-org/GLM-5.3-Flash", "glm-5_3"),
+            ("zai-org/GLM-5.1", "glm-4_7"),
+            ("MiniMaxAI/MiniMax-M3", "minimax-m3"),
+            ("MiniMaxAI/MiniMax-M3.1-Flash", "minimax-m3_1"),
+            ("MiniMaxAI/MiniMax-M2.7", "minimax-m2"),
+            ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "deepseek-v4_1"),
+            ("deepseek-ai/DeepSeek-V4-Flash-0731", "deepseek-v4"),
+            ("tencent/Hy4-FP8", "hy4"),
+        ] {
+            assert_eq!(p.match_model(model).unwrap().id, preset, "{model}");
+        }
+        assert_eq!(p.get("inkling").unwrap().settings.tool_call_format.as_deref(), Some("inkling"));
+        assert_eq!(p.get("deepseek-v4").unwrap().settings.tool_call_format.as_deref(), Some("deepseek_v4"));
         assert!(p.match_model("totally-unknown").is_none());
         assert!(p.generic().is_some());
         // every preset has serve flags with prefix caching

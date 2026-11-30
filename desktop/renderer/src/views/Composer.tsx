@@ -5,6 +5,7 @@ import {
   Boxes,
   Brain,
   ChevronDown,
+  Code2,
   Cpu,
   FileText,
   Folder,
@@ -23,7 +24,7 @@ import {
   SquareSlash,
   X,
 } from 'lucide-react'
-import type { FileMatch, GitBranch as GitBranchInfo, McpPromptInfo, McpServerStatus, PermissionMode, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
+import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
 import { isRunning, useApp, type Attachment } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
@@ -113,6 +114,54 @@ function grouped(groups: Array<[string, MenuItem[]]>): MenuItem[] {
 }
 
 const appLabel = (w: WindowInfo) => w.app.replace(/\.exe$/i, '')
+
+/** What the IDE chip says about the editor's report. */
+function ideLabel(ctx: IdeContext | null): string {
+  if (!ctx) return 'No editor'
+  const file = ctx.activeFile ? basename(ctx.activeFile) : ctx.editor || 'Editor'
+  const sel = ctx.selection
+  return sel ? `${file}:${sel.startLine === sel.endLine ? sel.startLine : `${sel.startLine}-${sel.endLine}`}` : file
+}
+
+/**
+ * IDE context toggle (`/ide-context`). Shown while it is on, and also (dimmed) while an editor
+ * with this folder open is reporting, so the feature can be found without knowing the command.
+ */
+export function IdeChip({ threadId, cwd }: { threadId: string | null; cwd?: string }) {
+  const on = useApp((s) => (threadId ? !!s.threads[threadId]?.thread.ideContext : s.ui.newThreadIdeContext))
+  const [ctx, setCtx] = useState<IdeContext | null>(null)
+  useEffect(() => {
+    if (!threadId && !cwd) return setCtx(null)
+    let alive = true
+    const load = () =>
+      call('ide/context', threadId ? { threadId } : { cwd })
+        .then((r) => alive && setCtx(r.context ?? null))
+        .catch(() => alive && setCtx(null))
+    void load()
+    // the editor's state changes as the user works in it: follow it closely only while it is used
+    const timer = setInterval(() => void load(), on ? 3000 : 20000)
+    window.addEventListener('focus', load)
+    return () => {
+      alive = false
+      clearInterval(timer)
+      window.removeEventListener('focus', load)
+    }
+  }, [threadId, cwd, on])
+  if (!on && !ctx) return null
+  const title = on
+    ? ctx
+      ? `IDE context is on: each message includes what ${ctx.editor || 'your editor'} shows.\nActive file: ${ctx.activeFile ?? 'none'}${ctx.selection ? `\nSelection: lines ${ctx.selection.startLine}-${ctx.selection.endLine}` : ''}${ctx.openFiles.length ? `\nOpen files: ${ctx.openFiles.length}` : ''}\nClick to turn off.`
+      : 'IDE context is on, but no editor with this folder open is reporting. Install the Odex IDE context extension in your editor. Click to turn off.'
+    : `${ctx?.editor || 'An editor'} has this folder open. Click to include its active file, selection and open files with each message (/ide-context).`
+  return (
+    <button className={`chip ${on ? 'active' : ''}`} data-chip="ide" aria-pressed={on} title={title} onClick={() => void A.setIdeContext(threadId, !on)}>
+      <Code2 size={13} />
+      <span className="ellipsis" style={{ maxWidth: 160 }}>
+        {on ? ideLabel(ctx) : 'IDE'}
+      </span>
+    </button>
+  )
+}
 
 /** Ring showing how full the context window is. */
 export function ContextRing({ threadId }: { threadId: string }) {
@@ -1055,6 +1104,7 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
           <button className={`chip ${planNext ? 'active' : ''}`} title="Plan first (Shift+Tab)" aria-pressed={planNext} onClick={() => setPlanNext((p) => !p)}>
             <ListChecks size={13} /> Plan
           </button>
+          <IdeChip threadId={threadId ?? null} cwd={threadId ? undefined : (project?.folders[project.primary] ?? project?.folders[0])} />
           <span className="spacer" />
           {threadId && <ContextRing threadId={threadId} />}
           {running && !canSend ? (

@@ -26,6 +26,7 @@ import { ImageLightbox } from '@/components/ImageLightbox'
 import { DoctorHost } from '@/views/DoctorModal'
 import { UpdatePrompt } from '@/views/UpdatePrompt'
 import { handleDeepLink } from '@/lib/deeplinks'
+import { REMOTE_HOST } from '@/lib/remote'
 
 function applyTheme(): void {
   const s = useApp.getState().settings
@@ -141,11 +142,16 @@ function TitleBar() {
         <img src="./odex-mark.svg" width={16} height={16} alt="" onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')} />
         Odex
       </div>
+      {REMOTE_HOST && (
+        <span className="badge accent no-drag" data-remote-host={REMOTE_HOST} title={`This window works on ${REMOTE_HOST} over SSH: its projects, threads, commands and models are that machine's.`}>
+          SSH: {REMOTE_HOST}
+        </span>
+      )}
       <div className="title ellipsis">{ui.view === 'thread' && thread ? thread.name || thread.preview || 'New thread' : ''}</div>
       <div className="spacer" />
       {engine.state !== 'ready' && (
         <span className={`badge ${engine.state === 'failed' ? 'danger' : 'warning'} no-drag`} title={engine.error ?? ''}>
-          engine {engine.state}
+          {REMOTE_HOST ? (engine.state === 'failed' ? 'not connected' : 'connecting') : `engine ${engine.state}`}
         </span>
       )}
       <button className={`icon-btn ${ui.bottomOpen ? 'active' : ''}`} aria-label="Toggle terminal panel" title="Toggle bottom panel (Ctrl+J)" onClick={() => setUi({ bottomOpen: !ui.bottomOpen })}>
@@ -342,9 +348,9 @@ export function App() {
       <TitleBar />
       {engine.state === 'failed' && (
         <div className="banner danger" role="alert">
-          <span className="grow selectable">The Odex engine is not running: {engine.error}</span>
+          <span className="grow selectable">{REMOTE_HOST ? `Not connected to ${REMOTE_HOST}: ${engine.error}` : `The Odex engine is not running: ${engine.error}`}</span>
           <button className="btn btn-sm" onClick={() => void window.odex.restartEngine()}>
-            Restart engine
+            {REMOTE_HOST ? 'Reconnect' : 'Restart engine'}
           </button>
         </div>
       )}

@@ -16,3 +16,10 @@ chrono.workspace = true
 [dev-dependencies]
 pretty_assertions.workspace = true
 axum.workspace = true
+
+# A stand-in for the GitHub CLI: tests put it first on PATH as `gh` (tests/gh_cli.rs).
+[[bin]]
+name = "odex-fake-gh"
+path = "tests/support/fake_gh.rs"
+test = false
+doc = false

@@ -3,7 +3,9 @@
 //! elsewhere. Decrypted values only ever reach the in-process engine.
 //!
 //! Values written by the Electron builds (`enc:`, Chromium's OSCrypt format)
-//! are still readable on Windows and are re-encrypted on first load.
+//! are still readable and are re-encrypted on first load: with DPAPI on
+//! Windows, with the key Chromium kept in the Keychain or libsecret elsewhere
+//! (see [`oscrypt`]).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -276,7 +278,7 @@ mod platform {
     /// `Local State`; older values are plain DPAPI blobs.
     pub fn decrypt_legacy(blob: &[u8]) -> Option<Vec<u8>> {
         use aes_gcm::aead::{Aead, KeyInit};
-        use aes_gcm::{Aes256Gcm, Nonce};
+        use aes_gcm::Aes256Gcm;
         if !blob.starts_with(b"v10") {
             return dpapi(blob, false);
         }
@@ -285,7 +287,8 @@ mod platform {
         }
         let key = legacy_key()?;
         let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
-        cipher.decrypt(Nonce::from_slice(&blob[3..15]), &blob[15..]).ok()
+        let nonce: [u8; 12] = blob[3..15].try_into().ok()?;
+        cipher.decrypt(&nonce.into(), &blob[15..]).ok()
     }
 
     fn legacy_key() -> Option<Vec<u8>> {
@@ -303,7 +306,7 @@ mod platform {
     mod tests {
         use super::*;
         use aes_gcm::aead::{Aead, KeyInit};
-        use aes_gcm::{Aes256Gcm, Nonce};
+        use aes_gcm::Aes256Gcm;
 
         /// Opt-in check against this machine's real `~/.odex/secrets.json` (read only; prints
         /// counts, never values): `cargo test -p odex-desktop -- --ignored real_profile`.
@@ -362,7 +365,7 @@ mod platform {
             let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
             let mut blob = b"v10".to_vec();
             blob.extend(nonce);
-            blob.extend(cipher.encrypt(Nonce::from_slice(&nonce), b"sk-from-electron".as_ref()).unwrap());
+            blob.extend(cipher.encrypt(&nonce.into(), b"sk-from-electron".as_ref()).unwrap());
             assert_eq!(decrypt_legacy(&blob).unwrap(), b"sk-from-electron");
 
             // a tampered value is rejected, not returned as garbage
@@ -451,8 +454,188 @@ mod platform {
         fetch(value.strip_prefix(PREFIX)?)
     }
 
-    /// Electron `safeStorage` values can't be read without Chromium's key derivation: re-enter them.
-    pub fn decrypt_legacy(_blob: &[u8]) -> Option<Vec<u8>> {
-        None
+    /// Names the Electron build may have registered its storage key under.
+    const LEGACY_APPS: [&str; 4] = ["Odex", "odex", "odex-desktop", "Electron"];
+
+    /// Passwords Chromium may have derived the key for `blob` from.
+    #[cfg(target_os = "macos")]
+    fn legacy_passwords(_blob: &[u8]) -> Vec<Vec<u8>> {
+        // the Keychain item "<app> Safe Storage" (macOS may ask to allow reading it, once)
+        LEGACY_APPS
+            .iter()
+            .filter_map(|app| {
+                let out = Command::new("security")
+                    .args(["find-generic-password", "-w", "-s", &format!("{app} Safe Storage")])
+                    .stderr(Stdio::null())
+                    .output()
+                    .ok()?;
+                out.status
+                    .success()
+                    .then(|| String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').as_bytes().to_vec())
+            })
+            .filter(|p| !p.is_empty())
+            .collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn legacy_passwords(blob: &[u8]) -> Vec<Vec<u8>> {
+        // `v10`: Chromium's fixed password. `v11`: a password kept in the keyring under the
+        // app's name; the fixed one is tried last for profiles made without a keyring.
+        let mut out: Vec<Vec<u8>> = Vec::new();
+        if blob.starts_with(b"v11") {
+            for app in LEGACY_APPS {
+                let found =
+                    Command::new("secret-tool").args(["lookup", "application", app]).stderr(Stdio::null()).output();
+                if let Ok(o) = found {
+                    if o.status.success() && !o.stdout.is_empty() {
+                        out.push(o.stdout);
+                    }
+                }
+            }
+        }
+        out.push(super::oscrypt::LINUX_V10_PASSWORD.to_vec());
+        out
+    }
+
+    /// Electron `safeStorage` values: Chromium OSCrypt under a key derived from a password in
+    /// the Keychain (macOS) or libsecret (Linux). `None` when the key is gone: re-enter the value.
+    pub fn decrypt_legacy(blob: &[u8]) -> Option<Vec<u8>> {
+        let rounds = if cfg!(target_os = "macos") { super::oscrypt::MAC_ROUNDS } else { super::oscrypt::LINUX_ROUNDS };
+        legacy_passwords(blob).iter().find_map(|password| super::oscrypt::decrypt(blob, password, rounds))
+    }
+}
+
+/// Chromium OSCrypt as Electron's `safeStorage` used it on macOS and Linux: a `v10` / `v11`
+/// tag, then AES-128-CBC (IV: sixteen spaces, PKCS#7 padding) under
+/// PBKDF2-HMAC-SHA1(password, "saltysalt", rounds, 16 bytes). Compiled on every platform so the
+/// decoder is tested wherever the tests run; only macOS and Linux call it.
+#[allow(dead_code)] // each platform uses its own part
+mod oscrypt {
+    use aes::cipher::{Block, BlockCipherDecrypt, KeyInit};
+    use sha1::{Digest, Sha1};
+
+    pub const MAC_ROUNDS: u32 = 1003;
+    pub const LINUX_ROUNDS: u32 = 1;
+    /// What Chromium on Linux uses when there is no keyring (`v10`).
+    pub const LINUX_V10_PASSWORD: &[u8] = b"peanuts";
+    const SALT: &[u8] = b"saltysalt";
+    const BLOCK: usize = 16;
+
+    fn sha1(parts: &[&[u8]]) -> [u8; 20] {
+        let mut h = Sha1::new();
+        for p in parts {
+            h.update(p);
+        }
+        h.finalize().into()
+    }
+
+    fn hmac_sha1(key: &[u8], message: &[&[u8]]) -> [u8; 20] {
+        let mut k = [0u8; 64];
+        if key.len() > 64 {
+            k[..20].copy_from_slice(&sha1(&[key]));
+        } else {
+            k[..key.len()].copy_from_slice(key);
+        }
+        let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+        let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+        let mut inner: Vec<&[u8]> = vec![&ipad];
+        inner.extend_from_slice(message);
+        let inner = sha1(&inner);
+        sha1(&[&opad, &inner])
+    }
+
+    /// PBKDF2-HMAC-SHA1 for a 16-byte key (one output block is enough).
+    pub fn derive_key(password: &[u8], rounds: u32) -> [u8; BLOCK] {
+        let mut u = hmac_sha1(password, &[SALT, &1u32.to_be_bytes()]);
+        let mut t = u;
+        for _ in 1..rounds.max(1) {
+            u = hmac_sha1(password, &[&u]);
+            for (a, b) in t.iter_mut().zip(u.iter()) {
+                *a ^= b;
+            }
+        }
+        let mut key = [0u8; BLOCK];
+        key.copy_from_slice(&t[..BLOCK]);
+        key
+    }
+
+    /// Decrypt a `v10` / `v11` value. `None` unless the result is what a saved key looks like:
+    /// a wrong password yields noise, and about one time in 256 noise has valid padding.
+    pub fn decrypt(blob: &[u8], password: &[u8], rounds: u32) -> Option<Vec<u8>> {
+        let data = blob.strip_prefix(b"v10").or_else(|| blob.strip_prefix(b"v11"))?;
+        if data.is_empty() || data.len() % BLOCK != 0 {
+            return None;
+        }
+        let cipher = aes::Aes128::new(&derive_key(password, rounds).into());
+        let mut out = Vec::with_capacity(data.len());
+        let mut previous = [b' '; BLOCK];
+        for chunk in data.chunks(BLOCK) {
+            let mut block = Block::<aes::Aes128>::try_from(chunk).ok()?;
+            cipher.decrypt_block(&mut block);
+            out.extend(block.iter().zip(previous.iter()).map(|(a, b)| a ^ b));
+            previous.copy_from_slice(chunk);
+        }
+        let pad = *out.last()? as usize;
+        if pad == 0 || pad > BLOCK || !out[out.len() - pad..].iter().all(|b| *b as usize == pad) {
+            return None;
+        }
+        out.truncate(out.len() - pad);
+        let text = std::str::from_utf8(&out).ok()?;
+        (!text.is_empty() && text.chars().all(|c| !c.is_control())).then_some(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn unhex(s: &str) -> Vec<u8> {
+            hex::decode(s).unwrap()
+        }
+
+        fn tagged(tag: &[u8], cipher_hex: &str) -> Vec<u8> {
+            [tag, &unhex(cipher_hex)].concat()
+        }
+
+        // Reference values from other implementations: keys from Python's
+        // hashlib.pbkdf2_hmac, ciphertexts from `openssl enc -aes-128-cbc`.
+        #[test]
+        fn keys_match_pbkdf2_hmac_sha1() {
+            assert_eq!(hex::encode(derive_key(b"peanuts", 1)), "fd621fe5a2b402539dfa147ca9272778");
+            assert_eq!(hex::encode(derive_key(b"mac-keychain-pw", 1003)), "834051a5801d3ffc3cb3b11c07605666");
+            assert_eq!(hex::encode(derive_key(b"", 1)), "d0d0ec9c7d77d43ac54187fa4818d17f");
+        }
+
+        #[test]
+        fn reads_what_electron_wrote_on_linux_and_macos() {
+            let linux = tagged(b"v10", "e719891f21752254e7ce297559fef0bb204b02beb75fed913e57d4b33f33bf39");
+            assert_eq!(decrypt(&linux, LINUX_V10_PASSWORD, LINUX_ROUNDS).unwrap(), b"sk-from-electron-linux");
+            // a keyring password (`v11`) is the same scheme
+            let v11 = [b"v11".as_slice(), &linux[3..]].concat();
+            assert_eq!(decrypt(&v11, LINUX_V10_PASSWORD, LINUX_ROUNDS).unwrap(), b"sk-from-electron-linux");
+            // macOS: 1003 rounds; this plaintext spans three blocks
+            let mac = tagged(
+                b"v10",
+                "41906dabd7b779b4edaa64f098321ea49c06bbe762f3927eccca8119c30424091b554466071c55612d8e71213020ad52",
+            );
+            assert_eq!(decrypt(&mac, b"mac-keychain-pw", MAC_ROUNDS).unwrap(), b"sk-from-electron-mac-0123456789ab");
+            // a value that fills its last block gets a whole block of padding
+            let full = tagged(b"v10", "0b9cf0a6eee9cf1aaac601b85ca37cf9848f6a150b749c98d2881c0fa9453f76");
+            assert_eq!(decrypt(&full, LINUX_V10_PASSWORD, LINUX_ROUNDS).unwrap(), b"0123456789abcdef");
+        }
+
+        #[test]
+        fn a_wrong_password_or_a_damaged_value_yields_nothing() {
+            let linux = tagged(b"v10", "e719891f21752254e7ce297559fef0bb204b02beb75fed913e57d4b33f33bf39");
+            // never garbage: every wrong password is refused, not "decrypted" to noise
+            for i in 0..600u32 {
+                let wrong = format!("wrong-{i}");
+                assert!(decrypt(&linux, wrong.as_bytes(), LINUX_ROUNDS).is_none(), "{wrong}");
+            }
+            assert!(decrypt(&linux, LINUX_V10_PASSWORD, MAC_ROUNDS).is_none(), "the other platform's rounds");
+            assert!(decrypt(&linux[..linux.len() - 1], LINUX_V10_PASSWORD, LINUX_ROUNDS).is_none(), "cut short");
+            assert!(decrypt(b"v10", LINUX_V10_PASSWORD, LINUX_ROUNDS).is_none(), "nothing after the tag");
+            assert!(decrypt(&linux[3..], LINUX_V10_PASSWORD, LINUX_ROUNDS).is_none(), "no tag");
+            assert!(decrypt(b"v12AAAAAAAAAAAAAAAA", LINUX_V10_PASSWORD, LINUX_ROUNDS).is_none(), "unknown tag");
+        }
     }
 }

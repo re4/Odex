@@ -504,6 +504,10 @@ pub struct GitToml {
     /// Extra instructions appended to the pull-request draft prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_prompt: Option<String>,
+    /// Seconds between background checks of threads' open pull requests (default 300, at
+    /// least 60; `0` turns them off).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_poll_secs: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

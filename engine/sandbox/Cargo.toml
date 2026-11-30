@@ -1,6 +1,6 @@
 [package]
 name = "odex-sandbox"
-description = "Sandboxed command execution for the Odex engine (Windows restricted token / AppContainer + Job Objects, Linux bubblewrap, macOS Seatbelt)."
+description = "Sandboxed command execution for the Odex engine (Windows restricted token / AppContainer + Job Objects, Linux bubblewrap or Landlock + seccomp, macOS Seatbelt)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

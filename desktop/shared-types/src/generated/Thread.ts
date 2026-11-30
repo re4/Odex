@@ -37,4 +37,13 @@ pr?: ThreadPr | null,
  * Environment (`.odex/environments.toml` id) whose variables and setup script this thread
  * uses. `None` = the project's default environment (else its first one); `""` = none.
  */
-environmentId?: string | null, };
+environmentId?: string | null, 
+/**
+ * The project section (`Project.sections`) this thread is filed under.
+ */
+sectionId?: string | null, 
+/**
+ * Include what the editor reports (active file, selection, open files) with each message
+ * (`/ide-context`).
+ */
+ideContext: boolean, };

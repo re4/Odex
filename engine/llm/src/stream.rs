@@ -432,10 +432,7 @@ fn partial_suffix_len(s: &str, marker: &str) -> usize {
 }
 
 fn could_be_partial_marker(tail: &str) -> bool {
-    ["<tool_call>", "<function=", "[TOOL_CALLS]", "<|tool_call", "<|python_tag|>", "<｜tool"]
-        .iter()
-        .any(|m| m.starts_with(tail) || tail.starts_with(m))
-        && tail.len() < 12
+    tail.len() < 12 && fallback::MARKERS.iter().any(|m| m.starts_with(tail))
 }
 
 pub fn parse_usage(u: &Value) -> TokenUsage {
