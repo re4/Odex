@@ -18,7 +18,7 @@ Status lives in `docs/PROGRESS.md`. A row that is "keep" is done only when it is
 | Projects with 1+ folders and a primary folder | keep | PROMPT §1 | M3 |
 | Edit project: add folder, make primary | keep | | M3 |
 | Project menu: open in Explorer/Finder, remove from sidebar, bulk archive | keep | | M3 |
-| Permanent worktree as its own project | stretch | Not in PROMPT; worktrees are per-thread | — |
+| Permanent worktree as its own project | add | Project menu → New permanent worktree…: a second checkout on its own branch, added as a project (`project/addWorktree`). Retention never removes it; Delete worktree… keeps the branch and archives its threads (D-051) | — |
 | New thread in project | keep | | M3 |
 | Projectless chat (`/task`) | keep | PROMPT §1 | M3 |
 | Quick Chat | adapt | Upstream opens a separate chat product. Odex opens a projectless `quickChat` thread in a small window | M3 |
@@ -38,7 +38,7 @@ Status lives in `docs/PROGRESS.md`. A row that is "keep" is done only when it is
 | @-mention other threads | keep | Inserts that thread's summary | M8 |
 | Undo/redo last app action (archive, pin, rename) | keep | Client-side undo stack | M10 |
 | Subagent activity, identicons, diff stats | keep | PROMPT §1 | M8 |
-| Thread sections (user-named groups) | stretch | Not in PROMPT | — |
+| Thread sections (user-named groups) | add | Per project: create, rename, reorder, collapse and delete from the sidebar; a thread's menu files it under a section (D-051) | — |
 
 ## A2. Run modes
 
@@ -52,7 +52,7 @@ Status lives in `docs/PROGRESS.md`. A row that is "keep" is done only when it is
 | `.worktreeinclude` copies ignored files into worktrees | keep | Cheap, useful | M6 |
 | Worktree retention (keep N=15, auto-cleanup toggle, snapshot before delete) | keep | | M6 |
 | Cloud mode, `/cloud`, `/cloud-environment` | cut | PROMPT Cut | — |
-| SSH remote projects | stretch | PROMPT stretch | — |
+| SSH remote projects | add | Remote windows: a window whose engine is `odex-engine app-server` on another machine, reached with the system `ssh` client (`docs/remote.md`, D-054). Projects there are added by path. Moving a thread between hosts is not implemented | — |
 | Windows native vs WSL agent | adapt | Native only. WSL is reachable as the shell (`default_shell = "wsl"`) | M2 |
 
 ## A3. Composer
@@ -71,7 +71,7 @@ Status lives in `docs/PROGRESS.md`. A row that is "keep" is done only when it is
 | Video attachments | cut | Not useful for self-hosted VLMs | — |
 | Model picker (Ctrl+Shift+M), effort picker, permission picker, Local/Worktree, branch | keep | | M3 |
 | Fast tier `/fast` | cut | PROMPT Cut | — |
-| IDE context toggle | stretch | PROMPT stretch `/ide-context` | — |
+| IDE context toggle | add | Composer chip and `/ide-context`: the editor's active file, selection and open files go with each message. Editors report through files in `~/.odex/ide/` (`docs/ide-context.md`, VS Code extension in `editors/vscode`; D-052) | — |
 | Plan mode `/plan` with plan questions | keep | | M8 |
 | Goal mode `/goal` with progress row, pause/resume/edit/clear, timer | keep | | M8 |
 | Voice and dictation | cut | PROMPT Cut | — |
@@ -183,7 +183,7 @@ Status lives in `docs/PROGRESS.md`. A row that is "keep" is done only when it is
 | Exec policy rules (allow / prompt / forbid prefixes) | keep | | M4 |
 | Hooks with in-app trust review | keep | | M4 |
 | Project trust prompt on new folders | keep | | M4 |
-| Sandbox: Windows restricted token / AppContainer, Linux bwrap/Landlock, macOS Seatbelt | keep | PROMPT §5. Windows, Linux bubblewrap and macOS Seatbelt are implemented. **Deferred:** the Landlock fallback for Linux hosts without bwrap (bwrap is the documented requirement; without it the engine falls back to approval-required, never silently unsandboxed) | M4 |
+| Sandbox: Windows restricted token / AppContainer, Linux bwrap/Landlock, macOS Seatbelt | keep | PROMPT §5. Windows, Linux bubblewrap and macOS Seatbelt are implemented, and Linux hosts without a usable bwrap fall back to Landlock + seccomp (D-053). With neither, the engine falls back to approval-required, never silently unsandboxed | M4 |
 | Named permission profiles | stretch | Config `[profiles]` covers most of it | — |
 | Managed `requirements.toml` admin pins | cut | Enterprise | — |
 
@@ -346,7 +346,7 @@ Status lives in `docs/PROGRESS.md`. A row that is "keep" is done only when it is
 | `/feedback` | cut | | — |
 | `/fork` | keep | New thread or worktree | M3 |
 | `/goal <objective>` | keep | | M8 |
-| `/ide-context` | stretch | | — |
+| `/ide-context` | add | `[on \| off]`, per thread; on the home screen it applies to new threads | — |
 | `/init` | keep | | M3 |
 | `/local` | keep | | M3 |
 | `/mcp` | keep | | M7 |

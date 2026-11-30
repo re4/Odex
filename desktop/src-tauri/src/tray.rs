@@ -120,7 +120,8 @@ pub fn refresh(d: &Arc<Desktop>) {
         json!({ "tooltip": tooltip, "usageLabel": usage_label, "running": running, "waiting": waiting });
 
     // keep the machine awake while threads run
-    power::set_keep_awake(d.settings.bool("keepAwake") && running > 0);
+    let keep_awake = d.notify.lock().unwrap().keep_awake(d.settings.bool("keepAwake"));
+    power::set_keep_awake(keep_awake && running > 0);
 
     let Some(tray) = d.app.tray_by_id(TRAY_ID) else { return };
     let _ = tray.set_tooltip(Some(&tooltip));

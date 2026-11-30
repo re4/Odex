@@ -8,4 +8,9 @@ export type McpServerStatus = { name: string,
 /**
  * `stdio` or `http`.
  */
-transport: string, enabled: boolean, state: McpServerState, error?: string | null, serverName?: string | null, serverVersion?: string | null, tools: Array<McpToolInfo>, resources: Array<McpResourceInfo>, prompts: Array<McpPromptInfo>, authenticated: boolean, };
+transport: string, enabled: boolean, state: McpServerState, error?: string | null, serverName?: string | null, serverVersion?: string | null, tools: Array<McpToolInfo>, resources: Array<McpResourceInfo>, prompts: Array<McpPromptInfo>, authenticated: boolean, 
+/**
+ * Set on the last status of a server that was removed: forget it. A client that already
+ * reloaded its list must not add the server back because this arrived afterwards.
+ */
+removed: boolean, };

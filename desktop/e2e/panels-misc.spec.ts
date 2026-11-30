@@ -489,7 +489,8 @@ test('settings: agent shell, follow-ups, colors and deep search', async () => {
   await page.getByRole('button', { name: 'Reset background color' }).click()
   await page.getByRole('button', { name: 'Reset text color' }).click()
   await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue('--bg'))).toBe('')
-  expect(JSON.parse(fs.readFileSync(path.join(home, 'desktop.json'), 'utf8'))).toMatchObject({ bgColor: '', fgColor: '' })
+  // the click returns before the host has saved: wait for the file rather than read it once
+  await expect.poll(() => JSON.parse(fs.readFileSync(path.join(home, 'desktop.json'), 'utf8'))).toMatchObject({ bgColor: '', fgColor: '' })
 
   // deep search: a setting row in another panel
   await nav.getByRole('button', { name: 'Memories', exact: true }).click()

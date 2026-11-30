@@ -617,6 +617,7 @@ impl Inner {
             resources: if ready { st.resources.clone() } else { Vec::new() },
             prompts: if ready { st.prompts.clone() } else { Vec::new() },
             authenticated: st.authenticated,
+            removed: false,
         }
     }
 
@@ -664,7 +665,10 @@ impl Inner {
             conn.close().await;
         }
         if removed {
-            self.emit(McpEvent::Status(self.build_status(s, &HashMap::new())));
+            // the server's last status: stopped, and gone from the set
+            let mut last = self.build_status(s, &HashMap::new());
+            last.removed = true;
+            self.emit(McpEvent::Status(last));
         } else {
             self.emit_status(s);
         }

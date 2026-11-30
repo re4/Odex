@@ -19,7 +19,7 @@ use tauri::{Manager, Webview};
 use crate::hub::{CallError, CallResult};
 use crate::terminals::CreateOptions;
 use crate::windows::WindowOptions;
-use crate::{browser, desktop, dialogs, editor, engine, fsx, paths, secrets, shell, updater, windows, Desktop};
+use crate::{browser, desktop, dialogs, editor, engine, fsx, paths, remote, secrets, shell, updater, windows, Desktop};
 
 struct Args(Vec<Value>);
 
@@ -110,20 +110,32 @@ fn ok(v: Value) -> Option<CallResult> {
 fn inline(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> Option<CallResult> {
     let window = || d.app.get_window(label);
     match cmd {
+        // a remote window's engine is the one at the other end of its ssh connection
         "odex:server-response" => {
             if let Some(id) = a.u64(0) {
-                d.server.respond(d, id, a.get(1).clone(), a.opt_str(2).map(String::from));
+                let (result, error) = (a.get(1).clone(), a.opt_str(2).map(String::from));
+                match d.remotes.get(label) {
+                    Some(r) => r.respond(d, id, result, error),
+                    None => d.server.respond(d, id, result, error),
+                }
             }
             done()
         }
-        "odex:server-requests" => ok(Value::Array(d.server.open())),
-        "odex:engine-info" => ok(d.engine.info()),
+        "odex:server-requests" => ok(Value::Array(match d.remotes.get(label) {
+            Some(r) => r.open_requests(),
+            None => d.server.open(),
+        })),
+        "odex:engine-info" => ok(match d.remotes.get(label) {
+            Some(r) => r.info(),
+            None => d.engine.info(),
+        }),
 
         "settings:get" => ok(Value::Object(d.settings.all())),
         "settings:set" => {
             ok(Value::Object(crate::apply_settings(d, a.get(0).as_object().cloned().unwrap_or_default())))
         }
-        "secrets:has" => ok(json!(a.opt_str(0).is_some_and(secrets::has))),
+        // this machine's key store says nothing about a remote engine's keys
+        "secrets:has" => ok(json!(d.remotes.get(label).is_none() && a.opt_str(0).is_some_and(secrets::has))),
 
         "term:write" => {
             if let (Some(id), Some(data)) = (a.opt_str(0), a.opt_str(1)) {
@@ -285,6 +297,8 @@ async fn create_terminal(d: &Arc<Desktop>, label: &str, id: u64, cmd: &str, a: &
     } else {
         None
     };
+    // a remote window's terminal is a shell on its host
+    opts.remote = d.remotes.get(label).map(|r| r.host.clone());
     let (d2, default_shell) = (d.clone(), d.settings.str("defaultTerminalShell"));
     let created = tokio::task::spawn_blocking(move || d2.terminals.create(opts, &default_shell)).await;
     match created {
@@ -310,6 +324,9 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
                 Value::Null => json!({}),
                 v => v.clone(),
             };
+            if let Some(r) = d.remotes.get(label) {
+                return r.request(&method, params).await;
+            }
             let forgotten: Vec<String> = match method.as_str() {
                 "thread/delete" | "thread/archive" => params
                     .get("threadId")
@@ -325,6 +342,10 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
                 _ => Vec::new(),
             };
             let result = d.engine.request(&method, params).await;
+            if let ("config/write", Ok(config)) = (method.as_str(), &result) {
+                // `[notifications]` may have changed
+                engine::apply_notify_overrides(d, config);
+            }
             if result.is_ok() && !forgotten.is_empty() {
                 // the tray counts threads by status: forget the ones that are gone
                 let mut threads = d.threads.lock().unwrap();
@@ -337,11 +358,34 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
             result
         }
         "odex:engine-restart" => {
-            d.engine.restart().await;
+            if d.remotes.get(label).is_some() {
+                remote::reconnect(label);
+            } else {
+                d.engine.restart().await;
+            }
             Ok(Value::Null)
+        }
+        "remote:open" => {
+            let host = remote::check_host(a.str(0)?).map_err(CallError::new)?;
+            let command =
+                a.opt_str(1).map(str::trim).filter(|c| !c.is_empty()).unwrap_or(remote::DEFAULT_COMMAND).to_string();
+            if command.contains(['\n', '\r', '\0']) {
+                return Err(CallError::new("The remote command must be a single line."));
+            }
+            let d2 = d.clone();
+            let label = blocking(move || windows::create_remote_window(&d2, &host, &command)).await??;
+            Ok(json!(label))
         }
 
         "secrets:set" => {
+            if let Some(r) = d.remotes.get(label) {
+                // a key typed here must not be stored on this machine for a server elsewhere,
+                // and is not sent over the connection
+                return Err(CallError::new(format!(
+                    "Keys for {} are set on that machine: use `api_key_env` (or `api_key`) in its ~/.odex/config.toml.",
+                    r.host
+                )));
+            }
             let key = a.str(0)?.to_string();
             let value = a.opt_str(1).filter(|v| !v.is_empty()).map(String::from);
             secrets::set(&key, value.as_deref())?;

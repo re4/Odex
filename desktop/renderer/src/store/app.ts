@@ -81,6 +81,8 @@ export interface UiState {
   onboardingOpen: boolean
   newThreadProjectId: string | null
   newThreadRunMode: 'local' | 'worktree'
+  /** New threads start with the IDE context on (`/ide-context` before a thread exists). */
+  newThreadIdeContext: boolean
   popout: boolean
   findOpen: boolean
   /** Side-panel tab order (drag to reorder); missing tabs keep their default place. */
@@ -151,6 +153,7 @@ const defaultUi: UiState = {
   onboardingOpen: false,
   newThreadProjectId: null,
   newThreadRunMode: 'local',
+  newThreadIdeContext: false,
   popout: false,
   findOpen: false,
   sidePanelOrder: [],
@@ -441,7 +444,8 @@ export const useApp = create<AppState>((set, get) => ({
         break
       case 'mcp/status/updated': {
         const others = s.mcp.filter((m) => m.name !== p.server.name)
-        set({ mcp: [...others, p.server].sort((a, b) => a.name.localeCompare(b.name)) })
+        // a removed server's last status can arrive after the list was reloaded without it
+        set({ mcp: p.server.removed ? others : [...others, p.server].sort((a, b) => a.name.localeCompare(b.name)) })
         break
       }
       case 'automation/run/updated': {

@@ -22,6 +22,7 @@ use crate::toolexec::{self, TurnCtx};
 #[derive(Debug, Clone, Default)]
 pub struct TurnOpts {
     pub mode: TurnMode,
+    /// Model for this turn only (the thread's own model is left alone).
     pub model: Option<String>,
     pub effort: Option<ReasoningEffort>,
     pub permission_mode: Option<PermissionMode>,
@@ -36,15 +37,39 @@ pub async fn start_turn(engine: &Engine, p: TurnStartParams) -> EResult<TurnStar
     if p.input.is_empty() {
         return Err(EngineError::new(jsonrpc::error_codes::INVALID_PARAMS, "input is empty"));
     }
-    if rt.is_running() {
-        if p.if_busy.as_deref() == Some("steer") {
-            steer(engine, &rt, p.input)?;
-            return Ok(TurnStartResponse { turn: None, queued: false, steered: true });
+    let opts = TurnOpts { mode: p.mode.unwrap_or_default(), ..Default::default() };
+    // Claim the thread, or join the turn that holds it, under one lock: two requests can never
+    // both start a turn.
+    let claim = {
+        let mut running = rt.running.lock().unwrap();
+        let mut queue = rt.queue.lock().unwrap();
+        // A turn that is finishing up still holds the thread (see `after_turn`). With nothing
+        // queued this message simply takes over, and that turn starts nothing more. With
+        // messages already waiting it goes behind them: the finishing turn starts the first.
+        let joins = match running.as_ref() {
+            Some(r) => !r.finishing || !queue.is_empty(),
+            None => false,
+        };
+        if joins {
+            let mut input = p.input;
+            if p.if_busy.as_deref() == Some("steer") {
+                match running.as_ref().map(|r| r.steer.send(input)) {
+                    Some(Ok(())) => return Ok(TurnStartResponse { turn: None, queued: false, steered: true }),
+                    // the turn is past taking steering messages: queue instead
+                    Some(Err(unsent)) => input = unsent.0,
+                    None => unreachable!("joining means a turn holds the thread"),
+                }
+            }
+            queue.push(input);
+            let queued = queue.clone();
+            drop(queue);
+            drop(running);
+            engine.emitter().queue(&rt.id, queued);
+            return Ok(TurnStartResponse { turn: None, queued: true, steered: false });
         }
-        rt.queue.lock().unwrap().push(p.input);
-        engine.emitter().queue(&rt.id, rt.queue.lock().unwrap().clone());
-        return Ok(TurnStartResponse { turn: None, queued: true, steered: false });
-    }
+        drop(queue);
+        Claim::take(&rt, &mut running, opts.mode)
+    };
     // per-turn overrides persist on the thread (like upstream)
     if p.model.is_some() || p.effort.is_some() || p.permission_mode.is_some() {
         engine.update_thread(&rt, |t| {
@@ -59,8 +84,7 @@ pub async fn start_turn(engine: &Engine, p: TurnStartParams) -> EResult<TurnStar
             }
         });
     }
-    let opts = TurnOpts { mode: p.mode.unwrap_or_default(), ..Default::default() };
-    let turn = spawn_turn(engine, rt, p.input, opts);
+    let turn = launch(engine, rt, claim, p.input, opts);
     Ok(TurnStartResponse { turn: Some(turn), queued: false, steered: false })
 }
 
@@ -94,23 +118,53 @@ pub fn interrupt(rt: &ThreadRt) {
     }
 }
 
-/// Start a turn in the background and return its initial record.
-pub fn spawn_turn(engine: &Engine, rt: Arc<ThreadRt>, input: Vec<UserInput>, opts: TurnOpts) -> Turn {
-    let turn = Turn {
-        id: new_id("turn"),
-        thread_id: rt.id.clone(),
-        status: TurnStatus::InProgress,
-        mode: opts.mode,
-        started_at: now_ms(),
-        completed_at: None,
-        error: None,
-        usage: TokenUsage::default(),
-        items: vec![],
+/// A thread claimed for a new turn: the turn's record plus what its task needs.
+struct Claim {
+    turn: Turn,
+    cancel: CancellationToken,
+    steer_rx: mpsc::UnboundedReceiver<Vec<UserInput>>,
+}
+
+impl Claim {
+    /// Make a new turn the thread's running turn. The caller holds the `running` lock, so the
+    /// check that the thread is free (or is being handed over) and the claim are one step.
+    fn take(rt: &ThreadRt, slot: &mut Option<RunningTurn>, mode: TurnMode) -> Claim {
+        let turn = Turn {
+            id: new_id("turn"),
+            thread_id: rt.id.clone(),
+            status: TurnStatus::InProgress,
+            mode,
+            started_at: now_ms(),
+            completed_at: None,
+            error: None,
+            usage: TokenUsage::default(),
+            items: vec![],
+        };
+        let cancel = CancellationToken::new();
+        let (tx, steer_rx) = mpsc::unbounded_channel();
+        *slot =
+            Some(RunningTurn { turn_id: turn.id.clone(), cancel: cancel.clone(), steer: tx, mode, finishing: false });
+        Claim { turn, cancel, steer_rx }
+    }
+}
+
+/// Start a turn in the background and return its initial record, or `None` when a turn is
+/// running. A turn that is only finishing up is taken over from: it then starts nothing more
+/// (anything queued runs after the new turn).
+pub fn spawn_turn(engine: &Engine, rt: Arc<ThreadRt>, input: Vec<UserInput>, opts: TurnOpts) -> Option<Turn> {
+    let claim = {
+        let mut running = rt.running.lock().unwrap();
+        if running.as_ref().is_some_and(|r| !r.finishing) {
+            return None;
+        }
+        Claim::take(&rt, &mut running, opts.mode)
     };
-    let cancel = CancellationToken::new();
-    let (tx, rx) = mpsc::unbounded_channel();
-    *rt.running.lock().unwrap() =
-        Some(RunningTurn { turn_id: turn.id.clone(), cancel: cancel.clone(), steer: tx, mode: opts.mode });
+    Some(launch(engine, rt, claim, input, opts))
+}
+
+/// Announce a claimed turn and run it in the background.
+fn launch(engine: &Engine, rt: Arc<ThreadRt>, claim: Claim, input: Vec<UserInput>, opts: TurnOpts) -> Turn {
+    let Claim { turn, cancel, steer_rx } = claim;
     rt.turns.lock().unwrap().push(turn.clone());
     rt.log(RolloutLine::TurnStarted { turn: turn.clone() });
     engine.update_thread(&rt, |t| {
@@ -123,10 +177,67 @@ pub fn spawn_turn(engine: &Engine, rt: Arc<ThreadRt>, input: Vec<UserInput>, opt
     tokio::spawn(async move {
         // a new worktree's environment setup script finishes before the agent starts
         crate::worktrees::wait_for_setup(&e, &rt, &cancel).await;
-        let finished = run_turn(&e, rt.clone(), t2, input, opts, cancel, rx).await;
+        let finished = run_turn(&e, rt.clone(), t2, input, opts, cancel, steer_rx).await;
         after_turn(&e, rt, finished).await;
     });
     turn
+}
+
+/// Decide what a thread does once the turn `finished` is over, in one step with respect to
+/// `start_turn`: a queued message first, else `fallback` (a goal or stop-hook continuation),
+/// else nothing. With nothing to start the thread is released when `release` is set; otherwise
+/// the finished turn keeps it (more work, such as a Stop hook, comes before the final decision).
+///
+/// Returns whether the thread has its next turn: one started here, or one that someone else
+/// started while this turn was finishing up (then nothing is started beside it, and whatever
+/// is queued runs when that turn ends).
+fn hand_over(
+    engine: &Engine,
+    rt: &Arc<ThreadRt>,
+    finished: &str,
+    fallback: Option<(Vec<UserInput>, TurnOpts)>,
+    release: bool,
+) -> bool {
+    let (claim, input, opts, dequeued) = {
+        let mut running = rt.running.lock().unwrap();
+        if running.as_ref().is_some_and(|r| r.turn_id != finished) {
+            return true;
+        }
+        let mut queue = rt.queue.lock().unwrap();
+        let (input, opts, dequeued) = if !queue.is_empty() {
+            (queue.remove(0), TurnOpts::default(), Some(queue.clone()))
+        } else if let Some((input, opts)) = fallback {
+            (input, opts, None)
+        } else {
+            if release {
+                *running = None;
+            }
+            return false;
+        };
+        drop(queue);
+        (Claim::take(rt, &mut running, opts.mode), input, opts, dequeued)
+    };
+    if let Some(left) = dequeued {
+        engine.emitter().queue(&rt.id, left);
+    }
+    launch(engine, rt.clone(), claim, input, opts);
+    true
+}
+
+/// Lets a thread go when the turn that held it is done finishing up, however that ends.
+struct ReleaseThread {
+    rt: Arc<ThreadRt>,
+    turn_id: String,
+}
+
+impl Drop for ReleaseThread {
+    fn drop(&mut self) {
+        let mut running = self.rt.running.lock().unwrap_or_else(|e| e.into_inner());
+        // only if it still holds the thread: a turn that took over is left alone
+        if running.as_ref().is_some_and(|r| r.turn_id == self.turn_id) {
+            *running = None;
+        }
+    }
 }
 
 /// Everything the UI and follow-up logic need about a finished turn.
@@ -572,6 +683,16 @@ async fn emergency(
     rt.log(RolloutLine::Checkpoint { state: ctx.clone() });
 }
 
+/// The thread as a turn sees it: with the turn's own model when it has one. A review runs on
+/// the reviewer model this way, without changing the model the thread itself is set to.
+fn turn_thread(rt: &ThreadRt, opts: &TurnOpts) -> Thread {
+    let mut t = rt.thread();
+    if let Some(model) = &opts.model {
+        t.model = Some(model.clone());
+    }
+    t
+}
+
 async fn run_turn(
     engine: &Engine,
     rt: Arc<ThreadRt>,
@@ -584,7 +705,7 @@ async fn run_turn(
     let mode = opts.mode;
     let turn_index = rt.next_turn_index();
     let mut final_text = String::new();
-    let t0 = rt.thread();
+    let t0 = turn_thread(&rt, &opts);
 
     // Undo snapshot before anything changes.
     let settings = engine.thread_settings(&t0);
@@ -596,6 +717,13 @@ async fn run_turn(
     let main = engine.main_model(&t0);
     let vision = main.as_ref().map(|h| h.model.capabilities.vision).unwrap_or(false);
     let mut user_msg = build_user_message(engine, &t0, &input, vision).await;
+    // what the editor shows, for a message the user typed (`/ide-context`)
+    if t0.ide_context && !opts.synthetic && mode != TurnMode::Review {
+        if let Some(ctx) = crate::ide_context::for_thread(engine, &t0) {
+            let text = crate::ide_context::render(&ctx, Path::new(&t0.cwd));
+            user_msg.content.insert(0, ContentPart::Text { text: format!("{text}\n\n") });
+        }
+    }
     if let Some(h) = &opts.hidden_context {
         user_msg.content.insert(0, ContentPart::Text { text: format!("{h}\n\n") });
     }
@@ -673,7 +801,7 @@ async fn run_turn(
         }
         // steering messages
         while let Ok(inp) = steer_rx.try_recv() {
-            let t = rt.thread();
+            let t = turn_thread(&rt, &opts);
             let vision = engine.main_model(&t).map(|h| h.model.capabilities.vision).unwrap_or(false);
             let msg = build_user_message(engine, &t, &inp, vision).await;
             emit_item(engine, &rt, &turn.id, ThreadItem::UserMessage { id: new_id("item"), content: inp, steer: true });
@@ -683,7 +811,7 @@ async fn run_turn(
             rt.log(RolloutLine::History { entry: entry.clone() });
             ctx.push(entry, &Default::default(), settings.context.max_images);
         }
-        let t = rt.thread();
+        let t = turn_thread(&rt, &opts);
         let s = engine.thread_settings(&t);
         let handle = match engine.main_model(&t) {
             Ok(h) => h,
@@ -1101,7 +1229,14 @@ fn index_entry(engine: &Engine, rt: &ThreadRt, e: &HistoryEntry) {
 
 async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished) {
     let turn = f.turn.clone();
-    *rt.running.lock().unwrap() = None;
+    // The turn is over but keeps the thread, marked as finishing, until `hand_over` below has
+    // decided what follows. Letting go first would let a message that arrives during the work
+    // here start a turn of its own, which the queued message or continuation would then run
+    // beside. Whatever happens on the way (a panicking hook included), the thread is let go.
+    if let Some(r) = rt.running.lock().unwrap().as_mut().filter(|r| r.turn_id == turn.id) {
+        r.finishing = true;
+    }
+    let _release = ReleaseThread { rt: rt.clone(), turn_id: turn.id.clone() };
     // reject approvals still pending
     rt.pending_approvals.lock().unwrap().clear();
     {
@@ -1130,30 +1265,16 @@ async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished) {
     }
     engine.subagents.finished(&rt.id, &f.final_text, turn.status);
 
-    // goal continuation
-    let mut continued = false;
-    if turn.status == TurnStatus::Completed {
-        continued = crate::followups::goal_after_turn(engine, &rt, &f).await;
-    }
-    // queued follow-ups first
-    let next = {
-        let mut q = rt.queue.lock().unwrap();
-        if q.is_empty() {
-            None
-        } else {
-            Some(q.remove(0))
-        }
-    };
-    if let Some(input) = next {
-        engine.emitter().queue(&rt.id, rt.queue.lock().unwrap().clone());
-        spawn_turn(engine, rt.clone(), input, TurnOpts::default());
+    let completed = turn.status == TurnStatus::Completed;
+    let synthetic = || TurnOpts { synthetic: true, ..Default::default() };
+    // Queued follow-ups go first, then an active goal's next step.
+    let goal_next = if completed { crate::followups::goal_after_turn(engine, &rt, &f) } else { None };
+    // Stop hooks can ask the agent to keep going; the thread stays claimed while they run.
+    let stop_hooks = completed && thread.kind != ThreadKind::Subagent;
+    if hand_over(engine, &rt, &turn.id, goal_next.map(|input| (input, synthetic())), !stop_hooks) {
         return;
     }
-    if continued {
-        return;
-    }
-    // Stop hooks can ask the agent to keep going
-    if turn.status == TurnStatus::Completed && thread.kind != ThreadKind::Subagent {
+    if stop_hooks {
         let hook = crate::hooks_rt::run(
             engine,
             &rt,
@@ -1163,19 +1284,19 @@ async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished) {
         )
         .await;
         let streak = rt.stop_hook_streak.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if hook.blocked && streak < 3 {
+        let again = if hook.blocked && streak < 3 {
             let reason = hook.reason.unwrap_or_else(|| "A stop hook asked you to continue.".into());
-            spawn_turn(
-                engine,
-                rt.clone(),
-                vec![UserInput::text(format!("[stop hook] {reason}"))],
-                TurnOpts { synthetic: true, ..Default::default() },
-            );
+            Some((vec![UserInput::text(format!("[stop hook] {reason}"))], synthetic()))
+        } else {
+            rt.stop_hook_streak.store(0, std::sync::atomic::Ordering::SeqCst);
+            None
+        };
+        // a message queued while the hook ran goes before the hook's continuation
+        if hand_over(engine, &rt, &turn.id, again, true) {
             return;
         }
-        rt.stop_hook_streak.store(0, std::sync::atomic::Ordering::SeqCst);
     }
-    if turn.status == TurnStatus::Completed && f.mode == TurnMode::Default && thread.kind != ThreadKind::Subagent {
+    if completed && f.mode == TurnMode::Default && thread.kind != ThreadKind::Subagent {
         let s = engine.thread_settings(&thread);
         if s.follow_up_suggestions {
             crate::followups::spawn_followups(engine.clone(), rt.clone(), f.final_text.clone());

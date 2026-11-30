@@ -327,6 +327,30 @@ All taken from recipe YAMLs [recipe S25]. Not individually checked against HF ca
 | `poolside/Laguna-XS.2`, `Laguna-XS-2.1`, `Laguna-S-2.1`, `Laguna-M.1` | `poolside_v1` | `poolside_v1` | `--trust-remote-code` (XS/S) | 262,144 | 0.21.0 / 0.25.0 | `enable_thinking` toggle; XS-2.1: temp 0.7, top_p 1.0, top_k 20 |
 | `mistralai/Mistral-Small-4-119B-2603` | `mistral` | `mistral` | `--max-model-len 262144` | 262,144 | 0.20.0 | see 2.7 |
 
+### 2.13 Families added in 2026-11 (recipe pages and the vLLM docs)
+
+Read from recipes.vllm.ai and docs.vllm.ai on 2026-11-30. Several minimum versions were nightly-only at that time.
+
+| HF id | Tool | Reasoning | Notable flags | Ctx | Min vLLM | Sampling / toggles |
+|---|---|---|---|---|---|---|
+| `thinkingmachines/Inkling`, `Inkling-NVFP4` | `inkling` | `inkling` | `--trust-remote-code --tokenizer-mode inkling` | up to 1M | 0.26.0 | not published; text, image and audio in |
+| `thinkingmachines/Inkling-2-Small`, `Inkling-2-Mini` | `inkling` (opt-in in the recipe) | `inkling` | `--max-model-len 131072` on 4x H200; DSpark speculative config in the recipe | 1,048,576 | 0.35.0 | not published; text and image in |
+| `google/gemma-4-31B-it`, `-26B-A4B-it` | `gemma4` | `gemma4` | `--chat-template examples/tool_chat_template_gemma4.jinja` | 32,768 in examples; 262,144 native (26B) | 0.19.1 / 0.25.0 | temp 0.7 in examples; `enable_thinking` |
+| `moonshotai/Kimi-K3`, `Kimi-K3.1-Pro` | `kimi_k3` | `kimi_k3` | `--trust-remote-code`; optional `--tool-strict-level parameter` (0.31+) | 1,048,576 | 0.29.0 / 0.35.0 | K3.1-Pro: temp 1.0, top_p 0.95 |
+| `zai-org/GLM-5.3`, `GLM-5.3-Flash` | `glm47` | `glm47` | `--tokenizer-mode glm5_next` | 1,048,576 | 0.29.0 | temp 1; `reasoning_effort` `low` / `high` / `max` |
+| `MiniMaxAI/MiniMax-M3.1-Flash` | `minimax_m3` | `minimax_m3` | `--block-size 128` | 1M | 0.33.0 | temp 1.0, top_p 0.95; `reasoning_effort` `low`…`max` |
+| `deepseek-ai/DeepSeek-V4.1-Flash-1017` | `deepseek_v41` | `deepseek_v41` | `--tokenizer-mode deepseek_v41 --kv-cache-dtype fp8` | 1,048,576 | 0.31.0 | temp 1.0, top_p 0.95; `thinking`, `reasoning_effort` `low` / `high` / `xhigh` / `max` (`minimal` and `medium` rejected) |
+| `tencent/Hy4-FP8`, `tencent/Hy4` | `hy_v4` | `hy_v4` | `--limit-mm-per-prompt '{"image":1,"video":0}'` | 131,072 in the recipe; 1M native | 0.35.0 | temp 0.9, top_p 1.0; `reasoning_effort` `high` / `no_think` |
+
+**Raw tool-call markup** (what reaches `content` when the server has no matching `--tool-call-parser`; the client-side fallback parser reads these):
+
+- **Inkling** (`vllm/parser/inkling.py`): typed content blocks, `<|message_model|><|content_KIND|>body<|end_message|>`. A tool call is `<|message_model|><|content_invoke_tool_json|>{"name":"get_weather","args":{"city":"SF"}}<|end_message|>`. The parser also accepts `arguments` / `parameters`, any key order, a tool name between the role and the kind marker, and `<|content_model_end_sampling|>` as the terminator. Other kinds: `<|content_text|>`, `<|content_thinking|>`. Whether these markers survive detokenisation when the server runs without the parser is **[UNVERIFIED]**; without them a call is the bare JSON object.
+- **Gemma 4**: `<|tool_call>call:func_name{key:<|"|>value<|"|>,num:42}<tool_call|>`. **FunctionGemma**: `<start_function_call>call:get_weather{location:<escape>London<escape>}<end_function_call>`.
+- **DeepSeek V4 / V4.1** (DSML): `<｜DSML｜tool_calls>`, `<｜DSML｜invoke name="f">`, `<｜DSML｜parameter name="k" string="true">v</｜DSML｜parameter>`, `</｜DSML｜invoke>`, `</｜DSML｜tool_calls>`. V3.2 uses a `function_calls` wrapper.
+- **MiniMax-M3**: every tag is prefixed with `]<]minimax[>[`; parameters are child elements named after the parameter, e.g. `]<]minimax[>[<invoke name="create_order">` then `]<]minimax[>[<user_id>42]<]minimax[>[</user_id>`.
+- **Olmo 3**: pythonic calls, one per line, inside `<function_calls>` … `</function_calls>`. **ZAYA**: Qwen3-Coder XML inside `<zyphra_tool_call>`. **Granite 4.2**: Qwen3-Coder XML. **Ripple**: Hermes JSON in `<tool_call>`.
+- The docs do not show the raw markup for `kimi_k3` ("XTML"), `glm47`, `hy_v4` or `deepseek_v31`, so the fallback parser does not cover them **[UNVERIFIED]**.
+
 **Rust frontend:** many recipes set `default_frontend: rust`. The recipe site then sets `VLLM_USE_RUST_FRONTEND=1`, which runs the separate `vllm-rs` HTTP binary instead of the Python API server. It is off by default in vLLM [src S33]. Whether the Rust frontend has the same endpoint and field coverage as described in section 3 is **[UNVERIFIED]**. Section 3 describes the Python server.
 
 ---

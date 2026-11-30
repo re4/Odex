@@ -76,12 +76,24 @@ pub async fn harness(max_model_len: u32, extra_config: &str) -> Harness {
 
 /// `chars_per_token` sets the mock tokenizer (lower = server counts more tokens than we estimate).
 pub async fn harness_cpt(max_model_len: u32, chars_per_token: f64, extra_config: &str) -> Harness {
-    let server = MockServer::start(MockConfig {
-        models: vec![MockModel { id: "mock-coder".into(), max_model_len }],
-        chars_per_token,
-        ..Default::default()
-    })
-    .await;
+    harness_with(
+        MockConfig {
+            models: vec![MockModel { id: "mock-coder".into(), max_model_len }],
+            chars_per_token,
+            ..Default::default()
+        },
+        extra_config,
+    )
+    .await
+}
+
+/// Replies stream one chunk every `chunk_ms`, so turns stay in progress long enough to race with.
+pub async fn harness_slow(chunk_ms: u64) -> Harness {
+    harness_with(MockConfig { chunk_delay: Duration::from_millis(chunk_ms), ..Default::default() }, "").await
+}
+
+pub async fn harness_with(mock: MockConfig, extra_config: &str) -> Harness {
+    let server = MockServer::start(mock).await;
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let cfg = format!(

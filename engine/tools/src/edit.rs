@@ -1,6 +1,6 @@
 //! `edit_file` / `write_file` with line-ending and BOM preservation and diffs.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use odex_protocol::{FileChange, FileChangeKind};
 
@@ -20,13 +20,35 @@ fn detect_crlf(s: &str) -> bool {
     crlf > 0 && crlf * 2 >= lf
 }
 
+/// Resolve `p` against `cwd`, with `.` and `..` collapsed.
+///
+/// Collapsing matters for the workspace check: `new/../../x` has to be judged, and written, as
+/// `../x`. Left as typed, a `..` behind a folder that does not exist yet hides the escape from a
+/// check that walks up to the nearest existing folder (on Unix the kernel resolves it one
+/// component at a time, so the path only starts to exist once that folder has been created).
 pub fn resolve(cwd: &Path, p: &str) -> PathBuf {
     let path = PathBuf::from(p);
-    if path.is_absolute() {
-        path
-    } else {
-        cwd.join(path)
+    clean_path(&if path.is_absolute() { path } else { cwd.join(path) })
+}
+
+/// Remove `.` components and resolve `..` without touching the filesystem (never above the
+/// root or drive).
+pub fn clean_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) | Some(Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other.as_os_str()),
+        }
     }
+    out
 }
 
 pub fn display_path(cwd: &Path, p: &Path) -> String {
@@ -190,6 +212,20 @@ pub fn commit(w: &PlannedWrite) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_collapses_parent_segments() {
+        let d = tempfile::tempdir().unwrap();
+        let cwd = d.path().join("workspace");
+        assert_eq!(resolve(&cwd, "src/./new.rs"), cwd.join("src").join("new.rs"));
+        assert_eq!(resolve(&cwd, "src/../lib/new.rs"), cwd.join("lib").join("new.rs"));
+        // `..` behind a folder that does not exist: the target is outside, and says so
+        assert_eq!(resolve(&cwd, "newdir/../../outside.txt"), d.path().join("outside.txt"));
+        assert_eq!(resolve(&cwd, cwd.join("a/../../outside.txt").to_str().unwrap()), d.path().join("outside.txt"));
+        // a planned write lands where the check will look
+        let w = plan_write(&cwd, "newdir/../../outside.txt", "x");
+        assert_eq!(w.path, d.path().join("outside.txt"));
+    }
 
     #[test]
     fn edit_unique_and_crlf_bom() {

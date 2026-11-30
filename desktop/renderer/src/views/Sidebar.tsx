@@ -16,7 +16,7 @@ import {
   Settings,
   Zap,
 } from 'lucide-react'
-import type { Project, Thread } from '@shared/index'
+import type { Project, Thread, ThreadSection } from '@shared/index'
 import { useApp } from '@/store/app'
 import * as A from '@/lib/actions'
 import { call, toast } from '@/lib/rpc'
@@ -24,6 +24,7 @@ import { Menu, MenuItem, relativeTime } from '@/components/ui'
 import { ProjectEditor } from '@/views/ProjectEditor'
 import { canMoveToWorktree, openMoveToWorktree } from '@/views/MoveToWorktree'
 import { PrBadge } from '@/panels/PrBadge'
+import { canAddWorktreeProject, deleteWorktreeProject, openNewWorktreeProject } from '@/views/WorktreeProject'
 
 function StateIcon({ t }: { t: Thread }) {
   if (t.status === 'waitingApproval') return <CircleAlert size={13} color="var(--warning)" aria-label="Needs approval" />
@@ -34,12 +35,27 @@ function StateIcon({ t }: { t: Thread }) {
   return null
 }
 
+/** "Section" entries of a thread's menu: its project's sections, a new one, and none. */
+function sectionMenu(t: Thread): MenuItem[] {
+  const project = t.projectId ? useApp.getState().projects.find((p) => p.id === t.projectId) : undefined
+  if (!project) return []
+  const filed = project.sections.some((s) => s.id === t.sectionId)
+  return [
+    { header: true, label: 'Section' },
+    ...project.sections.map((s) => ({ label: s.name, checked: s.id === t.sectionId, onSelect: () => void A.setThreadSection(t.id, s.id) })),
+    { label: 'New section…', onSelect: () => void A.moveToNewSection(t.id) },
+    ...(filed ? [{ label: 'Remove from section', onSelect: () => void A.setThreadSection(t.id, '') }] : []),
+    { separator: true, label: '' },
+  ]
+}
+
 export function threadMenu(t: Thread): MenuItem[] {
   return [
     { label: 'Rename', onSelect: () => void A.renameThread(t.id), hint: 'Ctrl+Alt+R' },
     { label: t.pinned ? 'Unpin' : 'Pin', onSelect: () => void A.togglePin(t.id), hint: 'Ctrl+Alt+P' },
     { label: t.unread ? 'Mark as read' : 'Mark as unread', onSelect: () => void A.markUnread(t.id, !t.unread), hint: 'Ctrl+Shift+U' },
     { separator: true, label: '' },
+    ...sectionMenu(t),
     { label: 'Fork to new thread', onSelect: () => void A.forkThread(t.id) },
     { label: 'Fork to worktree', onSelect: () => void A.forkThread(t.id, undefined, 'worktree') },
     ...(canMoveToWorktree(t) ? [{ label: 'Move to worktree…', onSelect: () => openMoveToWorktree(t) }] : []),
@@ -106,6 +122,51 @@ const ThreadRow = memo(function ThreadRow({ t, active }: { t: Thread; active: bo
   )
 })
 
+/** One user-named group of threads inside a project. */
+function SectionGroup({ p, section, index, threads, selected }: { p: Project; section: ThreadSection; index: number; threads: Thread[]; selected: string | null }) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const items: MenuItem[] = [
+    { label: 'Rename section…', onSelect: () => void A.renameSection(p.id, section.id) },
+    { label: 'Move up', disabled: index === 0, onSelect: () => void A.moveSection(p.id, section.id, -1) },
+    { label: 'Move down', disabled: index === p.sections.length - 1, onSelect: () => void A.moveSection(p.id, section.id, 1) },
+    { separator: true, label: '' },
+    { label: 'Delete section', danger: true, onSelect: () => void A.deleteSection(p.id, section.id) },
+  ]
+  return (
+    <div className="thread-section" data-section={section.name}>
+      <div
+        className="thread-section-header"
+        role="button"
+        tabIndex={0}
+        aria-expanded={!section.collapsed}
+        onClick={() => void A.toggleSection(p.id, section.id)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            void A.toggleSection(p.id, section.id)
+          }
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          setAnchor(e.currentTarget)
+        }}
+      >
+        {section.collapsed ? <ChevronRight size={12} className="subtle" /> : <ChevronDown size={12} className="subtle" />}
+        <span className="ellipsis">{section.name}</span>
+        <span className="count">{threads.length}</span>
+        <span className="actions">
+          <button className="icon-btn sm" aria-label={`Section actions: ${section.name}`} onClick={(e) => (e.stopPropagation(), setAnchor(e.currentTarget))}>
+            <MoreHorizontal size={13} />
+          </button>
+        </span>
+      </div>
+      {!section.collapsed && threads.map((t) => <ThreadRow key={t.id} t={t} active={t.id === selected} />)}
+      {!section.collapsed && threads.length === 0 && <div className="xs subtle thread-section-empty">Empty: use a thread's menu to move it here</div>}
+      {anchor && <Menu anchor={anchor} items={items} onClose={() => setAnchor(null)} />}
+    </div>
+  )
+}
+
 function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[]; selected: string | null }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [showAll, setShowAll] = useState(false)
@@ -113,18 +174,32 @@ function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[
   const setUi = useApp((s) => s.setUi)
   const selectThread = useApp((s) => s.selectThread)
   const collapsed = p.collapsed
-  const visible = showAll ? threads : threads.slice(0, 12)
+  // threads filed under a section that still exists; the rest stay in the plain list
+  const { loose, bySection } = useMemo(() => {
+    const known = new Set(p.sections.map((s) => s.id))
+    const bySection = new Map<string, Thread[]>()
+    const loose: Thread[] = []
+    for (const t of threads) {
+      if (t.sectionId && known.has(t.sectionId)) bySection.set(t.sectionId, [...(bySection.get(t.sectionId) ?? []), t])
+      else loose.push(t)
+    }
+    return { loose, bySection }
+  }, [threads, p.sections])
+  const visible = showAll ? loose : loose.slice(0, 12)
   const newThread = () => {
     setUi({ newThreadProjectId: p.id })
     void selectThread(null)
   }
+  const folder = p.folders[p.primary] ?? p.folders[0]
   const items: MenuItem[] = [
     { label: 'New thread', onSelect: newThread },
-    { label: 'New thread in worktree', onSelect: () => (setUi({ newThreadProjectId: p.id, newThreadRunMode: 'worktree' }), void selectThread(null)) },
+    ...(p.worktree ? [] : [{ label: 'New thread in worktree', onSelect: () => (setUi({ newThreadProjectId: p.id, newThreadRunMode: 'worktree' }), void selectThread(null)) }]),
+    { label: 'New section…', onSelect: () => void A.newSection(p.id) },
+    ...(canAddWorktreeProject(p) ? [{ label: 'New permanent worktree…', onSelect: () => openNewWorktreeProject(p) }] : []),
     { separator: true, label: '' },
     { label: 'Edit project…', onSelect: () => setEditing(true) },
-    { label: 'Open in file manager', onSelect: () => void window.odex.shell.openPath(p.folders[p.primary] ?? p.folders[0]) },
-    { label: p.trusted ? 'Untrust folder' : 'Trust folder', onSelect: () => void call('trust/set', { path: p.folders[p.primary] ?? p.folders[0], trusted: !p.trusted }) },
+    { label: 'Open in file manager', onSelect: () => void window.odex.shell.openPath(folder) },
+    { label: p.trusted ? 'Untrust folder' : 'Trust folder', onSelect: () => void call('trust/set', { path: folder, trusted: !p.trusted }) },
     { separator: true, label: '' },
     {
       label: 'Archive all threads',
@@ -134,10 +209,11 @@ function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[
         }
       },
     },
-    { label: 'Remove from sidebar', danger: true, onSelect: () => void call('project/remove', { id: p.id }) },
+    { label: 'Remove from sidebar', danger: true, hint: p.worktree ? 'keeps the folder' : undefined, onSelect: () => void call('project/remove', { id: p.id }) },
+    ...(p.worktree ? [{ label: 'Delete worktree…', danger: true, onSelect: () => void deleteWorktreeProject(p) }] : []),
   ]
   return (
-    <div className="sidebar-section">
+    <div className="sidebar-section" data-project={p.name}>
       <div
         className="sidebar-section-header"
         onClick={() => void call('project/update', { id: p.id, collapsed: !collapsed })}
@@ -149,6 +225,11 @@ function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[
         <span className="ellipsis small" style={{ fontWeight: 600 }} title={p.folders.join('\n')}>
           {p.name}
         </span>
+        {p.worktree && (
+          <span className="worktree-mark" title={`Permanent worktree on ${p.worktree.branch}\n${p.worktree.repoRoot}`} aria-label={`Permanent worktree on ${p.worktree.branch}`}>
+            <GitBranch size={12} />
+          </span>
+        )}
         {!p.trusted && (
           <span className="badge" title="Untrusted: .odex config is ignored">
             untrusted
@@ -168,12 +249,15 @@ function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[
           {visible.map((t) => (
             <ThreadRow key={t.id} t={t} active={t.id === selected} />
           ))}
-          {threads.length > 12 && (
+          {loose.length > 12 && (
             <button className="nav-item xs" onClick={() => setShowAll(!showAll)}>
-              {showAll ? 'Show less' : `Show ${threads.length - 12} more`}
+              {showAll ? 'Show less' : `Show ${loose.length - 12} more`}
             </button>
           )}
-          {threads.length === 0 && <div className="xs subtle" style={{ padding: '2px 10px 4px 28px' }}>No threads yet</div>}
+          {p.sections.map((section, i) => (
+            <SectionGroup key={section.id} p={p} section={section} index={i} threads={bySection.get(section.id) ?? []} selected={selected} />
+          ))}
+          {threads.length === 0 && p.sections.length === 0 && <div className="xs subtle" style={{ padding: '2px 10px 4px 28px' }}>No threads yet</div>}
         </div>
       )}
       {anchor && <Menu anchor={anchor} items={items} onClose={() => setAnchor(null)} />}

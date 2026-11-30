@@ -269,6 +269,28 @@ pub async fn thread_rollback(engine: &Engine, p: ThreadRollbackParams) -> EResul
 pub async fn thread_update(engine: &Engine, p: ThreadUpdateParams) -> EResult<ThreadResponse> {
     let rt = engine.thread(&p.thread_id)?;
     let model_changed = p.model.is_some();
+    // a section belongs to one project: the one the thread is in after this update
+    let before = rt.thread();
+    let project_after = match &p.project_id {
+        Some(pid) => Some(pid.clone()).filter(|x| !x.is_empty()),
+        None => before.project_id.clone(),
+    };
+    let section: Option<Option<String>> = match p.section_id.as_deref() {
+        Some("") => Some(None),
+        Some(id) => {
+            let known = project_after
+                .as_deref()
+                .and_then(|pid| engine.project(pid).ok())
+                .is_some_and(|pr| pr.sections.iter().any(|s| s.id == id));
+            if !known {
+                return Err(bad("that section is not in this thread's project"));
+            }
+            Some(Some(id.to_string()))
+        }
+        // moved to another project: its old section does not exist there
+        None if project_after != before.project_id => Some(None),
+        None => None,
+    };
     let t = engine.update_thread(&rt, |t| {
         if let Some(n) = &p.name {
             t.name = if n.trim().is_empty() { None } else { Some(n.clone()) };
@@ -302,6 +324,12 @@ pub async fn thread_update(engine: &Engine, p: ThreadUpdateParams) -> EResult<Th
         }
         if let Some(rm) = p.run_mode {
             t.run_mode = rm;
+        }
+        if let Some(section) = section {
+            t.section_id = section;
+        }
+        if let Some(on) = p.ide_context {
+            t.ide_context = on;
         }
     });
     if model_changed {
@@ -407,7 +435,8 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
         let active = g.status == "active";
         let objective = g.objective.clone();
         let t = engine.update_thread(&rt, |t| t.goal = Some(g));
-        if active && !rt.is_running() {
+        if active {
+            // a no-op while a turn is running: the goal continues when that turn ends
             let note = if changed { "The goal was updated" } else { "The goal's budget was updated" };
             turn::spawn_turn(
                 engine,
@@ -430,14 +459,13 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
         last_update: None,
     };
     let t = engine.update_thread(&rt, |t| t.goal = Some(goal));
-    if !rt.is_running() {
-        turn::spawn_turn(
-            engine,
-            rt.clone(),
-            vec![UserInput::text(format!("Goal: {}", p.objective.trim()))],
-            TurnOpts::default(),
-        );
-    }
+    // a no-op while a turn is running: the goal takes over when that turn ends
+    turn::spawn_turn(
+        engine,
+        rt.clone(),
+        vec![UserInput::text(format!("Goal: {}", p.objective.trim()))],
+        TurnOpts::default(),
+    );
     Ok(ThreadResponse { thread: t })
 }
 
@@ -473,17 +501,16 @@ pub async fn goal_resume(engine: &Engine, p: ThreadIdParams) -> EResult<ThreadRe
             g.status = "active".into();
         }
     });
-    if !rt.is_running() {
-        turn::spawn_turn(
-            engine,
-            rt.clone(),
-            vec![UserInput::text(format!(
-                "[goal] Resume working toward the goal: {}. Check progress, then take the next concrete step.",
-                g.objective
-            ))],
-            TurnOpts { synthetic: true, ..Default::default() },
-        );
-    }
+    // a no-op while a turn is running: the goal resumes when that turn ends
+    turn::spawn_turn(
+        engine,
+        rt.clone(),
+        vec![UserInput::text(format!(
+            "[goal] Resume working toward the goal: {}. Check progress, then take the next concrete step.",
+            g.objective
+        ))],
+        TurnOpts { synthetic: true, ..Default::default() },
+    );
     Ok(ThreadResponse { thread: t })
 }
 
@@ -711,28 +738,15 @@ pub async fn review_start(engine: &Engine, p: ReviewStartParams) -> EResult<Turn
     {
         hidden.push_str(&format!("\n\nReview guidelines from the user (always apply):\n{r}"));
     }
-    if rt.is_running() {
-        return Err(EngineError::new(jsonrpc::error_codes::THREAD_BUSY, "a turn is running"));
-    }
-    let prev_model = t.model.clone();
-    if let Some(r) = reviewer {
-        engine.update_thread(&rt, |t| t.model = Some(r));
-    }
+    // The reviewer model applies to this turn only: the thread keeps its own model, so there is
+    // nothing to restore afterwards and a turn that follows the review runs on the right one.
     let turn = turn::spawn_turn(
         engine,
         rt.clone(),
         vec![UserInput::text(text)],
-        TurnOpts { mode: TurnMode::Review, hidden_context: Some(hidden), ..Default::default() },
-    );
-    // restore the thread's model once the review turn is set up
-    let e2 = engine.clone();
-    let rt2 = rt.clone();
-    tokio::spawn(async move {
-        while rt2.is_running() {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        }
-        e2.update_thread(&rt2, |t| t.model = prev_model);
-    });
+        TurnOpts { mode: TurnMode::Review, model: reviewer, hidden_context: Some(hidden), ..Default::default() },
+    )
+    .ok_or_else(|| EngineError::new(jsonrpc::error_codes::THREAD_BUSY, "a turn is running"))?;
     Ok(TurnStartResponse { turn: Some(turn), queued: false, steered: false })
 }
 
@@ -1191,6 +1205,8 @@ pub async fn project_add(engine: &Engine, p: ProjectAddParams) -> EResult<Projec
         last_opened_at: now_ms(),
         collapsed: false,
         is_git: false,
+        sections: vec![],
+        worktree: None,
     });
     project.last_opened_at = now_ms();
     engine.store.upsert_project(&project).map_err(EngineError::from)?;
@@ -1219,6 +1235,17 @@ pub fn project_update(engine: &Engine, p: ProjectUpdateParams) -> EResult<Projec
     if let Some(d) = p.default_environment {
         project.default_environment = Some(d);
     }
+    let mut removed_sections: Vec<String> = Vec::new();
+    if let Some(sections) = p.sections {
+        let sections = clean_sections(sections)?;
+        removed_sections = project
+            .sections
+            .iter()
+            .filter(|old| !sections.iter().any(|s| s.id == old.id))
+            .map(|s| s.id.clone())
+            .collect();
+        project.sections = sections;
+    }
     let root = PathBuf::from(project.primary_folder());
     if p.actions.is_some() || p.environments.is_some() {
         if !engine.is_trusted(&root) {
@@ -1235,15 +1262,211 @@ pub fn project_update(engine: &Engine, p: ProjectUpdateParams) -> EResult<Projec
         }
     }
     engine.store.upsert_project(&project).map_err(EngineError::from)?;
+    if !removed_sections.is_empty() {
+        unfile_threads(engine, &project.id, &removed_sections);
+    }
     let project = hydrate(engine, project);
     notify_projects(engine);
     Ok(ProjectResponse { project })
+}
+
+/// Longest section name kept (the sidebar is narrow).
+const SECTION_NAME_MAX: usize = 60;
+
+/// Validate a project's section list: names trimmed, non-empty and distinct; ids distinct,
+/// with a fresh id for each new entry.
+fn clean_sections(sections: Vec<ThreadSection>) -> EResult<Vec<ThreadSection>> {
+    let mut out: Vec<ThreadSection> = Vec::new();
+    for mut s in sections {
+        s.name = s.name.trim().chars().take(SECTION_NAME_MAX).collect::<String>().trim_end().to_string();
+        if s.name.is_empty() {
+            return Err(bad("a section needs a name"));
+        }
+        if out.iter().any(|o| o.name.to_lowercase() == s.name.to_lowercase()) {
+            return Err(bad(format!("there is already a section named \"{}\"", s.name)));
+        }
+        if s.id.is_empty() {
+            s.id = new_id("sec");
+        } else if out.iter().any(|o| o.id == s.id) {
+            return Err(bad("two sections have the same id"));
+        }
+        out.push(s);
+    }
+    Ok(out)
+}
+
+/// Take a project's threads out of sections that no longer exist.
+fn unfile_threads(engine: &Engine, project_id: &str, removed: &[String]) {
+    for archived in [false, true] {
+        let params = ThreadListParams {
+            project_id: Some(project_id.to_string()),
+            archived: Some(archived),
+            limit: Some(5000),
+            ..Default::default()
+        };
+        for mut t in engine.store.list_threads(&params).unwrap_or_default() {
+            if !t.section_id.as_ref().is_some_and(|s| removed.contains(s)) {
+                continue;
+            }
+            match engine.loaded(&t.id) {
+                Some(rt) => {
+                    engine.update_thread(&rt, |t| t.section_id = None);
+                }
+                // not in memory: no need to read its rollout for this
+                None => {
+                    t.section_id = None;
+                    let _ = engine.store.upsert_thread(&t, None);
+                    engine.emitter().thread_updated(&t);
+                }
+            }
+        }
+    }
 }
 
 pub fn project_remove(engine: &Engine, p: ProjectIdParams) -> EResult<EmptyResponse> {
     engine.store.delete_project(&p.id).map_err(EngineError::from)?;
     notify_projects(engine);
     Ok(EmptyResponse {})
+}
+
+/// Folder name under the worktrees directory for permanent worktrees. Thread worktrees live
+/// in `<worktrees>/<repo slug>/…`, and a slug never starts with `_`.
+const PERMANENT_DIR: &str = "_projects";
+
+/// Create a permanent worktree of a project's repository and add it as a project of its own.
+pub async fn project_add_worktree(engine: &Engine, p: ProjectAddWorktreeParams) -> EResult<ProjectResponse> {
+    let parent = engine.project(&p.project_id)?;
+    let root = PathBuf::from(parent.primary_folder());
+    let g = Git::new(&root);
+    if !g.is_repo().await {
+        return Err(bad(format!("{} is not a git repository; a worktree needs git", root.display())));
+    }
+    let branch = p.branch.trim().to_string();
+    if branch.is_empty() {
+        return Err(bad("a branch name is required"));
+    }
+    let repo_root = g.repo_root().await.map_err(git_err)?;
+    let repo_slug =
+        slug(&repo_root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "project".into()));
+    let dir = engine.user_settings().worktrees_dir.join(PERMANENT_DIR).join(if repo_slug.is_empty() {
+        "project".to_string()
+    } else {
+        repo_slug
+    });
+    let stem = Some(slug(&branch)).filter(|s| !s.is_empty()).unwrap_or_else(|| "worktree".into());
+    let mut path = dir.join(&stem);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}"));
+        n += 1;
+    }
+    let base = if g.branch_exists(&branch).await.map_err(git_err)? {
+        // an existing branch is checked out as it is (git refuses one that is checked out elsewhere)
+        g.worktree_add_existing(&path, &branch).await.map_err(git_err)?;
+        None
+    } else {
+        let base = match p.base.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+            Some(b) => b.to_string(),
+            None => g.current_branch().await.ok().flatten().unwrap_or_else(|| "HEAD".into()),
+        };
+        g.worktree_add(&path, &branch, &base).await.map_err(git_err)?;
+        Some(base)
+    };
+    let _ = g.copy_worktree_include(&repo_root, &path).await;
+    let folder = odex_config::home::dunce_like(&path).to_string_lossy().to_string();
+    let project = Project {
+        id: new_id("proj"),
+        name: p
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(String::from)
+            .unwrap_or_else(|| format!("{} ({branch})", parent.name)),
+        folders: vec![folder.clone()],
+        primary: 0,
+        trusted: false,
+        actions: vec![],
+        environments: vec![],
+        default_environment: parent.default_environment.clone(),
+        created_at: now_ms(),
+        last_opened_at: now_ms(),
+        collapsed: false,
+        is_git: true,
+        sections: vec![],
+        worktree: Some(ProjectWorktree {
+            repo_root: repo_root.to_string_lossy().to_string(),
+            branch,
+            base,
+            parent_project_id: Some(parent.id.clone()),
+        }),
+    };
+    engine.store.upsert_project(&project).map_err(EngineError::from)?;
+    // the same repository the user already trusted, checked out a second time
+    if engine.is_trusted(&root) && !engine.is_trusted(Path::new(&folder)) {
+        trust_set(engine, TrustParams { path: folder, trusted: true })?;
+    }
+    let project = hydrate(engine, project);
+    notify_projects(engine);
+    Ok(ProjectResponse { project })
+}
+
+/// Delete a permanent worktree (the branch stays) and its project entry. The project's
+/// threads are archived: their folder is gone.
+pub async fn project_remove_worktree(engine: &Engine, p: ProjectRemoveWorktreeParams) -> EResult<EmptyResponse> {
+    let project = engine.project(&p.id)?;
+    let Some(wt) = project.worktree.clone() else {
+        return Err(bad("this project is not a permanent worktree"));
+    };
+    let list = |archived: bool| {
+        let params = ThreadListParams {
+            project_id: Some(project.id.clone()),
+            archived: Some(archived),
+            limit: Some(5000),
+            ..Default::default()
+        };
+        engine.store.list_threads(&params).unwrap_or_default()
+    };
+    let open = list(false);
+    if open.iter().any(|t| engine.loaded(&t.id).is_some_and(|rt| rt.is_running())) {
+        return Err(EngineError::new(
+            jsonrpc::error_codes::THREAD_BUSY,
+            "a thread in this worktree is running; stop it first",
+        ));
+    }
+    let path = PathBuf::from(project.primary_folder());
+    if path.is_dir() {
+        Git::new(&wt.repo_root).worktree_remove(&path, p.force).await.map_err(|e| {
+            let msg = e.to_string();
+            if !p.force && (msg.contains("modified or untracked") || msg.contains("--force")) {
+                EngineError::new(
+                    jsonrpc::error_codes::GIT_ERROR,
+                    format!("the worktree has uncommitted changes ({})", msg.trim()),
+                )
+            } else {
+                git_err(msg)
+            }
+        })?;
+    } else {
+        // already deleted by hand: let git forget it
+        let _ = Git::new(&wt.repo_root).worktree_remove(&path, true).await;
+    }
+    for t in open {
+        let _ = thread_archive(engine, ThreadArchiveParams { thread_id: t.id, remove_worktree: false }).await;
+    }
+    engine.store.delete_project(&project.id).map_err(EngineError::from)?;
+    notify_projects(engine);
+    Ok(EmptyResponse {})
+}
+
+/// What an editor reports for a thread's (or a folder's) workspace through the IDE bridge.
+pub fn ide_context(engine: &Engine, p: IdeContextParams) -> EResult<IdeContextResponse> {
+    let context = match (&p.thread_id, &p.cwd) {
+        (Some(id), _) => crate::ide_context::for_thread(engine, &engine.thread(id)?.thread()),
+        (None, Some(cwd)) => crate::ide_context::for_folder(engine, Path::new(cwd)),
+        (None, None) => return Err(bad("threadId or cwd is required")),
+    };
+    Ok(IdeContextResponse { context, bridge_dir: crate::ide_context::bridge_dir(engine).to_string_lossy().to_string() })
 }
 
 /// Context-aware starter prompts for the home composer (utility model; empty on failure).
@@ -1578,29 +1801,33 @@ fn with_user_prompt(base: &str, extra: Option<&str>) -> String {
 
 /// GitHub access: the desktop's `github:token` secret (pushed live with `secrets/set`), then
 /// `GITHUB_TOKEN` / `GH_TOKEN`; `ODEX_GITHUB_API` overrides the REST base.
-fn github(engine: &Engine) -> odex_git::pr::GithubConfig {
+pub(crate) fn github(engine: &Engine) -> odex_git::pr::GithubConfig {
     let token = engine.secrets.read().unwrap().get("github:token").cloned();
     odex_git::pr::GithubConfig::resolve(token.as_deref())
 }
 
-/// Record a PR summary on a thread (badges); only publishes real changes.
-fn set_thread_pr(engine: &Engine, thread_id: &str, pr: ThreadPr) {
-    let Ok(rt) = engine.thread(thread_id) else { return };
-    let cur = rt.thread().pr;
-    let same = cur.as_ref().is_some_and(|c| {
-        c.number == pr.number
-            && c.state == pr.state
-            && c.url == pr.url
-            && c.title == pr.title
-            && c.checks == pr.checks
-            && c.failed_checks == pr.failed_checks
-    });
-    if !same {
-        engine.update_thread(&rt, |t| t.pr = Some(pr));
-    }
+/// Whether two PR summaries show the same badge (when they were checked aside).
+pub(crate) fn same_pr(a: &ThreadPr, b: &ThreadPr) -> bool {
+    a.number == b.number
+        && a.state == b.state
+        && a.url == b.url
+        && a.title == b.title
+        && a.checks == b.checks
+        && a.failed_checks == b.failed_checks
 }
 
-fn thread_pr_of(pr: &PullRequest) -> ThreadPr {
+/// Record a PR summary on a thread (badges). Only a real change is published; returns
+/// whether there was one.
+pub(crate) fn set_thread_pr(engine: &Engine, thread_id: &str, pr: ThreadPr) -> bool {
+    let Ok(rt) = engine.thread(thread_id) else { return false };
+    if rt.thread().pr.as_ref().is_some_and(|cur| same_pr(cur, &pr)) {
+        return false;
+    }
+    engine.update_thread(&rt, |t| t.pr = Some(pr));
+    true
+}
+
+pub(crate) fn thread_pr_of(pr: &PullRequest) -> ThreadPr {
     let (checks, failed_checks) = odex_git::pr::summarize_checks(&pr.checks);
     ThreadPr {
         number: pr.number,

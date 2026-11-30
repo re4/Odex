@@ -1,0 +1,158 @@
+//! Exact token counts from a model's own `tokenizer.json` (`tokenizer_path` on a model).
+//!
+//! Built with the `hf-tokenizer` feature, which is on by default. Without it [`load`] says so
+//! and the caller stays on the calibrated ratio.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::tokens::TokenCounter;
+
+/// The file a `tokenizer_path` names: the file itself, or `tokenizer.json` inside a model folder.
+pub fn tokenizer_file(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        path.join("tokenizer.json")
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// A loaded tokenizer, or why the file could not be used.
+pub type Loaded = Result<Arc<dyn TokenCounter>, String>;
+
+/// Load the tokenizer at `path` (a `tokenizer.json`, or a folder that holds one).
+#[cfg(feature = "hf-tokenizer")]
+pub fn load(path: &Path) -> Loaded {
+    let file = tokenizer_file(path);
+    let mut tok = tokenizers::Tokenizer::from_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    // A tokenizer.json can carry truncation and padding settings from training. A count has to
+    // see all of the text and nothing else.
+    tok.with_truncation(None).map_err(|e| format!("{}: {e}", file.display()))?;
+    tok.with_padding(None);
+    Ok(Arc::new(hf::Counter::new(tok)))
+}
+
+#[cfg(not(feature = "hf-tokenizer"))]
+pub fn load(path: &Path) -> Loaded {
+    Err(format!(
+        "{}: this build has no tokenizer support (odex-llm was built without the `hf-tokenizer` feature)",
+        tokenizer_file(path).display()
+    ))
+}
+
+#[cfg(feature = "hf-tokenizer")]
+mod hf {
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::sync::Mutex;
+
+    use crate::tokens::TokenCounter;
+
+    /// Texts shorter than this are cheap to encode again; longer ones are remembered.
+    const CACHE_MIN_BYTES: usize = 256;
+    /// Remembered counts before the cache starts over.
+    const CACHE_MAX_ENTRIES: usize = 4096;
+
+    pub(super) struct Counter {
+        tok: tokenizers::Tokenizer,
+        /// (length, hash) of a text → its count. A thread's history is counted again before
+        /// every model call, and nearly all of it is unchanged since the last time.
+        seen: Mutex<HashMap<(usize, u64), u32>>,
+    }
+
+    impl Counter {
+        pub(super) fn new(tok: tokenizers::Tokenizer) -> Self {
+            Self { tok, seen: Mutex::new(HashMap::new()) }
+        }
+
+        fn encode(&self, text: &str) -> u32 {
+            match self.tok.encode_fast(text, false) {
+                Ok(enc) => enc.len() as u32,
+                // never seen in practice; err on the side of a larger prompt
+                Err(_) => text.len().div_ceil(3) as u32,
+            }
+        }
+    }
+
+    impl TokenCounter for Counter {
+        fn count(&self, text: &str) -> u32 {
+            if text.len() < CACHE_MIN_BYTES {
+                return self.encode(text);
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            let key = (text.len(), h.finish());
+            if let Some(n) = self.seen.lock().unwrap().get(&key) {
+                return *n;
+            }
+            let n = self.encode(text);
+            let mut seen = self.seen.lock().unwrap();
+            if seen.len() >= CACHE_MAX_ENTRIES {
+                seen.clear();
+            }
+            seen.insert(key, n);
+            n
+        }
+    }
+}
+
+#[cfg(all(test, feature = "hf-tokenizer"))]
+mod tests {
+    use super::*;
+
+    /// A word-level tokenizer over a tiny vocabulary: every whitespace- or punctuation-separated
+    /// piece is one token. It carries a truncation block (as files saved after training do) to
+    /// prove a count is never cut short.
+    pub(crate) const WORD_LEVEL: &str = r#"{
+      "version": "1.0",
+      "truncation": { "direction": "Right", "max_length": 4, "strategy": "LongestFirst", "stride": 0 },
+      "padding": null,
+      "added_tokens": [
+        { "id": 0, "content": "[UNK]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true },
+        { "id": 1, "content": "[BOS]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true }
+      ],
+      "normalizer": null,
+      "pre_tokenizer": { "type": "Whitespace" },
+      "post_processor": {
+        "type": "TemplateProcessing",
+        "single": [ { "SpecialToken": { "id": "[BOS]", "type_id": 0 } }, { "Sequence": { "id": "A", "type_id": 0 } } ],
+        "pair": [ { "Sequence": { "id": "A", "type_id": 0 } }, { "Sequence": { "id": "B", "type_id": 1 } } ],
+        "special_tokens": { "[BOS]": { "id": "[BOS]", "ids": [1], "tokens": ["[BOS]"] } }
+      },
+      "decoder": null,
+      "model": { "type": "WordLevel", "vocab": { "[UNK]": 0, "[BOS]": 1, "hello": 2, "world": 3 }, "unk_token": "[UNK]" }
+    }"#;
+
+    #[test]
+    fn counts_with_the_models_tokenizer() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tokenizer.json");
+        std::fs::write(&file, WORD_LEVEL).unwrap();
+
+        let counter = load(&file).expect("the tokenizer loads");
+        assert_eq!(counter.count("hello world"), 2);
+        // punctuation is its own piece; no [BOS] is added to a fragment of the prompt
+        assert_eq!(counter.count("hello, world!"), 4);
+        // the file's truncation (4 tokens) does not apply
+        assert_eq!(counter.count("one two three four five six seven eight nine ten"), 10);
+        // long texts go through the cache and come back the same
+        let long = "hello world ".repeat(200);
+        assert_eq!(counter.count(&long), 400);
+        assert_eq!(counter.count(&long), 400);
+
+        // a model folder works as well as the file inside it
+        let by_folder = load(dir.path()).expect("tokenizer.json is found in the folder");
+        assert_eq!(by_folder.count("hello world"), 2);
+    }
+
+    #[test]
+    fn a_missing_or_broken_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = load(&dir.path().join("nope.json")).err().expect("no such file");
+        assert!(missing.contains("nope.json"), "{missing}");
+        let bad = dir.path().join("tokenizer.json");
+        std::fs::write(&bad, "{ not a tokenizer").unwrap();
+        let broken = load(&bad).err().expect("not a tokenizer");
+        assert!(broken.contains("tokenizer.json"), "{broken}");
+    }
+}

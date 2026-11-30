@@ -6,7 +6,7 @@
 //! before quitting to run it. `ODEX_UPDATE_URL` points at another feed (any
 //! folder served over HTTP with `latest.yml` and the installer): mirrors, tests.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -215,9 +215,8 @@ impl Updater {
         if !paths::is_packaged() && feed().is_none() {
             return self.unsupported("Development builds don’t update themselves.");
         }
-        if !cfg!(windows) {
-            return self
-                .unsupported("This package format can’t update itself. Download new versions from the releases page.");
+        if let Err(why) = install_kind() {
+            return self.unsupported(&why);
         }
         self.supported.store(true, Ordering::SeqCst);
         self.auto.store(d.settings.bool("autoUpdate"), Ordering::SeqCst);
@@ -455,17 +454,132 @@ pub fn install(d: &Arc<Desktop>) {
         return d.updater.fail(d, "The downloaded update is gone; check for updates again.".into());
     }
     log("INFO", &format!("installing {}", installer.display()));
-    // Silent: the installer reuses the current install folder and options. /R: start Odex afterwards.
-    let spawned = std::process::Command::new(&installer).args(["/S", "/R", "/UPDATE"]).spawn();
-    match spawned {
-        Ok(_) => windows::quit(d),
-        Err(e) => d.updater.fail(d, format!("Couldn’t start the installer: {e}")),
+    let started = match install_kind() {
+        // Silent: the installer reuses the current install folder and options. /R: start Odex afterwards.
+        Ok(InstallKind::Nsis) => std::process::Command::new(&installer)
+            .args(["/S", "/R", "/UPDATE"])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Couldn’t start the installer: {e}")),
+        // The running AppImage is replaced in place and started again.
+        Ok(InstallKind::AppImage(target)) => replace_file(&installer, &target)
+            .map_err(|e| format!("Couldn’t replace {}: {e}", target.display()))
+            .and_then(|()| {
+                std::process::Command::new(&target)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("The update is installed, but Odex couldn’t be started again: {e}"))
+            }),
+        // The disk image opens in Finder; dragging Odex to Applications finishes the update.
+        Ok(InstallKind::DiskImage) => std::process::Command::new("open")
+            .arg(&installer)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Couldn’t open the downloaded update: {e}")),
+        Err(why) => Err(why),
+    };
+    match started {
+        Ok(()) => windows::quit(d),
+        Err(e) => d.updater.fail(d, e),
     }
+}
+
+/// How this build installs an update it downloaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InstallKind {
+    /// Windows: run the NSIS installer silently.
+    Nsis,
+    /// Linux: swap the AppImage this process was started from.
+    AppImage(PathBuf),
+    /// macOS: open the downloaded disk image for the user.
+    DiskImage,
+}
+
+/// The way this build updates itself, or why it cannot.
+fn install_kind() -> Result<InstallKind, String> {
+    if cfg!(windows) {
+        Ok(InstallKind::Nsis)
+    } else if cfg!(target_os = "macos") {
+        Ok(InstallKind::DiskImage)
+    } else {
+        appimage_target(std::env::var_os("APPIMAGE").map(PathBuf::from))
+    }
+}
+
+/// The AppImage to replace: the file the AppImage runtime names in `APPIMAGE`, when its folder
+/// can be written to. Other Linux packages (deb, rpm, a distro's own) are updated by their
+/// package manager.
+fn appimage_target(appimage: Option<PathBuf>) -> Result<InstallKind, String> {
+    const ELSEWHERE: &str = "Download new versions from the releases page.";
+    let Some(path) = appimage.filter(|p| p.is_file()) else {
+        return Err(format!("Only the AppImage can update itself. {ELSEWHERE}"));
+    };
+    let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    // the new file is written beside the old one and renamed over it
+    let probe = folder.join(format!(".odex-update-{}", std::process::id()));
+    match std::fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            Ok(InstallKind::AppImage(path))
+        }
+        Err(_) => {
+            Err(format!("Odex can’t write to {}, so it can’t update itself there. {ELSEWHERE}", folder.display()))
+        }
+    }
+}
+
+/// Put `new` in the place of `target`: copied next to it (the download may be on another
+/// file system), made executable, then renamed over it, so `target` is always a whole file.
+/// A program running from the old file keeps running: the old file lives until it exits.
+fn replace_file(new: &Path, target: &Path) -> std::io::Result<()> {
+    let staged = target.with_extension("update");
+    std::fs::copy(new, &staged)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::rename(&staged, target).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staged);
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_appimage_is_replaced_in_place() {
+        let dir = std::env::temp_dir().join(format!("odex-appimage-{}-{}", std::process::id(), paths::now_ms()));
+        std::fs::create_dir_all(dir.join("downloads")).unwrap();
+        let target = dir.join("Odex.AppImage");
+        std::fs::write(&target, "old build").unwrap();
+        let new = dir.join("downloads").join("Odex-0.3.0.AppImage");
+        std::fs::write(&new, "new build").unwrap();
+
+        // the AppImage this process "runs from" is the one to replace
+        assert_eq!(appimage_target(Some(target.clone())), Ok(InstallKind::AppImage(target.clone())));
+        assert!(std::fs::read_dir(&dir).unwrap().count() == 2, "the write probe is cleaned up");
+        // not an AppImage (no APPIMAGE, or it names nothing): updates come from elsewhere
+        for none in [None, Some(dir.join("gone.AppImage"))] {
+            let why = appimage_target(none).unwrap_err();
+            assert!(why.contains("Only the AppImage can update itself"), "{why}");
+        }
+
+        replace_file(&new, &target).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new build");
+        assert!(new.is_file(), "the download is left for the cache to clean up");
+        assert!(!dir.join("Odex.update").exists(), "nothing staged is left behind");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o755);
+        }
+        // a download that is gone leaves the installed file alone
+        assert!(replace_file(&dir.join("downloads").join("missing"), &target).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new build");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn compares_versions() {

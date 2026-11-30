@@ -192,6 +192,7 @@ impl EngineHost {
             Ok(v) => {
                 self.status.lock().unwrap().init = v;
                 self.set_state(&d, "ready");
+                refresh_notify_overrides(&d).await;
             }
             Err(e) => {
                 self.shutdown(Duration::from_millis(500)).await;
@@ -319,7 +320,8 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Va
         "turn/completed" => {
             tray::schedule_usage_refresh(2000);
             let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or("").to_string();
-            let pref = d.settings.str("notifyTurnComplete");
+            let overrides = *d.notify.lock().unwrap();
+            let pref = overrides.turn_complete_pref(&d.settings.str("notifyTurnComplete"));
             if pref == "always" || (pref == "background" && !windows::any_focused(d)) {
                 let failed = params.pointer("/turn/status").and_then(Value::as_str) == Some("failed");
                 let name = d
@@ -339,6 +341,66 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Va
 
 pub fn is_http(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
+}
+
+// -------------------------------------------------- [notifications] overrides
+
+/// `[notifications]` in config.toml. The desktop keeps its notification settings in
+/// `desktop.json` (Settings → General); a value set in the config file overrides the matching
+/// one, so a profile or a hand-written config can pin it. Unset values change nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NotifyOverrides {
+    pub turn_complete: Option<bool>,
+    pub approval_needed: Option<bool>,
+    pub keep_awake: Option<bool>,
+}
+
+impl NotifyOverrides {
+    /// From a `config/read` (or `config/write`) result: the effective, layered config.
+    pub fn from_config(config: &Value) -> Self {
+        let flag = |key: &str| config.pointer(&format!("/effective/notifications/{key}")).and_then(Value::as_bool);
+        Self {
+            turn_complete: flag("turn_complete"),
+            approval_needed: flag("approval_needed"),
+            keep_awake: flag("keep_awake"),
+        }
+    }
+
+    /// When a finished turn is announced: `never`, `background` or `always`. `false` turns the
+    /// notification off; `true` turns it on, keeping "always" if that is what the setting says.
+    pub fn turn_complete_pref(&self, setting: &str) -> String {
+        match self.turn_complete {
+            Some(false) => "never".into(),
+            Some(true) if setting != "always" => "background".into(),
+            _ => setting.to_string(),
+        }
+    }
+
+    pub fn approvals(&self, setting: bool) -> bool {
+        self.approval_needed.unwrap_or(setting)
+    }
+
+    pub fn keep_awake(&self, setting: bool) -> bool {
+        self.keep_awake.unwrap_or(setting)
+    }
+}
+
+/// Take `[notifications]` from a config the engine just returned.
+pub fn apply_notify_overrides(d: &Desktop, config: &Value) {
+    let next = NotifyOverrides::from_config(config);
+    let changed = std::mem::replace(&mut *d.notify.lock().unwrap(), next) != next;
+    if changed {
+        // keep-awake follows the tray's refresh
+        tray::schedule_refresh();
+    }
+}
+
+/// Re-read `[notifications]` from the engine's effective config (it changes with the active
+/// profile and with edits to config.toml).
+pub async fn refresh_notify_overrides(d: &Arc<Desktop>) {
+    if let Ok(config) = d.engine.request("config/read", json!({})).await {
+        apply_notify_overrides(d, &config);
+    }
 }
 
 // ------------------------------------------------------------ server requests
@@ -416,7 +478,8 @@ async fn server_request(method: &str, params: Value) -> anyhow::Result<Value> {
             Ok(json!({}))
         }
         "approval/request" => {
-            if d.settings.bool("notifyApprovals") && !windows::any_focused(&d) {
+            let overrides = *d.notify.lock().unwrap();
+            if overrides.approvals(d.settings.bool("notifyApprovals")) && !windows::any_focused(&d) {
                 let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or("").to_string();
                 let name = d
                     .threads
@@ -453,4 +516,36 @@ pub async fn toggle_kill_switch(d: &Arc<Desktop>, force: Option<bool>) {
     }
     d.hub.emit("odex:kill-switch", &d.kill_switch.load(Ordering::SeqCst));
     tray::schedule_refresh();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_notifications_override_the_desktop_settings() {
+        let none = NotifyOverrides::from_config(&json!({ "effective": {} }));
+        assert_eq!(none, NotifyOverrides::default());
+        // nothing set: the desktop settings stand
+        assert_eq!(none.turn_complete_pref("always"), "always");
+        assert_eq!(none.turn_complete_pref("never"), "never");
+        assert!(none.approvals(true) && !none.approvals(false));
+        assert!(none.keep_awake(true) && !none.keep_awake(false));
+
+        let off = NotifyOverrides::from_config(&json!({
+            "effective": { "notifications": { "turn_complete": false, "approval_needed": false, "keep_awake": false } }
+        }));
+        assert_eq!(off.turn_complete_pref("always"), "never");
+        assert!(!off.approvals(true) && !off.keep_awake(true));
+
+        let on = NotifyOverrides::from_config(&json!({
+            "effective": { "notifications": { "turn_complete": true, "approval_needed": true, "keep_awake": true } },
+            // only the effective (layered) config counts
+            "user": { "notifications": { "turn_complete": false } }
+        }));
+        assert_eq!(on.turn_complete_pref("never"), "background");
+        assert_eq!(on.turn_complete_pref("background"), "background");
+        assert_eq!(on.turn_complete_pref("always"), "always");
+        assert!(on.approvals(false) && on.keep_awake(false));
+    }
 }

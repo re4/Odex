@@ -92,6 +92,29 @@ impl Ctx<'_> {
 }
 
 /// Run Doctor for one model. `quick` skips the prefix-cache timing.
+/// Text counted by both the local tokenizer and the server: code, prose, digits and non-ASCII.
+const TOKENIZER_SAMPLE: &str = "fn main() {\n    println!(\"Hello, wörld — 你好\");\n}\n\
+// The quick brown fox jumps over the lazy dog. 0123456789\n\
+SELECT id, name FROM users WHERE created_at > '2024-01-01' ORDER BY id DESC;\n";
+
+/// The local tokenizer's count of the sample against the server's (`None`: no `/tokenize`).
+fn tokenizer_verdict(ours: u32, theirs: Option<u32>) -> (CheckStatus, String) {
+    match theirs {
+        Some(n) if n == ours => (CheckStatus::Pass, format!("matches the server ({ours} tokens for the sample)")),
+        Some(n) => (
+            CheckStatus::Warn,
+            format!(
+                "counts {ours} tokens where the server counts {n}: tokenizer_path looks like another model's \
+                 tokenizer, so token counts will be off"
+            ),
+        ),
+        None => (
+            CheckStatus::Pass,
+            format!("loaded ({ours} tokens for the sample); the server has no /tokenize to compare with"),
+        ),
+    }
+}
+
 pub async fn run(registry: &ModelRegistry, h: &ModelHandle, quick: bool) -> DoctorReport {
     let preset = h.model.preset.as_deref().and_then(|p| registry.presets().get(p)).cloned();
     let preset_flags = preset
@@ -434,6 +457,20 @@ pub async fn run(registry: &ModelRegistry, h: &ModelHandle, quick: bool) -> Doct
             t0,
             vec![],
         ),
+    }
+
+    // 8b. the local tokenizer (`tokenizer_path`), compared with the server's own count
+    if let Some(local) = registry.tokenizer(&h.model.key) {
+        let t0 = Instant::now();
+        let (status, detail) = match local {
+            Err(e) => (CheckStatus::Warn, format!("could not be loaded ({e}); Odex will estimate token counts")),
+            Ok(counter) => {
+                let ours = counter.count(TOKENIZER_SAMPLE);
+                let theirs = discovery::tokenize_text(client, &h.model.model_id, TOKENIZER_SAMPLE).await.ok();
+                tokenizer_verdict(ours, theirs)
+            }
+        };
+        c.push("localTokenizer", "Local tokenizer", status, detail, t0, vec![]);
     }
 
     // 9. prefix cache speed-up

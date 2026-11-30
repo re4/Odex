@@ -319,3 +319,201 @@ async fn doctor_against_mock() {
     assert_eq!(status("structuredOutput"), Some(Pass));
     assert!(report.inferred_capabilities.tools && report.inferred_capabilities.parallel_tools);
 }
+
+/// Doctor's "Local tokenizer" check: only for a model with `tokenizer_path`, and it compares the
+/// file's count with the server's.
+#[cfg(feature = "hf-tokenizer")]
+#[tokio::test]
+async fn doctor_checks_the_local_tokenizer() {
+    use odex_config::{OdexHome, Settings};
+    use odex_protocol::config_types::{ConfigToml, ModelToml};
+    use odex_protocol::CheckStatus;
+
+    // one token per character, like a mock server set to one character per token
+    const PER_CHAR: &str = r#"{
+      "version": "1.0", "truncation": null, "padding": null, "added_tokens": [], "normalizer": null,
+      "pre_tokenizer": { "type": "Split", "pattern": { "Regex": "(?s:.)" }, "behavior": "Isolated", "invert": false },
+      "post_processor": null, "decoder": null,
+      "model": { "type": "WordLevel", "vocab": { "[UNK]": 0 }, "unk_token": "[UNK]" }
+    }"#;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("tokenizer.json"), PER_CHAR).unwrap();
+
+    async fn check(dir: &std::path::Path, chars_per_token: f64, file: &str) -> Option<(CheckStatus, String)> {
+        let server = MockServer::start(MockConfig { chars_per_token, ..Default::default() }).await;
+        server.set_policy(|_| MockReply::text("OK"));
+        let mut cfg = ConfigToml::default();
+        cfg.model_providers
+            .insert("mock".into(), ModelProviderToml { base_url: Some(server.url.clone()), ..Default::default() });
+        cfg.models.insert(
+            "coder".into(),
+            ModelToml {
+                provider: Some("mock".into()),
+                model: Some("mock-coder".into()),
+                tokenizer_path: (!file.is_empty()).then(|| dir.join(file).to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        );
+        let presets = Presets::builtin();
+        let settings = Settings::resolve(&cfg, &presets, &OdexHome::at(dir.join("home")));
+        let reg = odex_llm::ModelRegistry::new(settings, presets, None);
+        reg.refresh().await;
+        let h = reg.resolve("coder").expect("the configured model");
+        let report = odex_llm::doctor::run(&reg, &h, true).await;
+        report.checks.iter().find(|c| c.id == "localTokenizer").map(|c| (c.status, c.detail.clone()))
+    }
+
+    // the file agrees with the server
+    let (status, detail) = check(dir.path(), 1.0, "tokenizer.json").await.expect("the check ran");
+    assert_eq!(status, CheckStatus::Pass, "{detail}");
+    assert!(detail.contains("matches the server"), "{detail}");
+    // another model's tokenizer: the counts differ
+    let (status, detail) = check(dir.path(), 4.0, "tokenizer.json").await.expect("the check ran");
+    assert_eq!(status, CheckStatus::Warn, "{detail}");
+    assert!(detail.contains("where the server counts"), "{detail}");
+    // a path that does not load
+    let (status, detail) = check(dir.path(), 4.0, "absent.json").await.expect("the check ran");
+    assert_eq!(status, CheckStatus::Warn, "{detail}");
+    assert!(detail.contains("could not be loaded") && detail.contains("absent.json"), "{detail}");
+    // no tokenizer_path: no such check
+    assert!(check(dir.path(), 4.0, "").await.is_none());
+}
+
+// ------------------------------------------------------------ Responses API
+
+/// Like `setup`, for an endpoint configured with `wire_api = "responses"`.
+async fn setup_responses(max_len: u32) -> (MockServer, LlmClient, ResolvedModel) {
+    let server = MockServer::start(MockConfig {
+        models: vec![MockModel { id: "mock-coder".into(), max_model_len: max_len }],
+        ..Default::default()
+    })
+    .await;
+    let p = ModelProviderToml {
+        base_url: Some(server.url.clone()),
+        wire_api: Some(odex_protocol::WireApi::Responses),
+        stream_idle_timeout_ms: Some(400),
+        request_max_retries: Some(3),
+        stream_max_retries: Some(3),
+        ..Default::default()
+    };
+    let client = LlmClient::new(ResolvedProvider::from_toml("mock", &p), None);
+    let model = ResolvedModel::discovered("mock", "mock-coder", &Presets::builtin());
+    (server, client, model)
+}
+
+#[tokio::test]
+async fn responses_api_streams_text_reasoning_and_tool_calls() {
+    let (server, client, model) = setup_responses(32768).await;
+    server.push(MockReply::Reasoning {
+        reasoning: "Let me think.".into(),
+        text: "Hello from the Responses API, streaming in chunks.".into(),
+    });
+    let (res, events) = run(&client, &model, &req("hi")).await;
+    let r = res.unwrap();
+    assert_eq!(r.content, "Hello from the Responses API, streaming in chunks.");
+    assert_eq!(r.reasoning, "Let me think.");
+    assert_eq!(r.finish_reason, Some(FinishReason::Stop));
+    assert!(events.iter().filter(|e| matches!(e, ChatEvent::ContentDelta(_))).count() > 3);
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::ReasoningDelta(_))));
+    let u = r.usage.unwrap();
+    assert!(u.input_tokens > 0 && u.output_tokens > 0);
+
+    // the request went to /v1/responses, in that API's shape
+    let sent = server.last_request().unwrap().body;
+    assert_eq!(sent["wire_api"], "responses");
+    let raw = &sent["responses"];
+    assert_eq!(raw["input"], json!([{"role": "user", "content": "hi"}]));
+    assert_eq!(
+        raw["tools"],
+        json!([{"type": "function", "name": "read_file", "description": "Read a file",
+                "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}])
+    );
+    assert_eq!((&raw["max_output_tokens"], &raw["store"], &raw["stream"]), (&json!(256), &json!(false), &json!(true)));
+    assert_eq!(raw["tool_choice"], "auto");
+    for chat_only in ["messages", "max_tokens", "stream_options"] {
+        assert!(raw.get(chat_only).is_none(), "{chat_only}");
+    }
+
+    // two tool calls in one reply
+    server.push(MockReply::tools(vec![("read_file", json!({"path":"a.rs"})), ("read_file", json!({"path":"b.rs"}))]));
+    let (res, events) = run(&client, &model, &req("read both")).await;
+    let r = res.unwrap();
+    assert_eq!(r.tool_calls.len(), 2);
+    assert_eq!(r.tool_calls[0].arguments, json!({"path":"a.rs"}).to_string());
+    assert_eq!(r.tool_calls[1].arguments, json!({"path":"b.rs"}).to_string());
+    assert!(r.tool_calls.iter().all(|c| c.id.starts_with("call_")), "{:?}", r.tool_calls);
+    assert!(!r.fallback_parsed);
+    assert_eq!(r.finish_reason, Some(FinishReason::ToolCalls));
+    assert_eq!(events.iter().filter(|e| matches!(e, ChatEvent::ToolCallStart { .. })).count(), 2);
+
+    // the next request carries the calls and their results as items
+    let mut follow = req("read both");
+    follow.messages.push(ChatMessage::assistant_tool_calls(None, r.tool_calls.clone()));
+    follow.messages.push(ChatMessage::tool_result(r.tool_calls[0].id.clone(), "read_file", "fn main() {}"));
+    follow.messages.push(ChatMessage::tool_result(r.tool_calls[1].id.clone(), "read_file", "mod b;"));
+    server.push(MockReply::text("Both read."));
+    assert_eq!(run(&client, &model, &follow).await.0.unwrap().content, "Both read.");
+    let sent = server.last_request().unwrap();
+    let input = sent.body["responses"]["input"].as_array().unwrap().clone();
+    let kinds: Vec<&str> = input.iter().map(|i| i["type"].as_str().or(i["role"].as_str()).unwrap()).collect();
+    assert_eq!(kinds, ["user", "function_call", "function_call", "function_call_output", "function_call_output"]);
+    assert_eq!((&input[1]["call_id"], &input[1]["name"]), (&json!(r.tool_calls[0].id), &json!("read_file")));
+    assert_eq!((&input[3]["call_id"], &input[3]["output"]), (&json!(r.tool_calls[0].id), &json!("fn main() {}")));
+    // the same conversation, as the chat endpoint would have received it
+    let roles: Vec<&str> = sent.messages().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "tool", "tool"]);
+}
+
+#[tokio::test]
+async fn responses_api_shares_fallback_parsing_retries_and_overflow_recovery() {
+    let (server, client, model) = setup_responses(32768).await;
+    // tool markup that arrives as text is still read by the fallback parser
+    server.push(MockReply::ContentToolCall {
+        content:
+            "<tool_call>\n<function=read_file>\n<parameter=path>\nsrc/main.rs\n</parameter>\n</function>\n</tool_call>"
+                .into(),
+    });
+    let r = run(&client, &model, &req("read")).await.0.unwrap();
+    assert!(r.fallback_parsed);
+    assert_eq!(r.tool_calls[0].name, "read_file");
+
+    // a stream that drops before `response.completed` is retried
+    server.push(MockReply::Disconnect {
+        after_chunks: 6,
+        partial: Box::new(MockReply::text("partial output that will be cut")),
+    });
+    server.push(MockReply::text("complete output"));
+    let (res, events) = run(&client, &model, &req("q")).await;
+    assert_eq!(res.unwrap().content, "complete output");
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Retrying { .. })));
+
+    // structured output is asked for through `text.format`
+    let mut structured = req("verdict?");
+    structured.tools = vec![];
+    structured.structured = Some(StructuredOutput {
+        name: "verdict".into(),
+        schema: json!({"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}),
+    });
+    let r = run(&client, &model, &structured).await.0.unwrap();
+    assert!(serde_json::from_str::<serde_json::Value>(&r.content).unwrap().get("ok").is_some(), "{}", r.content);
+    let format = server.last_request().unwrap().body["responses"]["text"]["format"].clone();
+    assert_eq!((&format["type"], &format["name"]), (&json!("json_schema"), &json!("verdict")));
+    assert_eq!(format["schema"]["required"], json!(["ok"]));
+
+    // a prompt that does not fit: the Responses wording is recognised as a context overflow
+    let (server, client, model) = setup_responses(512).await;
+    server.push(MockReply::text("never"));
+    let big = "word ".repeat(1000);
+    match run(&client, &model, &req(&big)).await.0 {
+        Err(LlmError::ContextOverflow(o)) => {
+            assert_eq!(o.max_context, Some(512));
+            assert!(o.prompt_tokens.unwrap() > 512);
+            assert!(!o.max_tokens_only);
+        }
+        other => panic!("expected overflow, got {other:?}"),
+    }
+    // an unknown model is still reported as such
+    let mut other = model.clone();
+    other.model_id = "missing-model".into();
+    assert!(matches!(run(&client, &other, &req("hi")).await.0, Err(LlmError::ModelNotFound(_))));
+}

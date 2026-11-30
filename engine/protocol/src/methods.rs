@@ -202,6 +202,10 @@ pub struct ThreadUpdateParams {
     pub project_id: Option<String>,
     pub cwd: Option<String>,
     pub run_mode: Option<RunMode>,
+    /// A section of the thread's project; `""` takes the thread out of its section.
+    pub section_id: Option<String>,
+    /// Turn the IDE context on or off for this thread.
+    pub ide_context: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -522,6 +526,49 @@ pub struct ProjectUpdateParams {
     pub environments: Option<Vec<Environment>>,
     pub default_environment: Option<String>,
     pub collapsed: Option<bool>,
+    /// The whole list of thread sections, in order. An entry with an empty id is created;
+    /// a section left out is removed and its threads go back to the ungrouped list.
+    pub sections: Option<Vec<ThreadSection>>,
+}
+
+/// `project/addWorktree`: a permanent worktree of a project's repository, added as a project.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectAddWorktreeParams {
+    pub project_id: String,
+    /// The branch to work on: checked out when it exists, created from `base` otherwise.
+    pub branch: String,
+    /// Start point for a new branch (default: the repository's current branch).
+    pub base: Option<String>,
+    /// Display name (default: `<project> (<branch>)`).
+    pub name: Option<String>,
+}
+
+/// `project/removeWorktree`: delete a permanent worktree and its project entry.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectRemoveWorktreeParams {
+    pub id: String,
+    /// Delete the worktree even with uncommitted changes in it.
+    pub force: bool,
+}
+
+/// `ide/context`: what the editor reports for a thread's workspace right now.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IdeContextParams {
+    /// The thread whose folders the editor must have open. Without it, `cwd` is used.
+    pub thread_id: Option<String>,
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IdeContextResponse {
+    /// None when no editor with this workspace open is reporting.
+    pub context: Option<IdeContext>,
+    /// The folder editors write their state to (for plugins and for troubleshooting).
+    pub bridge_dir: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

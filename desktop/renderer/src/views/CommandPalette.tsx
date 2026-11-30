@@ -66,6 +66,7 @@ export function CommandPalette() {
     }
   }, [fileMode, query])
 
+  const remoteHosts = useApp((st) => st.settings?.remoteHosts)
   const entries: Entry[] = useMemo(() => {
     if (fileMode) {
       return files.map((f) => {
@@ -137,6 +138,8 @@ export function CommandPalette() {
       { id: 'search', label: 'Search threads', run: () => setUi({ view: 'search' }) },
       { id: 'automations', label: 'Automations', run: () => setUi({ view: 'automations' }) },
       { id: 'add-project', label: 'Add project folder…', icon: <FolderGit2 size={13} />, run: () => void A.addProjectFromDialog() },
+      { id: 'open-remote', label: 'Open remote host (SSH)…', run: () => void A.openRemoteHost() },
+      ...(remoteHosts ?? []).map((h) => ({ id: `open-remote:${h.host}`, label: `Open remote host: ${h.host}`, run: () => void A.openRemoteHost(h.host) })),
     ]
     if (!query) {
       // empty query: threads needing attention first, then commands
@@ -148,7 +151,7 @@ export function CommandPalette() {
       .filter((x) => x.s > 0)
       .sort((a, b) => b.s - a.s)
       .map((x) => x.e)
-  }, [fileMode, threadMode, files, order, threads, query, shortcuts, setUi])
+  }, [fileMode, threadMode, files, order, threads, query, shortcuts, setUi, remoteHosts])
 
   useEffect(() => setActive(0), [q, mode])
   useEffect(() => {
