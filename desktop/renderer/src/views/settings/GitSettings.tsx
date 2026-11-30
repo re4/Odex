@@ -181,6 +181,25 @@ export function GitSettings() {
         <PromptField initial={g.pr_prompt ?? ''} label="Pull request instructions" placeholder="e.g. Add a Risks section. Keep the summary under five bullet points." save={savePr} />
       </Section>
 
+      <Section title="Pull request status">
+        <Row label="Refresh in the background" hint="How often Odex re-checks the state and checks of open pull requests that belong to recent threads, so their badges update on their own.">
+          <select
+            className="select"
+            aria-label="Refresh pull request status"
+            style={{ minWidth: 160 }}
+            value={String(g.pr_poll_secs ?? 300)}
+            onChange={(e) => void write([{ keyPath: 'git.pr_poll_secs', value: e.target.value === '300' ? null : Number(e.target.value) }])}
+          >
+            <option value="0">Never</option>
+            <option value="60">Every minute</option>
+            <option value="300">Every 5 minutes</option>
+            <option value="900">Every 15 minutes</option>
+            <option value="3600">Every hour</option>
+            {g.pr_poll_secs != null && ![0, 60, 300, 900, 3600].includes(g.pr_poll_secs) && <option value={String(g.pr_poll_secs)}>Every {g.pr_poll_secs} seconds</option>}
+          </select>
+        </Row>
+      </Section>
+
       <Section title="GitHub">
         <GithubToken />
       </Section>

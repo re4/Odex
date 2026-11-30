@@ -74,6 +74,55 @@ impl Environment {
     }
 }
 
+/// A user-named group of threads inside a project's sidebar entry.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThreadSection {
+    /// Stable id. Empty in `project/update` for a section to create.
+    pub id: String,
+    pub name: String,
+    pub collapsed: bool,
+}
+
+/// Set on a project that is a permanent git worktree of another checkout
+/// (`project/addWorktree`). Unlike a thread's worktree it is never cleaned up by retention.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectWorktree {
+    /// The checkout the worktree belongs to.
+    pub repo_root: String,
+    pub branch: String,
+    /// What the branch was created from (none when an existing branch was checked out).
+    pub base: Option<String>,
+    /// The project it was created from, while that project exists.
+    pub parent_project_id: Option<String>,
+}
+
+/// What an editor reported about itself through the IDE bridge (`~/.odex/ide/*.json`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IdeContext {
+    /// `vscode`, `cursor`, `jetbrains`, `neovim`, … (free text from the editor's plugin).
+    pub editor: String,
+    pub workspace_folders: Vec<String>,
+    /// The file in the focused editor tab.
+    pub active_file: Option<String>,
+    pub selection: Option<IdeSelection>,
+    /// Other open files, most recently used first.
+    pub open_files: Vec<String>,
+    #[ts(type = "number")]
+    pub updated_at: i64,
+}
+
+/// The selected text in the active file. Lines are 1-based and inclusive.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct IdeSelection {
+    pub start_line: u32,
+    pub end_line: u32,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -92,6 +141,12 @@ pub struct Project {
     pub last_opened_at: i64,
     pub collapsed: bool,
     pub is_git: bool,
+    /// User-named thread groups, in sidebar order.
+    #[serde(default)]
+    pub sections: Vec<ThreadSection>,
+    /// Set when this project is a permanent worktree.
+    #[serde(default)]
+    pub worktree: Option<ProjectWorktree>,
 }
 
 impl Project {

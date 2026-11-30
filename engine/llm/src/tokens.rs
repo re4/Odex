@@ -3,35 +3,67 @@
 //! Ground truth is `usage.prompt_tokens` on every response. Between
 //! responses we estimate with a per-model calibrated chars-per-token ratio
 //! (updated from usage), and callers can ask vLLM's `/tokenize` for exact
-//! counts near thresholds. (A local HF `tokenizer.json` path is accepted in
-//! config; see docs/DECISIONS.md D-012 for why the tokenizers crate is not
-//! linked by default.)
+//! counts near thresholds. A model with `tokenizer_path` set counts text with
+//! its own tokenizer instead (`crate::tokenizer`, D-049); the chat template's
+//! overhead is still an estimate, so the per-thread correction stays in play.
+
+use std::sync::Arc;
 
 use crate::types::{ChatMessage, ContentPart, ToolSpec};
+
+/// An exact token count for a piece of text (a model's own tokenizer).
+pub trait TokenCounter: Send + Sync {
+    fn count(&self, text: &str) -> u32;
+}
 
 /// Per-message overhead of chat templates (role markers, separators).
 pub const MESSAGE_OVERHEAD: u32 = 6;
 /// Flat estimate for one image after the server's resize.
 pub const IMAGE_TOKENS: u32 = 1100;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct TokenEstimator {
     /// Characters per token. Code-heavy chat with modern BPE ≈ 3.2–4.0.
     chars_per_token: f64,
     samples: u32,
+    /// The model's tokenizer, when one is configured and loaded.
+    exact: Option<Arc<dyn TokenCounter>>,
+}
+
+impl std::fmt::Debug for TokenEstimator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenEstimator")
+            .field("chars_per_token", &self.chars_per_token)
+            .field("samples", &self.samples)
+            .field("exact", &self.exact.is_some())
+            .finish()
+    }
 }
 
 impl Default for TokenEstimator {
     fn default() -> Self {
-        Self { chars_per_token: 3.3, samples: 0 }
+        Self { chars_per_token: 3.3, samples: 0, exact: None }
     }
 }
 
 impl TokenEstimator {
     pub fn with_ratio(r: f64) -> Self {
-        Self { chars_per_token: r.clamp(1.5, 8.0), samples: 0 }
+        Self { chars_per_token: r.clamp(1.5, 8.0), samples: 0, exact: None }
     }
 
+    /// Count text with `counter` instead of the ratio (`None` goes back to the ratio).
+    pub fn with_counter(mut self, counter: Option<Arc<dyn TokenCounter>>) -> Self {
+        self.exact = counter;
+        self
+    }
+
+    /// Whether text is counted with the model's tokenizer.
+    pub fn is_exact(&self) -> bool {
+        self.exact.is_some()
+    }
+
+    /// Characters per token as calibrated from usage. Kept up to date with a tokenizer too:
+    /// callers use it to turn a token budget into a character budget.
     pub fn ratio(&self) -> f64 {
         self.chars_per_token
     }
@@ -40,10 +72,13 @@ impl TokenEstimator {
         self.samples
     }
 
-    /// Conservative text estimate (rounds up).
+    /// Tokens in `s`: exact with a tokenizer, else a conservative estimate (rounds up).
     pub fn text(&self, s: &str) -> u32 {
         if s.is_empty() {
             return 0;
+        }
+        if let Some(counter) = &self.exact {
+            return counter.count(s);
         }
         // count chars, weighting non-ASCII (CJK etc. ≈ 1 token/char)
         let mut ascii = 0usize;
@@ -149,5 +184,30 @@ mod tests {
     fn non_ascii_heavier() {
         let e = TokenEstimator::default();
         assert!(e.text("日本語のテキスト") >= 7);
+    }
+
+    struct Words;
+    impl TokenCounter for Words {
+        fn count(&self, text: &str) -> u32 {
+            text.split_whitespace().count() as u32
+        }
+    }
+
+    #[test]
+    fn a_counter_replaces_the_ratio_for_text() {
+        let e = TokenEstimator::default().with_counter(Some(Arc::new(Words)));
+        assert!(e.is_exact());
+        assert_eq!(e.text("one two  three"), 3);
+        assert_eq!(e.text(""), 0);
+        // message framing is still added on top
+        let m = ChatMessage::user("one two three");
+        assert_eq!(e.message(&m), MESSAGE_OVERHEAD + 3);
+        // the ratio keeps calibrating, and the counter survives a clone
+        let mut e2 = e.clone();
+        e2.calibrate(4000, 1000);
+        assert!(e2.ratio() > e.ratio());
+        assert_eq!(e2.text("a b"), 2);
+        // back to the ratio
+        assert!(!e2.with_counter(None).is_exact());
     }
 }

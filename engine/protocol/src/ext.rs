@@ -48,6 +48,10 @@ pub struct McpServerStatus {
     pub resources: Vec<McpResourceInfo>,
     pub prompts: Vec<McpPromptInfo>,
     pub authenticated: bool,
+    /// Set on the last status of a server that was removed: forget it. A client that already
+    /// reloaded its list must not add the server back because this arrived afterwards.
+    #[serde(default)]
+    pub removed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

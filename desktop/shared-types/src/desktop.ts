@@ -38,6 +38,8 @@ export interface DesktopSettings {
   openDevServerUrls: boolean
   /** Per-project editor command overriding `editor`, keyed by project id. */
   projectEditors: Record<string, string>
+  /** SSH hosts opened as remote windows, most recent first. `command` starts the engine there (default: `odex-engine app-server`). */
+  remoteHosts: Array<{ host: string; command?: string }>
   /** Check GitHub releases for new versions in the background and download them (installing always asks). */
   autoUpdate: boolean
 }

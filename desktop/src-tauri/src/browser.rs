@@ -75,6 +75,13 @@ struct Tab {
     hidden: bool,
 }
 
+impl Tab {
+    /// Whether an agent thread opened this tab. Tabs the user opened belong to no thread.
+    fn belongs_to(&self, thread_id: &str) -> bool {
+        !thread_id.is_empty() && self.thread_id.as_deref() == Some(thread_id)
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     tabs: HashMap<String, Tab>,
@@ -972,7 +979,9 @@ impl Browser {
                 let id = arg_str("id");
                 {
                     let mut inner = self.inner.lock().unwrap();
-                    if !inner.tabs.contains_key(&id) {
+                    // only this thread's own tabs (the ones `tabs` lists): never a tab the user,
+                    // or another thread, is working in
+                    if !inner.tabs.get(&id).is_some_and(|t| t.belongs_to(&thread_id)) {
                         return Err("no such tab".into());
                     }
                     inner.agent_tab_by_thread.insert(thread_id, id.clone());
@@ -984,7 +993,12 @@ impl Browser {
                 Ok(json!({}))
             }
             "close_tab" => {
-                self.close_tab(d, &arg_str("id"));
+                let id = arg_str("id");
+                let own = self.inner.lock().unwrap().tabs.get(&id).is_some_and(|t| t.belongs_to(&thread_id));
+                if !own {
+                    return Err("no such tab".into());
+                }
+                self.close_tab(d, &id);
                 Ok(json!({}))
             }
             other => Err(format!("unknown browser action {other}")),

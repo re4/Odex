@@ -115,6 +115,13 @@ pub struct Thread {
     /// uses. `None` = the project's default environment (else its first one); `""` = none.
     #[serde(default)]
     pub environment_id: Option<String>,
+    /// The project section (`Project.sections`) this thread is filed under.
+    #[serde(default)]
+    pub section_id: Option<String>,
+    /// Include what the editor reports (active file, selection, open files) with each message
+    /// (`/ide-context`).
+    #[serde(default)]
+    pub ide_context: bool,
 }
 
 /// Pull-request summary kept on a thread for status badges.

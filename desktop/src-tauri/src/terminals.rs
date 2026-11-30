@@ -51,6 +51,10 @@ pub struct CreateOptions {
     pub detect_urls: Option<bool>,
     /// `term:run` only: the command line to type into the new terminal.
     pub command: Option<String>,
+    /// Set by the host for a remote window: the ssh host to open the shell on (`cwd` is a
+    /// folder there).
+    #[serde(skip)]
+    pub remote: Option<String>,
 }
 
 struct UrlScan {
@@ -263,7 +267,16 @@ impl Term {
         if let Some(mut k) = self.killer.lock().unwrap().take() {
             let _ = k.kill();
         }
-        // closing the pty ends the reader and writer threads
+        self.release();
+    }
+
+    /// Let go of the pty. Closing it ends the writer thread and the reader thread (the console
+    /// host only reports the end of the output once the pty is closed; what it had already
+    /// written is still read first). Called when the terminal is closed and when its shell
+    /// exits on its own: the terminal then stays listed, with its scrollback, until its tab is
+    /// closed, but no longer holds a pty and two threads.
+    fn release(&self) {
+        self.killer.lock().unwrap().take();
         self.input.lock().unwrap().take();
         self.master.lock().unwrap().take();
     }
@@ -277,11 +290,27 @@ impl Terminals {
             opts.cwd.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| {
                 dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| ".".into())
             });
-        if !std::path::Path::new(&cwd).is_dir() {
-            anyhow::bail!("Can't open a terminal in {cwd}: the folder does not exist");
-        }
-        let shell = opts.shell.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| default_shell.to_string());
-        let (file, args) = shell_command(&shell);
+        let (file, args, cwd) = match &opts.remote {
+            // a login shell on the host, started in the thread's folder there
+            Some(host) => {
+                let there = opts.cwd.clone().filter(|c| !c.trim().is_empty());
+                let start = match &there {
+                    Some(dir) => format!("cd {} && exec \"${{SHELL:-sh}}\" -l", crate::remote::sh_quote(dir)),
+                    None => "exec \"${SHELL:-sh}\" -l".to_string(),
+                };
+                let here = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| ".".into());
+                (crate::remote::ssh_program(), vec!["-t".to_string(), "--".into(), host.clone(), start], here)
+            }
+            None => {
+                if !std::path::Path::new(&cwd).is_dir() {
+                    anyhow::bail!("Can't open a terminal in {cwd}: the folder does not exist");
+                }
+                let shell =
+                    opts.shell.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| default_shell.to_string());
+                let (file, args) = shell_command(&shell);
+                (file, args, cwd)
+            }
+        };
         let pair = native_pty_system().openpty(PtySize {
             rows: opts.rows.filter(|r| *r > 0).unwrap_or(30),
             cols: opts.cols.filter(|c| *c > 0).unwrap_or(120),
@@ -350,6 +379,7 @@ impl Terminals {
             if let Some(d) = crate::try_desktop() {
                 d.hub.emit("odex:terminal-exit", &json!({ "id": waiter.id(), "exitCode": code }));
             }
+            waiter.release();
         });
         Ok((info, term))
     }

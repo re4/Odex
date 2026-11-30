@@ -12,20 +12,24 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 
 **Coding agent**
 - Projects with one or more folders, plus chats without a project. Many threads run in parallel.
+- Threads grouped into your own sections inside a project. Permanent worktrees as projects of their own.
+- Remote windows: work on another machine over SSH, with the engine running there ([docs/remote.md](docs/remote.md)).
+- IDE context: include your editor's active file, selection and open files with each message ([docs/ide-context.md](docs/ide-context.md)).
 - **Local** and **Worktree** run modes. Worktree mode gives each thread its own git worktree, with setup scripts and hand-off back to your branch.
 - Composer with model, reasoning-effort and permission pickers, `@` mentions, a `/` command menu, attachments, and queueing or steering while a turn runs.
-- Slash commands: `/plan`, `/goal`, `/compact`, `/review`, `/init`, `/status`, `/mcp`, `/model`, `/reasoning`, `/memories`, `/approve`, `/skills`, `/fork`, `/side`, and more.
+- Slash commands: `/plan`, `/goal`, `/compact`, `/review`, `/init`, `/status`, `/mcp`, `/model`, `/reasoning`, `/memories`, `/approve`, `/skills`, `/fork`, `/side`, `/ide-context`, and more.
 - Subagents with live activity, identicons and diff stats.
 - A review pane with stage, unstage and revert per file or hunk, plus inline comments sent back to the agent. Commit with an AI-written message, push, open PRs, and use the PR panel and PR Chat.
 - Per-turn undo snapshots, an integrated terminal, project run actions, a command palette, file search and `odex://` deep links.
 
 **Built for self-hosted models**
 - Several endpoints at once. Model discovery through `/v1/models`, with the context window read from `max_model_len`.
+- Chat Completions or vLLM's Responses API per endpoint (`wire_api`), and exact token counts from a model's `tokenizer.json` (`tokenizer_path`).
 - Model roles: `main`, `compactor`, `reviewer`, `vision`, `utility`, each falling back to `main`. Discovered models you don't want can be removed from the list (and restored).
 - Image and 3D generation through ComfyUI: pick API-format workflows for the Image generation and 3D generation roles, and the agent gets `generate_image` / `generate_3d`, saving results into the workspace. See [`[comfyui]`](docs/config.md#comfyui).
 - [Presets](presets/models.toml) for popular coding models, each with the exact `vllm serve` flags it needs.
 - **Doctor:** checks an endpoint for streaming, native and parallel tool calls, reasoning parsing, vision, `/tokenize`, prefix caching and structured output, then suggests the missing server flags.
-- A client-side fallback parser for tool calls that arrive as text (Hermes, Qwen3-Coder XML, GLM, Mistral, DeepSeek, Kimi, Llama JSON, pythonic), JSON argument repair, retries with backoff, and transparent recovery from context-overflow errors.
+- A client-side fallback parser for tool calls that arrive as text (Hermes, Qwen3-Coder XML, GLM, Mistral, DeepSeek and DSML, Kimi, Inkling, Gemma, MiniMax, Olmo, Llama JSON, pythonic), JSON argument repair, retries with backoff, and transparent recovery from context-overflow errors.
 
 **Smart context engine**
 - Tiered context management: output caps, pruning without an LLM call, structured LLM compaction with the user's requirements quoted verbatim, and an emergency path. A thread never stops because its context is full.
@@ -35,7 +39,7 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 **Safety**
 - Permission modes: read-only, auto (workspace-write sandbox) and full access.
 - Approval cards, including "don't ask again" and custom approve.
-- Sandboxes: a restricted token or AppContainer with a Job Object on Windows, bubblewrap on Linux, Seatbelt on macOS.
+- Sandboxes: a restricted token or AppContainer with a Job Object on Windows, bubblewrap (or Landlock + seccomp where bubblewrap cannot run) on Linux, Seatbelt on macOS.
 - Exec-policy rules, hooks with a trust review, project trust, and optional automatic review by a reviewer model.
 
 **MCP, skills and automation**
@@ -169,7 +173,7 @@ engine/                 Rust workspace; builds the odex-engine binary
   tools/                Agent tool schemas and host-independent tool logic
   apply-patch/          The apply_patch edit format
   execpolicy/           Shell command classification and approval rules
-  sandbox/              Windows restricted token / AppContainer, Linux bubblewrap, macOS Seatbelt
+  sandbox/              Windows restricted token / AppContainer, Linux bubblewrap / Landlock, macOS Seatbelt
   hooks/                Command hooks with trust review
   git/  file-search/    Git (via the git CLI), worktrees, review; fast file search
   mcp-client/           MCP stdio + HTTP client, OAuth, schema sanitizing

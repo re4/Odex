@@ -15,11 +15,17 @@ use odex_tools::output::OutputStore;
 
 use crate::rollout::{RolloutLine, RolloutWriter};
 
+/// The turn that holds a thread. A thread has at most one, and whoever wants to start a turn
+/// takes or replaces it under the `running` lock (see `turn::start_turn` and `turn::hand_over`).
 pub struct RunningTurn {
     pub turn_id: String,
     pub cancel: CancellationToken,
     pub steer: mpsc::UnboundedSender<Vec<UserInput>>,
     pub mode: TurnMode,
+    /// The turn itself is over and its follow-up work (diff stats, hooks) is running. It still
+    /// holds the thread, so that what it starts next (a queued message, a goal or stop-hook
+    /// continuation) cannot end up beside a turn someone else started in the meantime.
+    pub finishing: bool,
 }
 
 pub struct PendingApproval {
@@ -145,8 +151,10 @@ impl ThreadRt {
         t
     }
 
+    /// A turn is running. A turn that is only finishing up no longer counts: the thread is
+    /// idle as far as callers are concerned (they may compact, roll back, start a review, …).
     pub fn is_running(&self) -> bool {
-        self.running.lock().unwrap().is_some()
+        self.running.lock().unwrap().as_ref().is_some_and(|r| !r.finishing)
     }
 
     pub fn next_turn_index(&self) -> u32 {

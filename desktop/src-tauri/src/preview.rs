@@ -136,18 +136,26 @@ impl Preview {
         let token = host.strip_suffix(".localhost").unwrap_or(host);
         let root = self.table.lock().unwrap().roots.get(token).cloned().ok_or(StatusCode::NOT_FOUND)?;
         let rel = percent_decode(path);
-        let rel = rel.trim_start_matches(['/', '\\']);
-        if rel.is_empty() {
-            return Err(StatusCode::FORBIDDEN);
-        }
-        let mut file = root;
-        for c in Path::new(rel).components() {
-            match c {
-                Component::Normal(part) => file.push(part),
-                Component::CurDir => {}
-                // `..`, drive letters and absolute paths never leave the folder
-                _ => return Err(StatusCode::FORBIDDEN),
+        let mut file = root.clone();
+        let mut named = false;
+        for segment in rel.split(|c: char| c == '/' || (cfg!(windows) && c == '\\')) {
+            if segment.is_empty() || segment == "." {
+                continue;
             }
+            // Each segment must be one plain name. `..` and absolute paths are refused, and so is
+            // anything with a drive letter: joining `C:` or `C:name` onto a path *replaces* it,
+            // which would serve files from outside the folder. (`:` also names NTFS streams.)
+            let mut parts = Path::new(segment).components();
+            let plain = matches!((parts.next(), parts.next()), (Some(Component::Normal(_)), None));
+            if !plain || (cfg!(windows) && segment.contains(':')) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            file.push(segment);
+            named = true;
+        }
+        // belt and braces: whatever was joined, the result stays under the folder
+        if !named || !file.starts_with(&root) {
+            return Err(StatusCode::FORBIDDEN);
         }
         Ok(file)
     }
@@ -202,6 +210,29 @@ mod tests {
         assert_eq!(p.resolve("nope", "/index.html").unwrap_err(), StatusCode::NOT_FOUND);
         if cfg!(windows) {
             assert_eq!(p.resolve(&token, "/C:/Windows/win.ini").unwrap_err(), StatusCode::FORBIDDEN);
+        }
+    }
+
+    /// A drive letter after the first segment used to replace the folder (`PathBuf::push("C:x")`),
+    /// so the preview served files relative to the app's working directory or another drive.
+    #[test]
+    fn a_drive_letter_in_a_later_segment_does_not_replace_the_folder() {
+        let p = Preview::default();
+        let dir = std::env::temp_dir();
+        let token = p.token_for(&dir);
+        let inside = p.resolve(&token, "/a/./b//c.css").unwrap();
+        assert_eq!(inside, dir.join("a").join("b").join("c.css"));
+        if cfg!(windows) {
+            for path in [
+                "/x/C:/Windows/win.ini",
+                "/x/C:secret.txt",
+                "/x/%43%3a/Windows/win.ini",
+                "/x/D:data/secret.txt",
+                "/x/..%5c..%5csecret.txt",
+                "/notes.txt:stream",
+            ] {
+                assert_eq!(p.resolve(&token, path).unwrap_err(), StatusCode::FORBIDDEN, "{path}");
+            }
         }
     }
 

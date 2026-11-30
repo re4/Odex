@@ -17,7 +17,10 @@ const POPOUT_PREFIX: &str = "popout-";
 
 /// Windows that host the Odex UI (as opposed to in-app browser tabs).
 pub fn is_app_label(label: &str) -> bool {
-    label == MAIN || label == QUICK_CHAT || label.starts_with(POPOUT_PREFIX)
+    label == MAIN
+        || label == QUICK_CHAT
+        || label.starts_with(POPOUT_PREFIX)
+        || label.starts_with(crate::remote::LABEL_PREFIX)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -337,6 +340,24 @@ pub fn create_window(d: &Arc<Desktop>, opts: WindowOptions) -> tauri::Result<()>
     }
 }
 
+/// A full window whose engine runs on `host`, reached over ssh (see [`crate::remote`]).
+pub fn create_remote_window(d: &Arc<Desktop>, host: &str, command: &str) -> tauri::Result<String> {
+    let label = d.remotes.next_label();
+    // bound before the page loads, so its first `engineInfo` already answers for the remote
+    d.remotes.open(d, &label, host, command);
+    let built = builder(d, &label, &[("remote", host)]).inner_size(1180.0, 800.0).min_inner_size(520.0, 400.0).build();
+    match built {
+        Ok(w) => {
+            finish(d, &w);
+            Ok(label)
+        }
+        Err(e) => {
+            d.remotes.close(&label);
+            Err(e)
+        }
+    }
+}
+
 /// The small Quick Chat window (one at a time): a projectless chat, thread view and composer only.
 pub fn open_quick_chat(d: &Arc<Desktop>) {
     if let Some(w) = d.app.get_window(QUICK_CHAT) {
@@ -463,6 +484,7 @@ pub fn on_window_event(d: &Arc<Desktop>, label: &str, event: &WindowEvent) {
         WindowEvent::Destroyed => {
             d.wins.zoom.lock().unwrap().remove(label);
             d.hub.detach(label);
+            d.remotes.close(label);
             d.watchers.drop_owner(label);
             d.browser.window_closed(d, label);
         }
@@ -500,6 +522,7 @@ pub fn on_window_event(d: &Arc<Desktop>, label: &str, event: &WindowEvent) {
 /// Quit for real (the tray's Quit, the UI's Quit, an update install).
 pub fn quit(d: &Arc<Desktop>) {
     d.quitting.store(true, Ordering::SeqCst);
+    d.remotes.close_all();
     if let Some(w) = d.app.get_window(MAIN) {
         save_bounds(d, &w);
     }
@@ -522,6 +545,7 @@ mod tests {
     #[test]
     fn knows_its_own_windows() {
         assert!(is_app_label("main") && is_app_label("quickchat") && is_app_label("popout-3"));
+        assert!(is_app_label("remote-1"));
         assert!(!is_app_label("browser-b1"));
     }
 }

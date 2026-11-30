@@ -35,7 +35,8 @@ pub struct ExecCtx<'a> {
     pub network_allowed: bool,
     pub session_allows: bool,
     pub sandbox_available: bool,
-    pub plan_mode: bool,
+    /// Plan and review turns are read-only: only known-safe commands run in them.
+    pub turn_mode: TurnMode,
     /// Refines `Auto` (PROMPT §5); read-only and full access ignore it.
     pub policy: ApprovalPolicy,
 }
@@ -48,10 +49,17 @@ pub fn plan_exec(c: &ExecCtx) -> ExecPlan {
             "This command is forbidden by policy: {why}. Ask the user to run it themselves if it is really needed."
         ));
     }
-    if c.plan_mode && !c.eval.known_safe {
+    if c.turn_mode != TurnMode::Default && !c.eval.known_safe {
         return ExecPlan::Refuse(
-            "Planning mode is read-only: only read-only commands may run. Describe this step in your plan instead."
-                .into(),
+            match c.turn_mode {
+                TurnMode::Review => {
+                    "This review is read-only: only read-only commands may run. Report the problem in your                      findings instead of changing anything."
+                }
+                _ => {
+                    "Planning mode is read-only: only read-only commands may run. Describe this step in your                      plan instead."
+                }
+            }
+            .into(),
         );
     }
     match c.mode {
@@ -143,6 +151,9 @@ pub fn plan_exec(c: &ExecCtx) -> ExecPlan {
 /// Is `path` inside one of the writable roots (and not inside `.git`)?
 pub fn within_roots(path: &Path, roots: &[PathBuf]) -> bool {
     let norm = |p: &Path| odex_config::normalize_path(p);
+    // `..` is collapsed first: what follows compares the part of the path that does not exist
+    // yet as text, and `root/new/../../x` must not pass for a path under `root`
+    let path = &odex_tools::edit::clean_path(path);
     // canonicalize the existing parent for new files
     let mut probe = path.to_path_buf();
     while !probe.exists() {
@@ -378,7 +389,7 @@ mod tests {
             network_allowed: false,
             session_allows: false,
             sandbox_available: true,
-            plan_mode: false,
+            turn_mode: TurnMode::Default,
             policy: ApprovalPolicy::OnRequest,
         }
     }
@@ -409,6 +420,25 @@ mod tests {
         let mut c = ctx(PermissionMode::Auto, &unsafe_);
         c.sandbox_available = false;
         assert!(matches!(plan_exec(&c), ExecPlan::Ask { ref reason, .. } if reason == "sandboxUnavailable"));
+    }
+
+    #[test]
+    fn plan_and_review_turns_only_run_known_safe_commands() {
+        let safe = eval(None, true, false);
+        let unsafe_ = eval(None, false, false);
+        for turn_mode in [TurnMode::Plan, TurnMode::Review] {
+            // whatever the permission mode, session approvals or escalation
+            for mode in [PermissionMode::ReadOnly, PermissionMode::Auto, PermissionMode::FullAccess] {
+                let mut c = ctx(mode, &unsafe_);
+                c.turn_mode = turn_mode;
+                c.session_allows = true;
+                c.escalated = true;
+                assert!(matches!(plan_exec(&c), ExecPlan::Refuse(_)), "{turn_mode:?} {mode:?}");
+                let mut c = ctx(mode, &safe);
+                c.turn_mode = turn_mode;
+                assert!(matches!(plan_exec(&c), ExecPlan::Run { .. }), "{turn_mode:?} {mode:?}");
+            }
+        }
     }
 
     #[test]
@@ -456,5 +486,21 @@ mod tests {
         assert!(within_roots(&root.join("a/b/c.txt"), &roots));
         assert!(!within_roots(&d.path().join("other.txt"), &roots));
         assert!(!within_roots(&root.join(".git/config"), &roots));
+    }
+
+    /// `newdir` does not exist, so the nearest existing folder is the root itself: the `..`
+    /// segments behind it used to be compared as text and the path counted as inside.
+    #[test]
+    fn parent_segments_cannot_leave_the_roots() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("proj");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let roots = vec![root.clone()];
+        assert!(!within_roots(&root.join("newdir/../../outside.txt"), &roots));
+        assert!(!within_roots(&root.join("a/b/../../../outside.txt"), &roots));
+        assert!(!within_roots(&root.join("newdir/../.git/hooks/pre-commit"), &roots));
+        // still inside after the `..`
+        assert!(within_roots(&root.join("src/../lib/new.rs"), &roots));
+        assert!(within_roots(&root.join("newdir/../other/new.rs"), &roots));
     }
 }

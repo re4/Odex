@@ -18,6 +18,7 @@ mod notify;
 mod paths;
 mod power;
 mod preview;
+mod remote;
 mod secrets;
 mod settings;
 mod shell;
@@ -45,6 +46,8 @@ pub struct Desktop {
     pub settings: settings::Settings,
     pub engine: engine::EngineHost,
     pub server: engine::ServerRequests,
+    /// Windows whose engine runs on another machine, over ssh.
+    pub remotes: remote::Remotes,
     pub terminals: terminals::Terminals,
     pub browser: browser::Browser,
     pub watchers: fsx::Watchers,
@@ -55,6 +58,8 @@ pub struct Desktop {
     pub e2e: e2e::Hooks,
     /// Status and name of the threads the engine told us about (tray, notifications).
     pub threads: Mutex<HashMap<String, ThreadStatus>>,
+    /// `[notifications]` from config.toml: what is set there overrides the desktop settings.
+    pub notify: Mutex<engine::NotifyOverrides>,
     pub kill_switch: AtomicBool,
     pub quitting: AtomicBool,
 }
@@ -119,6 +124,7 @@ fn setup(app: &AppHandle) {
         settings: settings::Settings::load(),
         engine: Default::default(),
         server: Default::default(),
+        remotes: Default::default(),
         terminals: Default::default(),
         browser: Default::default(),
         watchers: Default::default(),
@@ -128,6 +134,7 @@ fn setup(app: &AppHandle) {
         wins: Default::default(),
         e2e: Default::default(),
         threads: Default::default(),
+        notify: Default::default(),
         kill_switch: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
     });

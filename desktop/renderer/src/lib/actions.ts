@@ -1,4 +1,5 @@
 import type { PermissionMode, ReasoningEffort, RunMode, ThreadKind, TurnMode, UserInput } from '@shared/index'
+import { REMOTE_HOST, isRemote } from '@/lib/remote'
 import { call, toast } from '@/lib/rpc'
 import { useApp } from '@/store/app'
 
@@ -46,6 +47,8 @@ export async function createThread(opts: NewThreadOpts = {}): Promise<string | n
     })
     const s = useApp.getState()
     s.applyNotification('thread/started', { thread: r.thread })
+    // `/ide-context` was turned on before the thread existed
+    if (s.ui.newThreadIdeContext && !opts.ephemeral) await call('thread/update', { threadId: r.thread.id, ideContext: true }).catch(() => {})
     await s.selectThread(r.thread.id)
     return r.thread.id
   } catch (e) {
@@ -161,6 +164,105 @@ export async function markUnread(threadId: string, unread = true): Promise<void>
   await call('thread/update', { threadId, unread })
 }
 
+// ------------------------------------------------------------ thread sections
+
+function projectById(projectId: string) {
+  return useApp.getState().projects.find((p) => p.id === projectId)
+}
+
+async function saveSections(projectId: string, sections: { id: string; name: string; collapsed: boolean }[]): Promise<{ id: string; name: string }[] | null> {
+  try {
+    const r = await call('project/update', { id: projectId, sections })
+    return r.project.sections
+  } catch (e) {
+    toast((e as Error).message, 'error')
+    return null
+  }
+}
+
+/** Ask for a name and add a section to the project. Returns the new section's id. */
+export async function newSection(projectId: string): Promise<string | null> {
+  const p = projectById(projectId)
+  if (!p) return null
+  const name = (await promptText('New section'))?.trim()
+  if (!name) return null
+  const saved = await saveSections(projectId, [...p.sections, { id: '', name, collapsed: false }])
+  return saved?.find((s) => s.name.toLowerCase() === name.toLowerCase())?.id ?? null
+}
+
+export async function renameSection(projectId: string, sectionId: string): Promise<void> {
+  const p = projectById(projectId)
+  const cur = p?.sections.find((s) => s.id === sectionId)
+  if (!p || !cur) return
+  const name = (await promptText('Rename section', cur.name))?.trim()
+  if (!name || name === cur.name) return
+  await saveSections(projectId, p.sections.map((s) => (s.id === sectionId ? { ...s, name } : s)))
+}
+
+/** Delete a section; its threads go back to the project's ungrouped list. */
+export async function deleteSection(projectId: string, sectionId: string): Promise<void> {
+  const p = projectById(projectId)
+  if (!p) return
+  await saveSections(projectId, p.sections.filter((s) => s.id !== sectionId))
+}
+
+export async function moveSection(projectId: string, sectionId: string, by: -1 | 1): Promise<void> {
+  const p = projectById(projectId)
+  if (!p) return
+  const from = p.sections.findIndex((s) => s.id === sectionId)
+  const to = from + by
+  if (from < 0 || to < 0 || to >= p.sections.length) return
+  const next = [...p.sections]
+  ;[next[from], next[to]] = [next[to], next[from]]
+  await saveSections(projectId, next)
+}
+
+export async function toggleSection(projectId: string, sectionId: string): Promise<void> {
+  const p = projectById(projectId)
+  if (!p) return
+  await saveSections(projectId, p.sections.map((s) => (s.id === sectionId ? { ...s, collapsed: !s.collapsed } : s)))
+}
+
+/** File a thread under a section of its project (`''` takes it out). */
+export async function setThreadSection(threadId: string, sectionId: string): Promise<void> {
+  const before = useApp.getState().threads[threadId]?.thread.sectionId ?? ''
+  if (before === sectionId) return
+  try {
+    await call('thread/update', { threadId, sectionId })
+    pushUndo('move to section', () => call('thread/update', { threadId, sectionId: before }), () => call('thread/update', { threadId, sectionId }))
+  } catch (e) {
+    toast((e as Error).message, 'error')
+  }
+}
+
+/** Create a section and file the thread under it in one go. */
+export async function moveToNewSection(threadId: string): Promise<void> {
+  const projectId = useApp.getState().threads[threadId]?.thread.projectId
+  if (!projectId) return
+  const id = await newSection(projectId)
+  if (id) await setThreadSection(threadId, id)
+}
+
+// ------------------------------------------------------------ IDE context
+
+/** Turn the IDE context on or off for a thread (or, without one, for new threads). */
+export async function setIdeContext(threadId: string | null, on: boolean): Promise<void> {
+  if (!threadId) {
+    useApp.getState().setUi({ newThreadIdeContext: on })
+    toast(on ? 'IDE context on for new threads' : 'IDE context off for new threads')
+    return
+  }
+  try {
+    await call('thread/update', { threadId, ideContext: on })
+    if (!on) return toast('IDE context off for this thread')
+    const r = await call('ide/context', { threadId })
+    const file = r.context?.activeFile?.split(/[\\/]/).pop()
+    toast(r.context ? `IDE context on · ${r.context.editor || 'editor'}${file ? `: ${file}` : ''}` : 'IDE context on · no editor is reporting for this folder yet')
+  } catch (e) {
+    toast((e as Error).message, 'error')
+  }
+}
+
 export async function forkThread(threadId: string, turnId?: string, runMode: RunMode = 'local', side = false): Promise<void> {
   try {
     const r = await call('thread/fork', { threadId, turnId, runMode, kind: side ? 'side' : 'normal', ephemeral: side })
@@ -173,9 +275,31 @@ export async function forkThread(threadId: string, turnId?: string, runMode: Run
 }
 
 export async function addProjectFromDialog(): Promise<string | null> {
+  if (isRemote) {
+    // the folder is on the remote machine: there is nothing to browse from here
+    const folder = (await promptText(`Project folder on ${REMOTE_HOST} (full path)`))?.trim()
+    if (!folder) return null
+    return addProject([folder])
+  }
   const folders = await window.odex.dialog.openFolder({ multi: true })
   if (!folders.length) return null
   return addProject(folders)
+}
+
+/** Ask for an ssh host and open a window whose engine runs there. */
+export async function openRemoteHost(host?: string): Promise<void> {
+  const settings = useApp.getState().settings
+  const recent = settings?.remoteHosts ?? []
+  const wanted = (host ?? (await promptText('SSH host (user@server, or a name from your ssh config)', recent[0]?.host ?? '')))?.trim()
+  if (!wanted) return
+  const known = recent.find((h) => h.host === wanted)
+  try {
+    await window.odex.win.openRemote(wanted, known?.command)
+    // most recent first, without duplicates
+    await useApp.getState().setSettings({ remoteHosts: [{ host: wanted, command: known?.command }, ...recent.filter((h) => h.host !== wanted)].slice(0, 8) })
+  } catch (e) {
+    toast((e as Error).message, 'error')
+  }
 }
 
 export async function addProject(folders: string[]): Promise<string | null> {
@@ -471,6 +595,19 @@ export const SLASH_COMMANDS: SlashCommand[] = [
       } catch (e) {
         toast((e as Error).message, 'error')
       }
+    },
+  },
+  {
+    name: 'ide-context',
+    description: 'Include what your editor shows (active file, selection, open files) with each message',
+    args: '[on | off]',
+    run: async (tid, arg) => {
+      const a = arg.trim().toLowerCase()
+      const s = useApp.getState()
+      const cur = tid ? !!s.threads[tid]?.thread.ideContext : s.ui.newThreadIdeContext
+      const on = a === 'on' ? true : a === 'off' ? false : a ? null : !cur
+      if (on === null) return toast('Usage: /ide-context [on | off]', 'error')
+      await setIdeContext(tid, on)
     },
   },
   {

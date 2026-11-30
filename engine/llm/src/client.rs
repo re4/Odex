@@ -185,6 +185,22 @@ impl LlmClient {
         v
     }
 
+    /// Whether this endpoint is called through the Responses API (`wire_api = "responses"`).
+    fn uses_responses(&self) -> bool {
+        self.provider.wire_api == odex_protocol::WireApi::Responses
+    }
+
+    /// The request body for this endpoint's wire API: `/chat/completions`, or the same
+    /// request rewritten for `/responses`.
+    pub fn build_request(&self, model: &ResolvedModel, req: &ChatRequest, stream: bool) -> Value {
+        let chat = self.build_body(model, req, stream);
+        if self.uses_responses() {
+            crate::responses::request_from_chat(chat)
+        } else {
+            chat
+        }
+    }
+
     /// Stream a chat completion, forwarding events. Retries transient
     /// failures (429/5xx/resets/idle/mid-stream drops) with backoff + jitter.
     pub async fn stream_chat(
@@ -194,7 +210,7 @@ impl LlmClient {
         cancel: &CancellationToken,
         on_event: &mut (dyn FnMut(ChatEvent) + Send),
     ) -> Result<ChatResponse, LlmError> {
-        let body = self.build_body(model, req, true);
+        let body = self.build_request(model, req, true);
         // Any model may leak `<think>` tags; only reasoning models with thinking on
         // get early content held back to detect a prefilled thought.
         let strip_think = true;
@@ -223,7 +239,8 @@ impl LlmClient {
             let _permit = permit.map_err(|_| LlmError::Other("client closed".into()))?;
             self.stats.in_flight.fetch_add(1, Ordering::Relaxed);
             self.stats.requests.fetch_add(1, Ordering::Relaxed);
-            let res = self.attempt(&body, req, (strip_think, hold), cancel, on_event).await;
+            let format = model.tool_call_format.as_deref();
+            let res = self.attempt(&body, req, (strip_think, hold, format), cancel, on_event).await;
             self.stats.in_flight.fetch_sub(1, Ordering::Relaxed);
             drop(_permit);
             match res {
@@ -279,12 +296,15 @@ impl LlmClient {
         &self,
         body: &Value,
         req: &ChatRequest,
-        (strip_think, hold): (bool, bool),
+        (strip_think, hold, tool_format): (bool, bool, Option<&str>),
         cancel: &CancellationToken,
         on_event: &mut (dyn FnMut(ChatEvent) + Send),
     ) -> Attempt {
         let t0 = Instant::now();
-        let send = self.request(reqwest::Method::POST, self.url("chat/completions")).json(body).send();
+        // the Responses event stream is read as the chat chunks it stands for
+        let mut responses = self.uses_responses().then(crate::responses::StreamTranslator::default);
+        let endpoint = if responses.is_some() { "responses" } else { "chat/completions" };
+        let send = self.request(reqwest::Method::POST, self.url(endpoint)).json(body).send();
         let resp = tokio::select! {
             r = send => r,
             _ = cancel.cancelled() => return Attempt::Fail(LlmError::Cancelled),
@@ -333,7 +353,7 @@ impl LlmClient {
             };
         }
 
-        let mut asm = Assembler::with_options(strip_think, hold, !req.tools.is_empty());
+        let mut asm = Assembler::with_options(strip_think, hold, !req.tools.is_empty()).with_tool_format(tool_format);
         let mut sse = SseDecoder::default();
         let mut stream = resp.bytes_stream();
         let mut ttft: Option<u64> = None;
@@ -370,19 +390,34 @@ impl LlmClient {
                     let text = String::from_utf8_lossy(&utf8_buf[..valid_up_to]).to_string();
                     utf8_buf.drain(..valid_up_to);
                     for payload in sse.feed(&text) {
-                        for ev in asm.push(&payload) {
-                            if ttft.is_none()
-                                && matches!(
-                                    ev,
-                                    ChatEvent::ContentDelta(_)
-                                        | ChatEvent::ReasoningDelta(_)
-                                        | ChatEvent::ToolCallStart { .. }
-                                )
-                            {
-                                ttft = Some(t0.elapsed().as_millis() as u64);
-                            }
-                            if !matches!(&ev, ChatEvent::ContentDelta(s) if s.is_empty()) {
-                                on_event(ev);
+                        let chunks = match responses.as_mut() {
+                            None => vec![payload],
+                            Some(translator) => match translator.translate(&payload) {
+                                Ok(chunks) => chunks,
+                                Err(message) => {
+                                    return Attempt::Retry {
+                                        reason: format!("the server reported an error mid-stream: {message}"),
+                                        retry_after: None,
+                                        stream: true,
+                                    }
+                                }
+                            },
+                        };
+                        for chunk in chunks {
+                            for ev in asm.push(&chunk) {
+                                if ttft.is_none()
+                                    && matches!(
+                                        ev,
+                                        ChatEvent::ContentDelta(_)
+                                            | ChatEvent::ReasoningDelta(_)
+                                            | ChatEvent::ToolCallStart { .. }
+                                    )
+                                {
+                                    ttft = Some(t0.elapsed().as_millis() as u64);
+                                }
+                                if !matches!(&ev, ChatEvent::ContentDelta(s) if s.is_empty()) {
+                                    on_event(ev);
+                                }
                             }
                         }
                     }
@@ -393,8 +428,14 @@ impl LlmClient {
             }
         }
         if let Some(rest) = sse.finish() {
-            for ev in asm.push(&rest) {
-                on_event(ev);
+            let chunks = match responses.as_mut() {
+                None => vec![rest],
+                Some(translator) => translator.translate(&rest).unwrap_or_default(),
+            };
+            for chunk in chunks {
+                for ev in asm.push(&chunk) {
+                    on_event(ev);
+                }
             }
         }
         if !asm.saw_done && !asm.has_output() {

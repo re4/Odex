@@ -185,10 +185,24 @@ impl ResolvedModel {
             structured_output: m.structured_output.unwrap_or_default(),
             tool_call_format: m.tool_call_format.clone(),
             max_image_px: m.max_image_px.unwrap_or(1568),
-            tokenizer_path: m.tokenizer_path.as_ref().map(PathBuf::from),
+            tokenizer_path: m.tokenizer_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(expand_home),
             preset,
             configured,
         }
+    }
+}
+
+/// A path from config with a leading `~` replaced by the user's home folder.
+pub fn expand_home(path: &str) -> PathBuf {
+    let rest = match path.strip_prefix('~') {
+        Some("") => Some(""),
+        Some(r) if r.starts_with('/') || r.starts_with('\\') => Some(&r[1..]),
+        _ => None,
+    };
+    match (rest, dirs::home_dir()) {
+        (Some(""), Some(home)) => home,
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
     }
 }
 
@@ -479,6 +493,17 @@ pub fn default_shell() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leading_tilde_is_the_home_folder() {
+        let home = dirs::home_dir().expect("a home folder");
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("~/models/tokenizer.json"), home.join("models/tokenizer.json"));
+        assert_eq!(expand_home(r"~\models"), home.join("models"));
+        // only a leading `~` on its own: other paths are left as written
+        assert_eq!(expand_home("~user/x"), PathBuf::from("~user/x"));
+        assert_eq!(expand_home("/srv/models/tokenizer.json"), PathBuf::from("/srv/models/tokenizer.json"));
+    }
 
     #[test]
     fn model_inherits_preset_and_overrides() {

@@ -35,14 +35,20 @@ pub(crate) fn is_safe(cmd: &Cmd) -> bool {
         | "printenv" | "arch" | "nproc" | "uptime" | "locale" | "tty" | "findstr" | "ver" | "vol" | "cd" | "pushd"
         | "popd" | "chdir" | "tr" | "fold" | "paste" | "join" | "comm" | "od" | "hexdump" | "strings" | "jq" | "ps"
         | "pgrep" | "free" | "who" | "w" | "wslpath" | "cygpath" => true,
-        "file" => !has_prefix(args, &["-C"]),
+        "file" => !has_prefix(args, &["-C", "--compile"]),
         "tree" => !has(args, &["-o"]),
-        "rg" => !args.iter().any(|a| a == "--pre" || a.starts_with("--pre=")),
+        // `--pre` and `--hostname-bin` name a program for ripgrep to run
+        "rg" => !has_prefix(args, &["--pre", "--hostname-bin"]),
         "find" => !has_prefix(
             args,
             &["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"],
         ),
-        "sort" => !args.iter().any(|a| a == "-o" || a.starts_with("--output") || (a.starts_with("-o") && a.len() > 2)),
+        // `-o` (also inside a cluster like `-uo`) writes a file; `--compress-program` runs one
+        "sort" => !args.iter().any(|a| {
+            a.starts_with("--output")
+                || a.starts_with("--compress-program")
+                || (a.starts_with('-') && !a.starts_with("--") && a.contains('o'))
+        }),
         "date" => {
             !has_prefix(args, &["-s", "--set"])
                 && args.iter().filter(|a| !a.starts_with('-')).all(|a| a.starts_with('+'))
@@ -53,17 +59,20 @@ pub(crate) fn is_safe(cmd: &Cmd) -> bool {
         "git" => git_is_safe(args),
         // PowerShell (canonical names, plus common aliases when not in a PowerShell context).
         "get-childitem" | "get-content" | "get-item" | "get-itemproperty" | "get-location" | "select-string"
-        | "test-path" | "get-command" | "get-process" | "get-service" | "get-date" | "get-help" | "get-member"
-        | "get-alias" | "get-filehash" | "get-acl" | "get-history" | "get-psdrive" | "get-culture" | "get-host"
-        | "get-variable" | "get-module" | "get-uptime" | "get-computerinfo" | "get-psprovider" | "get-timezone"
-        | "get-unique" | "measure-object" | "select-object" | "where-object" | "sort-object" | "group-object"
-        | "compare-object" | "resolve-path" | "split-path" | "join-path" | "convert-path" | "write-output"
-        | "write-host" | "out-string" | "out-host" | "out-null" | "convertto-json" | "convertfrom-json"
-        | "convertto-csv" | "convertfrom-csv" | "test-json" | "set-location" | "push-location" | "pop-location"
-        | "format-table" | "format-list" | "format-wide" | "format-custom" | "format-hex" | "gci" | "gc" | "gi"
-        | "gl" | "sls" | "gcm" | "gps" | "gal" | "gm" | "gv" | "rvpa" | "measure" | "select" | "ft" | "fl" | "fw"
-        | "gsv" | "ghy" => true,
+        | "test-path" | "get-command" | "get-process" | "get-service" | "get-date" | "get-member" | "get-alias"
+        | "get-filehash" | "get-acl" | "get-history" | "get-psdrive" | "get-culture" | "get-host" | "get-variable"
+        | "get-module" | "get-uptime" | "get-computerinfo" | "get-psprovider" | "get-timezone" | "get-unique"
+        | "measure-object" | "select-object" | "where-object" | "sort-object" | "group-object" | "compare-object"
+        | "resolve-path" | "split-path" | "join-path" | "convert-path" | "write-output" | "write-host"
+        | "out-string" | "out-host" | "out-null" | "convertto-json" | "convertfrom-json" | "convertto-csv"
+        | "convertfrom-csv" | "test-json" | "set-location" | "push-location" | "pop-location" | "format-table"
+        | "format-list" | "format-wide" | "format-custom" | "format-hex" | "gci" | "gc" | "gi" | "gl" | "sls"
+        | "gcm" | "gps" | "gal" | "gm" | "gv" | "rvpa" | "measure" | "select" | "ft" | "fl" | "fw" | "gsv" | "ghy" => {
+            true
+        }
         "tee-object" => ps_param(args, "-variable", 2) && !ps_param(args, "-filepath", 2),
+        // reading help is safe; opening the browser or a help window is not a read
+        "get-help" => !ps_param(args, "-online", 2) && !ps_param(args, "-showwindow", 2),
         _ => false,
     }
 }
@@ -88,8 +97,19 @@ fn git_is_safe(args: &[String]) -> bool {
     match sub {
         "status" | "show" | "rev-parse" | "ls-files" | "blame" | "describe" | "shortlog" | "ls-tree" | "cat-file"
         | "rev-list" | "show-ref" | "merge-base" | "name-rev" | "count-objects" | "whatchanged" | "version"
-        | "help" | "grep" | "annotate" | "check-ignore" | "check-attr" | "var" | "for-each-ref" | "show-branch"
-        | "cherry" | "range-diff" | "log" | "diff" => !writes_output,
+        | "annotate" | "check-ignore" | "check-attr" | "var" | "for-each-ref" | "show-branch" | "cherry"
+        | "range-diff" | "log" | "diff" => !writes_output,
+        // `-O<cmd>` / `--open-files-in-pager=<cmd>` runs a program on the matching files
+        // (`-O` may sit inside a cluster of short options, as in `-nOless`)
+        "grep" => {
+            !writes_output
+                && !rest.iter().any(|a| {
+                    a.starts_with("--open-files-in-pager")
+                        || (a.starts_with('-') && !a.starts_with("--") && a.contains('O'))
+                })
+        }
+        // only the listings: a topic opens a man page or the browser
+        "help" => rest.iter().all(|a| matches!(a.as_str(), "-a" | "--all" | "-g" | "--guides" | "-c" | "--config")),
         "branch" => list_only(rest, &BRANCH_LIST_FLAGS, &BRANCH_VALUE_FLAGS, &["-l", "--list"]),
         "tag" => list_only(rest, &TAG_LIST_FLAGS, &TAG_VALUE_FLAGS, &["-l", "--list"]),
         "remote" => match rest.first().map(String::as_str) {

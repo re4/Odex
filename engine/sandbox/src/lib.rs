@@ -20,7 +20,9 @@
 //!   or not, runs in a Job Object with `KILL_ON_JOB_CLOSE`, so timeouts and cancellation kill the
 //!   whole process tree. See the `windows` module docs for details.
 //! * **Linux** – bubblewrap (`bwrap`): read-only bind of `/`, writable binds for the roots,
-//!   private `/tmp`, `--unshare-net` unless network is allowed.
+//!   private `/tmp`, `--unshare-net` unless network is allowed. Where bubblewrap cannot be used,
+//!   Landlock (write rights only below the roots) plus a seccomp filter (no network sockets);
+//!   see the `landlock` module.
 //! * **macOS** – `sandbox-exec` with a generated Seatbelt profile.
 //!
 //! If the requested backend is unavailable (or [`Backend::None`] is selected) for a sandboxed
@@ -35,6 +37,8 @@ use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
+#[cfg(target_os = "linux")]
+mod landlock;
 mod output;
 mod process;
 mod shell;
