@@ -155,6 +155,48 @@ async fn fallback_parsed_tool_calls_execute() {
     assert!(h.server.last_request().unwrap().all_text().contains("marker.txt"));
 }
 
+/// Newer models' raw tool-call markup, arriving as text (a server without the matching
+/// `--tool-call-parser`): the call runs, and none of the markup reaches the thread.
+#[tokio::test]
+async fn newer_models_raw_tool_calls_execute() {
+    let cases = [
+        ("inkling", "Listing it.<|message_model|><|content_invoke_tool_json|>{\"name\":\"list_dir\",\"args\":{\"path\":\".\"}}<|end_message|>", "<|"),
+        ("gemma4", "Listing it.<|tool_call>call:list_dir{path:<|\"|>.<|\"|>}<tool_call|>", "<|"),
+        ("deepseek_v4", "Listing it.<｜DSML｜tool_calls>\n<｜DSML｜invoke name=\"list_dir\">\n<｜DSML｜parameter name=\"path\" string=\"true\">.</｜DSML｜parameter>\n</｜DSML｜invoke>\n</｜DSML｜tool_calls>", "DSML"),
+        ("minimax_m3", "Listing it.]<]minimax[>[<tool_call>]<]minimax[>[<invoke name=\"list_dir\">]<]minimax[>[<path>.]<]minimax[>[</path>]<]minimax[>[</invoke>]<]minimax[>[</tool_call>", "minimax"),
+    ];
+    for (format, content, markup) in cases {
+        let h = harness(32768, "").await;
+        h.server.push_all([MockReply::ContentToolCall { content: content.into() }, MockReply::text("listed")]);
+        std::fs::write(h.work.path().join("marker.txt"), "x").unwrap();
+        let tid = h.thread(PermissionMode::Auto).await;
+        let turn = h.run(&tid, "list").await;
+        assert_eq!(turn.status, TurnStatus::Completed, "{format}");
+        assert!(h.server.last_request().unwrap().all_text().contains("marker.txt"), "{format}: the tool ran");
+        let messages: Vec<String> = h
+            .sink
+            .items()
+            .into_iter()
+            .filter_map(|i| match i {
+                ThreadItem::AgentMessage { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, vec!["Listing it.", "listed"], "{format}: prose kept, markup gone");
+        // nothing of the markup was streamed either
+        let streamed: String = h
+            .sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == notification::ITEM_DELTA)
+            .filter_map(|(_, v)| v["delta"]["text"].as_str().map(String::from))
+            .collect();
+        assert!(!streamed.contains(markup), "{format}: streamed {streamed:?}");
+    }
+}
+
 #[tokio::test]
 async fn overflow_400_recovers_transparently() {
     // The server counts ~2x the tokens we estimate and the very first prompt is
@@ -357,6 +399,40 @@ async fn project_rules_from_dot_odex_apply() {
         .join("\n");
     assert!(tool_msg.contains("forbidden by policy"), "tool result: {tool_msg}");
     assert!(tool_msg.contains("project says no"), "tool result: {tool_msg}");
+}
+
+/// An endpoint configured with `wire_api = "responses"`: a whole tool loop runs through
+/// `/v1/responses`, with tool calls and their results sent back as Responses items.
+#[tokio::test]
+async fn tool_loop_over_the_responses_api() {
+    let h = harness(32768, "wire_api = \"responses\"\n").await;
+    h.server.push_all([
+        MockReply::tool("write_file", json!({"path": "hello.txt", "content": "hi from odex\n"})),
+        MockReply::tool("read_file", json!({"path": "hello.txt"})),
+        MockReply::text("Created hello.txt."),
+    ]);
+    let tid = h.thread(PermissionMode::Auto).await;
+    let turn = h.run(&tid, "create hello.txt").await;
+    assert_eq!(turn.status, TurnStatus::Completed, "{:?}", turn.error);
+    assert_eq!(std::fs::read_to_string(h.work.path().join("hello.txt")).unwrap(), "hi from odex\n");
+    assert!(h
+        .sink
+        .items()
+        .iter()
+        .any(|i| matches!(i, ThreadItem::AgentMessage { text, .. } if text == "Created hello.txt.")));
+    assert!(turn.usage.input_tokens > 0, "usage arrives with the final event");
+
+    let reqs = h.server.requests();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs.iter().all(|r| r.body["wire_api"] == "responses"), "every request used /v1/responses");
+    // the conversation so far, as Responses items: each call followed by its result
+    let input = reqs[2].body["responses"]["input"].as_array().unwrap().clone();
+    let items: Vec<&serde_json::Value> = input.iter().filter(|i| i["type"].is_string()).collect();
+    let kinds: Vec<&str> = items.iter().filter_map(|i| i["type"].as_str()).collect();
+    assert_eq!(kinds, ["function_call", "function_call_output", "function_call", "function_call_output"]);
+    assert!(items[3]["output"].as_str().unwrap().contains("hi from odex"), "the read result reached the model");
+    assert_eq!(items[0]["call_id"], items[1]["call_id"]);
+    assert_eq!((&items[0]["name"], &items[2]["name"]), (&json!("write_file"), &json!("read_file")));
 }
 
 // ------------------------------------------------------------ one turn at a time

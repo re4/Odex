@@ -81,6 +81,8 @@ export interface UiState {
   onboardingOpen: boolean
   newThreadProjectId: string | null
   newThreadRunMode: 'local' | 'worktree'
+  /** New threads start with the IDE context on (`/ide-context` before a thread exists). */
+  newThreadIdeContext: boolean
   popout: boolean
   findOpen: boolean
   /** Side-panel tab order (drag to reorder); missing tabs keep their default place. */
@@ -151,6 +153,7 @@ const defaultUi: UiState = {
   onboardingOpen: false,
   newThreadProjectId: null,
   newThreadRunMode: 'local',
+  newThreadIdeContext: false,
   popout: false,
   findOpen: false,
   sidePanelOrder: [],

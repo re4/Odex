@@ -388,6 +388,8 @@ mod tests {
             model_warning: None,
             pr: None,
             environment_id: None,
+            section_id: None,
+            ide_context: false,
         }
     }
 

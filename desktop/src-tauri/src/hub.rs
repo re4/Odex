@@ -52,6 +52,15 @@ struct Reply<'a> {
     code: Option<i64>,
 }
 
+/// Channels that carry what one engine says. A broadcast on them is from the local engine and
+/// skips remote windows, which have an engine of their own (see [`crate::remote`]).
+fn is_engine_channel(channel: &str) -> bool {
+    matches!(
+        channel,
+        "odex:notification" | "odex:engine-state" | "odex:server-request" | "odex:server-request-resolved"
+    )
+}
+
 #[derive(Default)]
 pub struct Hub {
     chans: Mutex<HashMap<String, Channel>>,
@@ -70,13 +79,17 @@ impl Hub {
         self.chans.lock().unwrap().contains_key(label)
     }
 
-    /// Send one serialized batch to a window, or to every window.
-    fn push(&self, label: Option<&str>, json: String) {
+    /// Send one serialized batch to a window, or to every window. `local_only` leaves out
+    /// remote windows: what the local engine says is not about their engine.
+    fn push(&self, label: Option<&str>, json: String, local_only: bool) {
         let mut dead = Vec::new();
         {
             let chans = self.chans.lock().unwrap();
             for (l, ch) in chans.iter() {
                 if label.is_some_and(|x| x != l) {
+                    continue;
+                }
+                if local_only && label.is_none() && l.starts_with(crate::remote::LABEL_PREFIX) {
                     continue;
                 }
                 if ch.send(InvokeResponseBody::Json(json.clone())).is_err() {
@@ -92,17 +105,17 @@ impl Hub {
         }
     }
 
-    /// Broadcast an event to every window.
+    /// Broadcast an event to every window (engine events: to every window of the local engine).
     pub fn emit<T: Serialize>(&self, channel: &str, payload: &T) {
         if let Ok(s) = serde_json::to_string(&[Event { c: channel, p: payload }]) {
-            self.push(None, s);
+            self.push(None, s, is_engine_channel(channel));
         }
     }
 
     /// Send an event to one window.
     pub fn emit_to<T: Serialize>(&self, label: &str, channel: &str, payload: &T) {
         if let Ok(s) = serde_json::to_string(&[Event { c: channel, p: payload }]) {
-            self.push(Some(label), s);
+            self.push(Some(label), s, false);
         }
     }
 
@@ -113,7 +126,18 @@ impl Hub {
         }
         let batch: Vec<Event<'_, T>> = payloads.iter().map(|p| Event { c: channel, p }).collect();
         if let Ok(s) = serde_json::to_string(&batch) {
-            self.push(None, s);
+            self.push(None, s, is_engine_channel(channel));
+        }
+    }
+
+    /// Several events of one kind for one window, as a single message (in order).
+    pub fn emit_many_to<T: Serialize>(&self, label: &str, channel: &str, payloads: &[T]) {
+        if payloads.is_empty() {
+            return;
+        }
+        let batch: Vec<Event<'_, T>> = payloads.iter().map(|p| Event { c: channel, p }).collect();
+        if let Ok(s) = serde_json::to_string(&batch) {
+            self.push(Some(label), s, false);
         }
     }
 
@@ -124,7 +148,7 @@ impl Hub {
             Err(e) => Reply { r: id, ok: false, v: None, e: Some(&e.message), code: e.code },
         };
         if let Ok(s) = serde_json::to_string(&[reply]) {
-            self.push(Some(label), s);
+            self.push(Some(label), s, false);
         }
     }
 }

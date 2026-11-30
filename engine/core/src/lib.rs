@@ -14,8 +14,10 @@ pub mod events;
 pub mod extensions;
 pub mod followups;
 pub mod hooks_rt;
+pub mod ide_context;
 pub mod model_watch;
 pub mod plugins;
+pub mod pr_watch;
 pub mod prompt;
 pub mod rollout;
 pub mod sessions;
@@ -57,6 +59,10 @@ impl Engine {
             let e = self.clone();
             let s = shutdown.clone();
             tokio::spawn(async move { background::scheduler(e, s).await });
+            // pull-request badges: re-check open PRs now and then
+            let e = self.clone();
+            let s = shutdown.clone();
+            tokio::spawn(async move { pr_watch::watch(e, s).await });
         }
         shutdown
     }

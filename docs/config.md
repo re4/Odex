@@ -124,7 +124,7 @@ One Chat Completions endpoint, usually a vLLM server. You can configure several 
 | `api_key_env` | string | none | Name of an environment variable that holds the key. If it is set, it takes precedence over `api_key`. |
 | `headers` | table of strings | `{}` | Extra HTTP headers on every request. |
 | `query_params` | table of strings | `{}` | Extra query parameters on every request (some gateways need them). |
-| `wire_api` | `"chat"` \| `"responses"` | `"chat"` | Odex sends Chat Completions requests. `responses` is reserved and currently behaves like `chat`. |
+| `wire_api` | `"chat"` \| `"responses"` | `"chat"` | Which API Odex calls. `chat` is `POST /v1/chat/completions`. `responses` is vLLM's Responses API, `POST /v1/responses`: the same turns, tools, reasoning and structured output, sent as input items and read back from the Responses event stream (D-049). Nothing is stored on the server (`store = false`); every request carries the whole conversation. Use `chat` unless the server or a gateway in front of it only offers `/v1/responses`. |
 | `max_concurrent_requests` | integer | `8` | Requests in flight against this endpoint across all threads. More requests queue. vLLM batches concurrent requests, so parallel agents are cheap. |
 | `request_max_retries` | integer | `4` | Retries for connection errors, HTTP 429 and 5xx, with backoff and jitter. |
 | `stream_max_retries` | integer | `5` | Retries for streams that drop mid-response or go idle. |
@@ -169,9 +169,9 @@ Per-model settings, layered on a preset. Models that appear on an endpoint but h
 | `reasoning_history` | `"drop"` \| `"current_turn"` \| `"all"` | `"current_turn"` | How much earlier reasoning is sent back. Interleaved-thinking models (Kimi-K2-Thinking, MiniMax-M2) need `all`. |
 | `coordinate_space` | `"pixels"` \| `"normalized_1000"` \| `"normalized_1"` | `"pixels"` | How a vision model expresses screen coordinates in computer use. Qwen-VL and GLM-V use `normalized_1000`. |
 | `structured_output` | `"auto"` \| `"json_schema"` \| `"guided_json"` \| `"none"` | `"auto"` | How compaction summaries, commit messages, reviews and auto-review verdicts are constrained. `auto` and `json_schema` send `response_format: {type: "json_schema"}`. `guided_json` is the legacy vLLM field, which v0.12 and later ignore **silently**; only use it for old servers. `none` sends no constraint and repairs JSON on the client. |
-| `tool_call_format` | string | preset value, else `auto` | The model's native tool-call markup (`hermes`, `qwen3_coder`, `llama3_json`, `mistral`, `deepseek`, `pythonic`, `glm45`, `kimi_k2`). Informational for now: the client-side fallback parser detects every supported format automatically. |
+| `tool_call_format` | string | preset value, else `auto` | The model's native tool-call markup: `hermes`, `qwen3_coder`, `glm45`, `llama3_json`, `mistral`, `deepseek` (V3 tokens), `deepseek_v4` (DSML, also V3.2 and V4.1), `kimi_k2`, `inkling`, `gemma4` (also FunctionGemma), `minimax_m2`, `minimax_m3`, `olmo3`, `zaya`, `function_tag` or `pythonic`. It matters only when the server returns tool calls as text (no or the wrong `--tool-call-parser`): the client-side fallback parser then reads the content in this format first, before trying the others in a fixed order. For `pythonic`, `llama3_json` and `inkling`, a reply that opens like a bare call is also held back while streaming instead of being shown as prose. `auto` tries every format in the fixed order. |
 | `max_image_px` | integer | `1568` | Longest image edge sent to this model. Larger screenshots are downscaled. |
-| `tokenizer_path` | path | none | Reserved for local token counting with an HF `tokenizer.json` (D-012). Odex currently estimates from calibrated ratios and uses `/tokenize` in Doctor. |
+| `tokenizer_path` | path | none | The model's Hugging Face `tokenizer.json`, or the model folder that holds it (`~` is your home folder). With it, Odex counts the text of the prompt with the model's own tokenizer instead of a characters-per-token estimate, so compaction starts at the right moment (D-050). Without it, or when the file cannot be read, counts are estimated and corrected from the server's usage numbers. Doctor compares the file's count with the server's `/tokenize` and warns when they differ. |
 
 ```toml
 [models.coder]
@@ -307,7 +307,7 @@ User config only; projects can't set it.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `windows_backend` | `"restricted-token"` \| `"appcontainer"` \| `"none"` | `"restricted-token"` | Windows sandbox for commands in `auto` and `read-only` mode (D-017). `restricted-token` uses a write-restricted, Low-integrity token in a Job Object. It can read your toolchains but **does not isolate the network**, so commands that look like network access ask first. `appcontainer` isolates the network but can't read toolchains under your profile. `none` disables sandboxing, so every command needs approval. Linux uses bubblewrap (`bwrap`) and macOS uses `sandbox-exec`. When a backend is unavailable, commands need approval; they never run unsandboxed silently. |
+| `windows_backend` | `"restricted-token"` \| `"appcontainer"` \| `"none"` | `"restricted-token"` | Windows sandbox for commands in `auto` and `read-only` mode (D-017). `restricted-token` uses a write-restricted, Low-integrity token in a Job Object. It can read your toolchains but **does not isolate the network**, so commands that look like network access ask first. `appcontainer` isolates the network but can't read toolchains under your profile. `none` disables sandboxing, so every command needs approval. Linux uses bubblewrap (`bwrap`); where it is missing or user namespaces are switched off, it uses Landlock with a seccomp network filter instead (Linux 6.2 or newer; inside it only the workspace and `$TMPDIR` are writable, not `/tmp`). macOS uses `sandbox-exec`. Settings → Permissions shows which one is in use. When no backend is available, commands need approval; they never run unsandboxed silently. |
 | `network_access` | bool | `false` | Allow network inside the workspace-write sandbox. |
 | `writable_roots` | array of paths | `[]` | Extra directories writable in workspace-write mode, besides the thread's cwd, worktree and temp dir. |
 
@@ -422,13 +422,13 @@ The in-app browser and browser-use tools.
 
 ## `[notifications]`
 
-Reserved. The desktop app keeps notification preferences in `~/.odex/desktop.json`: turn-complete alerts (`background`, `always` or `never`), approval alerts, and keeping the computer awake while threads run. You can change them in Settings → General or Settings → Notifications.
+Overrides for the desktop app's notification settings. The app keeps its own preferences in `~/.odex/desktop.json` (Settings → General): turn-complete alerts (`background`, `always` or `never`), approval alerts, and keeping the computer awake while threads run. A key set here wins over the matching setting, so a profile or a hand-written config can pin it; Settings then shows the control as fixed and says which key set it. Keys that are not set change nothing. The values come from the effective config (user file, then the active profile), and are re-read when the engine starts and when the config is saved from the app.
 
 | Key | Type | Description |
 |---|---|---|
-| `turn_complete` | bool | Reserved. |
-| `approval_needed` | bool | Reserved. |
-| `keep_awake` | bool | Reserved. |
+| `turn_complete` | bool | `false` turns turn-complete notifications off. `true` turns them on: "when in background", or "always" if that is what Settings says. |
+| `approval_needed` | bool | Whether to notify when a thread waits for an approval. |
+| `keep_awake` | bool | Whether to keep the computer awake while threads run. |
 
 ## `[automatic_review]`
 
@@ -447,6 +447,7 @@ Settings → Git edits this table.
 | `allow_force_push` | bool | `false` | Offer "Force with lease" in the push dialog. While it is off, `git/push` refuses `--force-with-lease`. Only the user config counts: a project's `.odex/config.toml` cannot turn it on. |
 | `commit_prompt` | string | none | Extra instructions appended to the `utility` model's prompt when it writes a commit message. |
 | `pr_prompt` | string | none | Extra instructions appended to the prompt that drafts a pull request title and description. |
+| `pr_poll_secs` | integer | `300` | Seconds between background checks of open pull requests that belong to recent threads (touched in the last 14 days), so their badges follow merges and check results. At most 20 pull requests per round, the ones checked longest ago first; a round costs up to three GitHub requests per pull request. Values below 60 count as 60; `0` turns the checks off. Only the user config counts. |
 
 ```toml
 review_instructions = "Flag SQL built with string formatting. New endpoints need tests."

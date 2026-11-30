@@ -43,6 +43,7 @@ fn defaults() -> SettingsMap {
         "quickChatHotkey": "",
         "quickChatOnTop": false,
         "openDevServerUrls": true,
+        "remoteHosts": [],
         "projectEditors": {},
         "autoUpdate": true,
     });

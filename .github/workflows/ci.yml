@@ -159,10 +159,12 @@ jobs:
         working-directory: engine
         run: cargo test -p odex-desktop
 
-      - name: Build the mock vLLM (used by the e2e tests)
+      # the mock model server, the stand-in ssh client and the headless engine it starts
+      # (remote windows: e2e/remote.spec.ts)
+      - name: Build the mock vLLM and test helpers (used by the e2e tests)
         if: runner.os == 'Windows'
         working-directory: engine
-        run: cargo build -p odex-mock-vllm
+        run: cargo build -p odex-mock-vllm -p odex-engine
 
       - name: Playwright e2e (WebView2 over CDP, against the mock vLLM)
         id: e2e

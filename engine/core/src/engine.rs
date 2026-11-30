@@ -282,6 +282,8 @@ impl Engine {
             model_warning: None,
             pr: None,
             environment_id: p.environment_id.clone(),
+            section_id: None,
+            ide_context: false,
         };
         let writer =
             RolloutWriter::create(&self.home.sessions_dir(), &id).map_err(|e| EngineError::from(anyhow!(e)))?;

@@ -7,6 +7,7 @@
 //! - [`fallback`]: tool calls recovered from `content` in many model formats.
 //! - [`repair`] / [`validate`]: argument hygiene with precise errors.
 //! - [`registry::ModelRegistry`]: configured + discovered models and roles.
+//! - [`tokens`] / [`tokenizer`]: token estimates, exact with a model's `tokenizer.json`.
 //! - [`doctor`]: endpoint health checks with `vllm serve` fix suggestions.
 
 pub mod client;
@@ -17,7 +18,9 @@ pub mod fallback;
 pub mod loopguard;
 pub mod registry;
 pub mod repair;
+pub mod responses;
 pub mod stream;
+pub mod tokenizer;
 pub mod tokens;
 pub mod types;
 pub mod validate;

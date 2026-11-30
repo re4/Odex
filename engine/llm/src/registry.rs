@@ -66,6 +66,9 @@ pub struct ModelRegistry {
     cache_path: Option<PathBuf>,
     secrets: RwLock<BTreeMap<String, String>>,
     estimators: Mutex<HashMap<String, TokenEstimator>>,
+    /// Tokenizers loaded for `tokenizer_path`, by path. An error is a file that failed to load:
+    /// it is reported once and not tried again until the settings change.
+    tokenizers: Mutex<HashMap<PathBuf, crate::tokenizer::Loaded>>,
 }
 
 pub fn secret_key_for_provider(id: &str) -> String {
@@ -88,6 +91,7 @@ impl ModelRegistry {
             cache_path,
             secrets: RwLock::new(BTreeMap::new()),
             estimators: Mutex::new(HashMap::new()),
+            tokenizers: Mutex::new(HashMap::new()),
         };
         r.rebuild_clients();
         r
@@ -104,6 +108,8 @@ impl ModelRegistry {
     pub fn update_settings(&self, settings: Settings) {
         *self.settings.write().unwrap() = settings;
         self.rebuild_clients();
+        // a tokenizer file that failed before gets another try (it may have been fixed)
+        self.tokenizers.lock().unwrap().retain(|_, t| t.is_ok());
     }
 
     pub fn set_secrets(&self, secrets: BTreeMap<String, String>) {
@@ -451,19 +457,39 @@ impl ModelRegistry {
             .collect()
     }
 
-    /// Per-model estimator (calibrated from usage over time).
+    /// Per-model estimator: a chars-per-token ratio calibrated from usage over time, and the
+    /// model's own tokenizer for text when `tokenizer_path` names one that loads.
     pub fn estimator(&self, key: &str) -> TokenEstimator {
-        let mut e = self.estimators.lock().unwrap();
-        if let Some(x) = e.get(key) {
-            return x.clone();
+        let known = self.estimators.lock().unwrap().get(key).cloned();
+        let est = match known {
+            Some(e) => e,
+            None => {
+                let ratio = self
+                    .resolve(key)
+                    .and_then(|h| self.cached(&h.model.provider_id, &h.model.model_id))
+                    .and_then(|c| c.chars_per_token);
+                let fresh = ratio.map(TokenEstimator::with_ratio).unwrap_or_default();
+                self.estimators.lock().unwrap().entry(key.to_string()).or_insert(fresh).clone()
+            }
+        };
+        est.with_counter(self.tokenizer(key).and_then(Result::ok))
+    }
+
+    /// The tokenizer configured for a model, loaded on first use: `None` without
+    /// `tokenizer_path`, an error when the file cannot be used (token counts are then
+    /// estimated, as they are without one).
+    pub fn tokenizer(&self, key: &str) -> Option<crate::tokenizer::Loaded> {
+        let path = self.settings.read().unwrap().models.get(key).and_then(|m| m.tokenizer_path.clone())?;
+        let mut loaded = self.tokenizers.lock().unwrap();
+        if let Some(t) = loaded.get(&path) {
+            return Some(t.clone());
         }
-        let ratio = self
-            .resolve(key)
-            .and_then(|h| self.cached(&h.model.provider_id, &h.model.model_id))
-            .and_then(|c| c.chars_per_token);
-        let est = ratio.map(TokenEstimator::with_ratio).unwrap_or_default();
-        e.insert(key.to_string(), est.clone());
-        est
+        let t = crate::tokenizer::load(&path);
+        if let Err(e) = &t {
+            tracing::warn!(model = key, "tokenizer_path could not be used, estimating token counts instead: {e}");
+        }
+        loaded.insert(path, t.clone());
+        Some(t)
     }
 
     pub fn calibrate(&self, key: &str, chars: usize, tokens: u32) {
@@ -483,5 +509,79 @@ impl ModelRegistry {
                 .or_default()
                 .chars_per_token = Some(ratio);
         }
+    }
+}
+
+#[cfg(all(test, feature = "hf-tokenizer"))]
+mod tokenizer_tests {
+    use super::*;
+
+    const TOKENIZER: &str = r#"{
+      "version": "1.0", "truncation": null, "padding": null, "added_tokens": [],
+      "normalizer": null, "pre_tokenizer": { "type": "Whitespace" }, "post_processor": null, "decoder": null,
+      "model": { "type": "WordLevel", "vocab": { "[UNK]": 0, "hello": 1 }, "unk_token": "[UNK]" }
+    }"#;
+
+    fn registry(dir: &std::path::Path, tokenizer: &str) -> ModelRegistry {
+        use odex_protocol::config_types::{ConfigToml, ModelProviderToml, ModelToml};
+        let mut cfg = ConfigToml::default();
+        cfg.model_providers.insert(
+            "local".into(),
+            ModelProviderToml { base_url: Some("http://127.0.0.1:1/v1".into()), ..Default::default() },
+        );
+        let model = |id: &str, tokenizer_path: Option<String>| ModelToml {
+            provider: Some("local".into()),
+            model: Some(id.into()),
+            tokenizer_path,
+            ..Default::default()
+        };
+        cfg.models.insert("exact".into(), model("m", Some(dir.join(tokenizer).to_string_lossy().into_owned())));
+        cfg.models.insert("plain".into(), model("n", None));
+        let presets = Presets::builtin();
+        let home = odex_config::OdexHome::at(dir.join("home"));
+        ModelRegistry::new(Settings::resolve(&cfg, &presets, &home), presets, None)
+    }
+
+    #[test]
+    fn a_model_with_tokenizer_path_counts_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tokenizer.json"), TOKENIZER).unwrap();
+        let reg = registry(dir.path(), "tokenizer.json");
+
+        let exact = reg.estimator("exact");
+        assert!(exact.is_exact() && matches!(reg.tokenizer("exact"), Some(Ok(_))));
+        // 60 words of 1 character: the ratio would say about 36, the tokenizer says 60
+        let text = "a ".repeat(60);
+        assert_eq!(exact.text(&text), 60);
+        let plain = reg.estimator("plain");
+        assert!(!plain.is_exact() && reg.tokenizer("plain").is_none());
+        assert!(plain.text(&text) < 60);
+
+        // calibration from usage keeps the ratio moving and the tokenizer attached, also when
+        // it arrives before the estimator was first asked for
+        reg.calibrate("exact", 8000, 1000);
+        let again = reg.estimator("exact");
+        assert!(again.is_exact());
+        assert!(again.ratio() > exact.ratio(), "{} vs {}", again.ratio(), exact.ratio());
+        let fresh = registry(dir.path(), "tokenizer.json");
+        fresh.calibrate("exact", 8000, 1000);
+        assert_eq!(fresh.estimator("exact").text(&text), 60);
+    }
+
+    #[test]
+    fn an_unusable_tokenizer_falls_back_to_the_ratio() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = registry(dir.path(), "missing.json");
+        let est = reg.estimator("exact");
+        assert!(!est.is_exact());
+        assert!(est.text("hello hello hello") > 0);
+        let why = reg.tokenizer("exact").expect("a path is configured").err().expect("it does not load");
+        assert!(why.contains("missing.json"), "{why}");
+        // the failure is remembered: writing the file later does not change this registry...
+        std::fs::write(dir.path().join("missing.json"), TOKENIZER).unwrap();
+        assert!(!reg.estimator("exact").is_exact());
+        // ...until the settings are applied again
+        reg.update_settings(reg.settings());
+        assert!(reg.estimator("exact").is_exact());
     }
 }

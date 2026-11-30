@@ -18,6 +18,7 @@ mod notify;
 mod paths;
 mod power;
 mod preview;
+mod remote;
 mod secrets;
 mod settings;
 mod shell;
@@ -45,6 +46,8 @@ pub struct Desktop {
     pub settings: settings::Settings,
     pub engine: engine::EngineHost,
     pub server: engine::ServerRequests,
+    /// Windows whose engine runs on another machine, over ssh.
+    pub remotes: remote::Remotes,
     pub terminals: terminals::Terminals,
     pub browser: browser::Browser,
     pub watchers: fsx::Watchers,
@@ -121,6 +124,7 @@ fn setup(app: &AppHandle) {
         settings: settings::Settings::load(),
         engine: Default::default(),
         server: Default::default(),
+        remotes: Default::default(),
         terminals: Default::default(),
         browser: Default::default(),
         watchers: Default::default(),

@@ -133,6 +133,48 @@
 .sidebar-section-header:focus-within .actions {
   display: flex;
 }
+.sidebar-section-header .worktree-mark {
+  display: inline-flex;
+  color: var(--fg-subtle);
+  flex: none;
+}
+/* user-named groups of threads inside a project */
+.thread-section {
+  margin-top: 2px;
+}
+.thread-section-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 4px 0 12px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+.thread-section-header:hover {
+  background: var(--bg-hover);
+}
+.thread-section-header .count {
+  color: var(--fg-subtle);
+  font-weight: 400;
+}
+.thread-section-header .actions {
+  margin-left: auto;
+  display: none;
+}
+.thread-section-header:hover .actions,
+.thread-section-header:focus-within .actions {
+  display: flex;
+}
+.thread-section .thread-row {
+  padding-left: 18px;
+}
+.thread-section-empty {
+  padding: 2px 10px 4px 32px;
+}
 .thread-row {
   display: flex;
   align-items: center;

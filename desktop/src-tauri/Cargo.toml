@@ -17,7 +17,7 @@ name = "odex_desktop"
 path = "src/lib.rs"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 odex-protocol.workspace = true
@@ -27,7 +27,7 @@ odex-app-server.workspace = true
 odex-mcp-client.workspace = true
 
 # `unstable`: child webviews (browser tabs). `devtools`: the in-app browser's DevTools button.
-tauri = { version = "2", features = ["tray-icon", "image-png", "unstable", "devtools"] }
+tauri = { version = "2.13", features = ["tray-icon", "image-png", "unstable", "devtools"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-global-shortcut = "2"
 
@@ -52,13 +52,17 @@ dirs.workspace = true
 chrono.workspace = true
 portable-pty.workspace = true
 
-rfd = { version = "0.15", default-features = false, features = ["tokio", "gtk3", "common-controls-v6"] }
-notify = "8"
+rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }
+notify = "9"
 open = "5"
 trash = "5"
+# Chromium OSCrypt as the Electron builds used it on macOS and Linux (reading their saved keys).
+# On every platform: the decoder is tested wherever the tests run.
+aes = "0.9"
+sha1 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 tauri-winrt-notification = "0.8"
 # the versions Tauri's WebView2 backend uses, so its handles can be shared
 webview2-com = "0.39"

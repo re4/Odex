@@ -12,6 +12,7 @@
 //! `POST /__mock/rules`, `GET /__mock/requests`, `POST /__mock/reset`.
 
 pub mod comfy;
+mod responses;
 pub mod rules;
 
 use std::collections::VecDeque;
@@ -367,6 +368,7 @@ pub fn router(state: MockState) -> Router {
         .route("/version", get(version))
         .route("/tokenize", post(tokenize))
         .route("/v1/chat/completions", post(chat))
+        .route("/v1/responses", post(responses_api))
         .route("/__mock/push", post(ctl_push))
         .route("/__mock/rules", post(ctl_rules))
         .route("/__mock/requests", get(ctl_requests))
@@ -476,7 +478,8 @@ fn vllm_error(status: StatusCode, msg: &str) -> Response {
     (status, Json(body)).into_response()
 }
 
-async fn chat(State(st): State<MockState>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
+/// Checks every model endpoint makes first: the API key, then that the model is served.
+fn refuse(st: &MockState, headers: &axum::http::HeaderMap, body: &Value) -> Option<Response> {
     if let Some(key) = &st.cfg.api_key {
         let ok = headers
             .get("authorization")
@@ -484,28 +487,85 @@ async fn chat(State(st): State<MockState>, headers: axum::http::HeaderMap, Json(
             .map(|v| v == format!("Bearer {key}"))
             .unwrap_or(false);
         if !ok {
-            return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+            return Some((StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response());
         }
     }
     let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
     if !st.cfg.models.iter().any(|m| m.id == model) {
-        return vllm_error(StatusCode::NOT_FOUND, &format!("The model `{model}` does not exist."));
+        return Some(vllm_error(StatusCode::NOT_FOUND, &format!("The model `{model}` does not exist.")));
     }
+    None
+}
+
+/// Record the request and pick its reply: the queue first, then the policy, then the default.
+fn next_reply(st: &MockState, body: Value) -> (MockReply, RecordedRequest) {
     let prompt_tokens = count_prompt_tokens(&body, st.cfg.chars_per_token);
-    let (reply, req) = {
-        let mut inner = st.inner.lock().unwrap();
-        let req = RecordedRequest { index: inner.requests.len(), body: body.clone(), prompt_tokens };
-        inner.requests.push(req.clone());
-        let reply = if let Some(r) = inner.queue.pop_front() {
-            r
-        } else if let Some(p) = inner.policy.clone() {
-            drop(inner);
-            p(&req)
-        } else {
-            default_reply(&req)
-        };
-        (reply, req)
+    let mut inner = st.inner.lock().unwrap();
+    let req = RecordedRequest { index: inner.requests.len(), body, prompt_tokens };
+    inner.requests.push(req.clone());
+    let reply = if let Some(r) = inner.queue.pop_front() {
+        r
+    } else if let Some(p) = inner.policy.clone() {
+        drop(inner);
+        p(&req)
+    } else {
+        default_reply(&req)
     };
+    (reply, req)
+}
+
+/// `POST /v1/responses`: the scripted replies as a Responses event stream.
+async fn responses_api(
+    State(st): State<MockState>,
+    headers: axum::http::HeaderMap,
+    Json(raw): Json<Value>,
+) -> Response {
+    if let Some(refused) = refuse(&st, &headers, &raw) {
+        return refused;
+    }
+    let (reply, req) = next_reply(&st, responses::chat_view(&raw));
+    // Context enforcement, in the Responses API's wording. Only the prompt is checked: this
+    // endpoint fits `max_output_tokens` to the room that is left instead of refusing it.
+    let ml = max_len(&st);
+    if req.prompt_tokens > ml {
+        let msg = format!(
+            "The engine prompt length {} exceeds the max_model_len {ml}. Please reduce prompt.",
+            req.prompt_tokens
+        );
+        let body = json!({"error": {"message": msg, "type": "invalid_request_error", "param": "input", "code": 400}});
+        return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+    }
+    match reply {
+        MockReply::Error { .. } => respond(&st, req, reply).await,
+        other => {
+            if !req.stream() {
+                return Json(responses::body_for(&other, st.cfg.chunk_chars, &req)).into_response();
+            }
+            let (disconnect_after, stall) = match &other {
+                MockReply::Disconnect { after_chunks, .. } => (Some(*after_chunks), None),
+                MockReply::Stall { ms } => (None, Some(*ms)),
+                _ => (None, None),
+            };
+            let frames = responses::frames_for(&other, st.cfg.chunk_chars, &req);
+            // the stream ends with `response.completed`: there is no `[DONE]`
+            sse_response(async_stream_events(frames, disconnect_after, stall, st.cfg.chunk_delay, None))
+        }
+    }
+}
+
+fn sse_response(stream: impl futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static) -> Response {
+    let mut resp = Response::new(Body::from_stream(stream));
+    resp.headers_mut().insert("content-type", HeaderValue::from_static("text/event-stream"));
+    resp.headers_mut().insert("cache-control", HeaderValue::from_static("no-cache"));
+    resp
+}
+
+async fn chat(State(st): State<MockState>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
+    if let Some(refused) = refuse(&st, &headers, &body) {
+        return refused;
+    }
+    let (reply, req) = next_reply(&st, body);
+    let prompt_tokens = req.prompt_tokens;
     // context enforcement (vLLM v0.18+ wording)
     let ml = max_len(&st);
     let max_tokens = req.max_tokens();
@@ -568,21 +628,21 @@ async fn respond(st: &MockState, req: RecordedRequest, reply: MockReply) -> Resp
                 MockReply::Stall { ms } => (None, Some(*ms)),
                 _ => (None, None),
             };
-            let delay = st.cfg.chunk_delay;
-            let s = async_stream_events(events, disconnect_after, stall, delay);
-            let mut resp = Response::new(Body::from_stream(s));
-            resp.headers_mut().insert("content-type", HeaderValue::from_static("text/event-stream"));
-            resp.headers_mut().insert("cache-control", HeaderValue::from_static("no-cache"));
-            resp
+            let frames = events.iter().map(|e| format!("data: {e}\n\n")).collect();
+            let done = Some("data: [DONE]\n\n");
+            sse_response(async_stream_events(frames, disconnect_after, stall, st.cfg.chunk_delay, done))
         }
     }
 }
 
+/// Send complete SSE frames one by one, then `terminator` (chat completions end with
+/// `[DONE]`; the Responses API has no terminator frame).
 fn async_stream_events(
     events: Vec<String>,
     disconnect_after: Option<usize>,
     stall: Option<u64>,
     delay: Duration,
+    terminator: Option<&'static str>,
 ) -> impl futures::Stream<Item = Result<Bytes, std::io::Error>> {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(64);
     tokio::spawn(async move {
@@ -601,12 +661,12 @@ fn async_stream_events(
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            if tx.send(Ok(Bytes::from(format!("data: {e}\n\n")))).await.is_err() {
+            if tx.send(Ok(Bytes::from(e.clone()))).await.is_err() {
                 return;
             }
         }
-        if disconnect_after.is_none() {
-            let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
+        if let (None, Some(end)) = (disconnect_after, terminator) {
+            let _ = tx.send(Ok(Bytes::from_static(end.as_bytes()))).await;
         }
     });
     tokio_stream::wrappers::ReceiverStream::new(rx)

@@ -127,7 +127,7 @@ const api = {
   onServerRequestResolved: (cb: Listener<number>) => on('odex:server-request-resolved', cb),
   respond: (id: number, result?: unknown, error?: string) => call<void>('odex:server-response', id, result ?? null, error),
   onEngineState: (cb: Listener<{ state: string; error?: string | null; init?: any }>) => on('odex:engine-state', cb),
-  engineInfo: () => call<{ state: string; error?: string | null; init?: any }>('odex:engine-info'),
+  engineInfo: () => call<{ state: string; error?: string | null; init?: any; remote?: { host: string; command: string } }>('odex:engine-info'),
   restartEngine: () => call<void>('odex:engine-restart'),
   onCommand: (cb: Listener<{ command: string; threadId?: string }>) => on('odex:command', cb),
   onDeepLink: (cb: Listener<string>) => on('odex:deeplink', cb),
@@ -231,6 +231,8 @@ const api = {
     newWindow: (threadId?: string, panel?: 'review') => call<void>('win:new', threadId ?? null, panel),
     /** Open (or focus) the Quick Chat window. */
     quickChat: () => call<void>('win:quickChat'),
+    /** Open a window whose engine runs on `host`, over ssh. `command` starts the engine there (default: `odex-engine app-server`). */
+    openRemote: (host: string, command?: string) => call<string>('remote:open', host, command ?? null),
     /** Show a thread in the main window. */
     openInMain: (threadId: string) => call<void>('win:openInMain', threadId),
     alwaysOnTop: (on: boolean) => call<void>('win:alwaysOnTop', on),

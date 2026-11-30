@@ -51,6 +51,10 @@ pub struct CreateOptions {
     pub detect_urls: Option<bool>,
     /// `term:run` only: the command line to type into the new terminal.
     pub command: Option<String>,
+    /// Set by the host for a remote window: the ssh host to open the shell on (`cwd` is a
+    /// folder there).
+    #[serde(skip)]
+    pub remote: Option<String>,
 }
 
 struct UrlScan {
@@ -286,11 +290,27 @@ impl Terminals {
             opts.cwd.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| {
                 dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| ".".into())
             });
-        if !std::path::Path::new(&cwd).is_dir() {
-            anyhow::bail!("Can't open a terminal in {cwd}: the folder does not exist");
-        }
-        let shell = opts.shell.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| default_shell.to_string());
-        let (file, args) = shell_command(&shell);
+        let (file, args, cwd) = match &opts.remote {
+            // a login shell on the host, started in the thread's folder there
+            Some(host) => {
+                let there = opts.cwd.clone().filter(|c| !c.trim().is_empty());
+                let start = match &there {
+                    Some(dir) => format!("cd {} && exec \"${{SHELL:-sh}}\" -l", crate::remote::sh_quote(dir)),
+                    None => "exec \"${SHELL:-sh}\" -l".to_string(),
+                };
+                let here = dirs::home_dir().map(|h| h.to_string_lossy().to_string()).unwrap_or_else(|| ".".into());
+                (crate::remote::ssh_program(), vec!["-t".to_string(), "--".into(), host.clone(), start], here)
+            }
+            None => {
+                if !std::path::Path::new(&cwd).is_dir() {
+                    anyhow::bail!("Can't open a terminal in {cwd}: the folder does not exist");
+                }
+                let shell =
+                    opts.shell.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| default_shell.to_string());
+                let (file, args) = shell_command(&shell);
+                (file, args, cwd)
+            }
+        };
         let pair = native_pty_system().openpty(PtySize {
             rows: opts.rows.filter(|r| *r > 0).unwrap_or(30),
             cols: opts.cols.filter(|c| *c > 0).unwrap_or(120),

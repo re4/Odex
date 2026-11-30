@@ -47,6 +47,7 @@ url.workspace = true
 
 [dev-dependencies]
 odex-mock-vllm.workspace = true
+axum.workspace = true
 tempfile.workspace = true
 regex.workspace = true
 pretty_assertions.workspace = true
