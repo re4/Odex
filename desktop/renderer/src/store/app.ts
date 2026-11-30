@@ -444,7 +444,8 @@ export const useApp = create<AppState>((set, get) => ({
         break
       case 'mcp/status/updated': {
         const others = s.mcp.filter((m) => m.name !== p.server.name)
-        set({ mcp: [...others, p.server].sort((a, b) => a.name.localeCompare(b.name)) })
+        // a removed server's last status can arrive after the list was reloaded without it
+        set({ mcp: p.server.removed ? others : [...others, p.server].sort((a, b) => a.name.localeCompare(b.name)) })
         break
       }
       case 'automation/run/updated': {
