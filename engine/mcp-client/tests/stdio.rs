@@ -376,11 +376,14 @@ async fn removing_a_server_stops_it() {
         m.tools().iter().filter(|t| t.server == "b").count()
     );
     m.set_servers(servers(vec![("b", stdio(&[]))])).await;
-    wait_for(&mut rx, |ev| match ev {
-        McpEvent::Status(s) if s.name == "a" && s.state == McpServerState::Stopped => Some(()),
+    // its last status says it is gone, so a client that reloaded its list first does not add it back
+    let last = wait_for(&mut rx, |ev| match ev {
+        McpEvent::Status(s) if s.name == "a" && s.state == McpServerState::Stopped => Some(s),
         _ => None,
     })
     .await;
+    assert!(last.removed, "{last:?}");
+    assert!(m.statuses().iter().all(|s| !s.removed), "servers that are still there are not marked");
     assert_eq!(m.statuses().len(), 1);
     assert!(m.tools().iter().all(|t| t.server == "b"));
     assert!(m.logs("a").is_empty());
