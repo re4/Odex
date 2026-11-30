@@ -80,22 +80,21 @@ pub async fn run_automation(engine: &Engine, a: Automation) {
     };
     let Ok(run) = store.create_run(&a, Some(rt.id.clone())) else { return };
     emit_run(engine, &run);
-    if rt.is_running() {
+    // Thread automations keep the thread's own permission mode; new threads use the automation's.
+    let (tx, mut rx) = tokio::sync::watch::channel::<Option<Turn>>(None);
+    let Some(turn) = spawn_turn(
+        engine,
+        rt.clone(),
+        vec![UserInput::text(a.prompt.clone())],
+        TurnOpts { synthetic: a.target == "thread", ..Default::default() },
+    ) else {
         if let Ok(run) =
             store.finish_run(&run.id, "skipped", None, Some("The thread was busy; this run was skipped.".into()))
         {
             emit_run(engine, &run);
         }
         return;
-    }
-    // Thread automations keep the thread's own permission mode; new threads use the automation's.
-    let (tx, mut rx) = tokio::sync::watch::channel::<Option<Turn>>(None);
-    let turn = spawn_turn(
-        engine,
-        rt.clone(),
-        vec![UserInput::text(a.prompt.clone())],
-        TurnOpts { synthetic: a.target == "thread", ..Default::default() },
-    );
+    };
     let rt2 = rt.clone();
     let tid = turn.id.clone();
     tokio::spawn(async move {

@@ -358,3 +358,259 @@ async fn project_rules_from_dot_odex_apply() {
     assert!(tool_msg.contains("forbidden by policy"), "tool result: {tool_msg}");
     assert!(tool_msg.contains("project says no"), "tool result: {tool_msg}");
 }
+
+// ------------------------------------------------------------ one turn at a time
+
+fn start(h: &Harness, tid: &str, text: &str) -> impl std::future::Future<Output = TurnStartResponse> {
+    let (engine, tid, text) = (h.engine.clone(), tid.to_string(), text.to_string());
+    async move {
+        odex_core::turn::start_turn(
+            &engine,
+            TurnStartParams { thread_id: tid, input: vec![UserInput::text(text)], ..Default::default() },
+        )
+        .await
+        .unwrap()
+    }
+}
+
+fn turns_in_progress(h: &Harness, tid: &str) -> usize {
+    let rt = h.engine.thread(tid).unwrap();
+    let n = rt.turns.lock().unwrap().iter().filter(|t| t.status == TurnStatus::InProgress).count();
+    n
+}
+
+/// The `reply to [<message>` prefix of every agent message, in order.
+fn replies(h: &Harness) -> Vec<String> {
+    h.sink
+        .items()
+        .into_iter()
+        .filter_map(|i| match i {
+            ThreadItem::AgentMessage { text, .. } => text.split(']').next().map(|s| s.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A finished turn still has work to do (diff stats, hooks) before the queued message starts.
+/// A message that arrived in that gap used to find the thread free and start at once, and the
+/// queued message then started beside it: two turns writing into one context.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_sent_as_a_turn_ends_waits_its_turn() {
+    let h = harness_slow(25).await;
+    // about 40 chunks at 25 ms: every reply takes around a second (varied text, so the loop
+    // guard doesn't take it for a model repeating itself)
+    let long = (0..45).map(|i| format!("part{i:02}")).collect::<Vec<_>>().join(" ");
+    h.server.set_policy(move |r| MockReply::text(format!("reply to [{}] {long}", r.last_user_text())));
+    let tid = h.thread(PermissionMode::Auto).await;
+    assert!(start(&h, &tid, "first").await.turn.is_some());
+    assert!(start(&h, &tid, "second").await.queued);
+
+    // the moment the first turn is reported complete, the user sends a third message
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.sink.count(notification::TURN_COMPLETED) == 0 {
+        assert!(std::time::Instant::now() < deadline, "the first turn never completed");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    let third = start(&h, &tid, "third").await;
+    assert!(third.queued && third.turn.is_none(), "queued behind the message that was already waiting");
+
+    let mut most = 0;
+    while h.sink.count(notification::TURN_COMPLETED) < 3 {
+        assert!(std::time::Instant::now() < deadline, "the queued turns never finished");
+        most = most.max(turns_in_progress(&h, &tid));
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(most, 1, "never more than one turn in progress on a thread");
+    assert_eq!(h.sink.count(notification::TURN_STARTED), 3);
+    assert_eq!(replies(&h), vec!["reply to [first", "reply to [second", "reply to [third"], "in the order sent");
+    let rt = h.engine.thread(&tid).unwrap();
+    for _ in 0..200 {
+        if !rt.is_running() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the thread was never released after its last turn");
+}
+
+/// Two `turn/start` requests for an idle thread at the same moment (each request runs as its
+/// own task): exactly one starts a turn and the other is queued behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn simultaneous_turn_starts_run_one_turn_and_queue_the_other() {
+    let h = std::sync::Arc::new(harness_slow(5).await);
+    h.server.set_policy(|r| MockReply::text(format!("reply to [{}] {}", r.last_user_text(), "ok ".repeat(40))));
+    for round in 0..40 {
+        let tid = h.thread(PermissionMode::Auto).await;
+        let a = tokio::spawn(start(&h, &tid, "a"));
+        let b = tokio::spawn(start(&h, &tid, "b"));
+        let (a, b) = (a.await.unwrap(), b.await.unwrap());
+        assert!(
+            a.turn.is_some() != b.turn.is_some() && a.queued != b.queued,
+            "round {round}: one starts and one is queued (a: started={} queued={}, b: started={} queued={})",
+            a.turn.is_some(),
+            a.queued,
+            b.turn.is_some(),
+            b.queued
+        );
+    }
+}
+
+/// With an active goal every finished turn is followed by a continuation turn. A message sent
+/// while the finished turn is still wrapping up either takes over (the continuation waits) or
+/// is queued behind a continuation that already started: never both turns at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_sent_as_a_goal_turn_ends_never_runs_beside_the_continuation() {
+    let h = harness_slow(20).await;
+    let filler = (0..30).map(|i| format!("step{i:02}")).collect::<Vec<_>>().join(" ");
+    h.server.set_policy(move |r| {
+        if r.last_user_text().contains("stop now") {
+            MockReply::text(format!("Stopping. {filler} GOAL: DONE"))
+        } else {
+            MockReply::text(format!("Working on it. {filler}"))
+        }
+    });
+    let tid = h.thread(PermissionMode::Auto).await;
+    odex_core::api::goal_set(
+        &h.engine,
+        GoalSetParams {
+            thread_id: tid.clone(),
+            objective: "tidy the repo".into(),
+            time_budget_secs: None,
+            token_budget: None,
+            edit: None,
+        },
+    )
+    .await
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while h.sink.count(notification::TURN_COMPLETED) == 0 {
+        assert!(std::time::Instant::now() < deadline, "the goal's first turn never completed");
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    // sent the moment the goal's first turn is reported complete
+    let sent = start(&h, &tid, "stop now").await;
+    assert!(sent.turn.is_some() || sent.queued);
+
+    let rt = h.engine.thread(&tid).unwrap();
+    let mut most = 0;
+    loop {
+        assert!(std::time::Instant::now() < deadline, "the goal never finished");
+        most = most.max(turns_in_progress(&h, &tid));
+        let goal_done = rt.thread().goal.is_some_and(|g| g.status == "done");
+        if goal_done && !rt.is_running() && turns_in_progress(&h, &tid) == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(most, 1, "never more than one turn in progress on a thread");
+    // the message was answered exactly once, and nothing ran after the goal was done
+    let stops = h
+        .sink
+        .items()
+        .iter()
+        .filter(|i| matches!(i, ThreadItem::AgentMessage { text, .. } if text.starts_with("Stopping.")))
+        .count();
+    assert_eq!(stops, 1);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(turns_in_progress(&h, &tid), 0);
+    assert_eq!(h.sink.count(notification::TURN_STARTED), h.sink.count(notification::TURN_COMPLETED));
+}
+
+// ------------------------------------------------------------------- reviews
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(["-c", "user.email=e2e@odex.test", "-c", "user.name=e2e"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn repo_with_a_change(work: &std::path::Path) {
+    std::fs::write(work.join("a.txt"), "one\n").unwrap();
+    git(work, &["init", "-q", "-b", "main"]);
+    git(work, &["add", "."]);
+    git(work, &["commit", "-q", "-m", "init"]);
+    std::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
+}
+
+const NO_FINDINGS: &str = "{\"summary\": \"ok\", \"overall_correctness\": \"correct\", \"findings\": []}";
+
+/// `/review` is a read-only turn: like plan mode, its shell runs only known-safe commands.
+/// It used to run anything the thread's permission mode allowed, in a writable sandbox.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn review_turn_cannot_change_files() {
+    for mode in [PermissionMode::Auto, PermissionMode::FullAccess] {
+        let h = harness(32768, "").await;
+        let work = h.work.path();
+        repo_with_a_change(work);
+        h.server.push_all([
+            MockReply::tool("shell", json!({"command": "echo changed > written_by_review.txt"})),
+            MockReply::tool("write_file", json!({"path": "written_by_tool.txt", "content": "x"})),
+            MockReply::tool("shell", json!({"command": "git status"})),
+            MockReply::text(NO_FINDINGS),
+        ]);
+        let tid = h.thread(mode).await;
+        let r = odex_core::api::review_start(
+            &h.engine,
+            ReviewStartParams { thread_id: tid.clone(), target: DiffTarget::Uncommitted, instructions: None },
+        )
+        .await
+        .unwrap();
+        let turn = h.wait(&tid, &r.turn.unwrap().id, std::time::Duration::from_secs(60)).await;
+        assert_eq!(turn.status, TurnStatus::Completed, "{mode:?}: {:?}", turn.error);
+        assert!(!work.join("written_by_review.txt").exists(), "{mode:?}: the review wrote a file through the shell");
+        assert!(!work.join("written_by_tool.txt").exists(), "{mode:?}: the review wrote a file");
+        assert!(h.sink.approvals.lock().unwrap().is_empty(), "{mode:?}: a read-only turn has nothing to approve");
+        // the model was told why, and a read-only command still ran
+        let all = h.server.requests().last().unwrap().all_text();
+        assert!(all.contains("This review is read-only"), "{mode:?}: {all}");
+        let ran_status = h.sink.items().iter().any(|i| {
+            matches!(i, ThreadItem::CommandExecution { command, exit_code: Some(0), .. } if command == "git status")
+        });
+        assert!(ran_status, "{mode:?}: read-only commands still run in a review");
+    }
+}
+
+/// A review runs on the reviewer model for that turn only. The thread's own model used to be
+/// swapped out and put back by a poller, so the UI showed the reviewer and a turn that started
+/// right after the review could run on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn review_uses_the_reviewer_model_without_changing_the_threads() {
+    let h = harness_with(
+        odex_mock_vllm::MockConfig {
+            models: ["mock-coder", "mock-reviewer"]
+                .iter()
+                .map(|id| odex_mock_vllm::MockModel { id: id.to_string(), max_model_len: 32768 })
+                .collect(),
+            ..Default::default()
+        },
+        "[roles]\nreviewer = \"mock:mock-reviewer\"\n",
+    )
+    .await;
+    repo_with_a_change(h.work.path());
+    h.server.push_all([MockReply::text(NO_FINDINGS), MockReply::text("back on the main model")]);
+    let tid = h.thread(PermissionMode::Auto).await;
+    let before = h.engine.thread(&tid).unwrap().thread().model;
+    let r = odex_core::api::review_start(
+        &h.engine,
+        ReviewStartParams { thread_id: tid.clone(), target: DiffTarget::Uncommitted, instructions: None },
+    )
+    .await
+    .unwrap();
+    assert_eq!(h.engine.thread(&tid).unwrap().thread().model, before, "unchanged while the review runs");
+    h.wait(&tid, &r.turn.unwrap().id, std::time::Duration::from_secs(60)).await;
+    // the very next turn, with no pause for a poller to restore anything
+    let turn = h.run(&tid, "thanks").await;
+    assert_eq!(turn.status, TurnStatus::Completed);
+    let models: Vec<String> =
+        h.server.requests().iter().map(|r| r.body["model"].as_str().unwrap_or("").to_string()).collect();
+    assert_eq!(models, vec!["mock-reviewer", "mock-coder"]);
+    assert_eq!(h.engine.thread(&tid).unwrap().thread().model, before);
+    let ever_showed_reviewer = h.sink.events.lock().unwrap().iter().any(|(m, v)| {
+        m == notification::THREAD_UPDATED && v["thread"]["model"].as_str().is_some_and(|m| m.contains("reviewer"))
+    });
+    assert!(!ever_showed_reviewer, "the thread was never switched to the reviewer model");
+}

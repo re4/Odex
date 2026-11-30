@@ -55,6 +55,8 @@ pub struct Desktop {
     pub e2e: e2e::Hooks,
     /// Status and name of the threads the engine told us about (tray, notifications).
     pub threads: Mutex<HashMap<String, ThreadStatus>>,
+    /// `[notifications]` from config.toml: what is set there overrides the desktop settings.
+    pub notify: Mutex<engine::NotifyOverrides>,
     pub kill_switch: AtomicBool,
     pub quitting: AtomicBool,
 }
@@ -128,6 +130,7 @@ fn setup(app: &AppHandle) {
         wins: Default::default(),
         e2e: Default::default(),
         threads: Default::default(),
+        notify: Default::default(),
         kill_switch: AtomicBool::new(false),
         quitting: AtomicBool::new(false),
     });

@@ -10,7 +10,7 @@ use odex_protocol::*;
 
 use crate::engine::Engine;
 use crate::thread::{now_ms, ThreadRt};
-use crate::turn::{spawn_turn, Finished, TurnOpts};
+use crate::turn::Finished;
 
 async fn utility(
     engine: &Engine,
@@ -128,11 +128,11 @@ pub fn spawn_followups(engine: Engine, rt: Arc<ThreadRt>, final_text: String) {
     });
 }
 
-/// After a completed turn with an active goal: update progress and decide
-/// whether to continue automatically. Returns true if a new turn started.
-pub async fn goal_after_turn(engine: &Engine, rt: &Arc<ThreadRt>, f: &Finished) -> bool {
+/// After a completed turn with an active goal: update progress and decide whether to
+/// continue automatically. Returns the input of the goal's next turn when it should.
+pub fn goal_after_turn(engine: &Engine, rt: &Arc<ThreadRt>, f: &Finished) -> Option<Vec<UserInput>> {
     let t = rt.thread();
-    let Some(goal) = t.goal.clone().filter(|g| g.status == "active") else { return false };
+    let goal = t.goal.clone().filter(|g| g.status == "active")?;
     let text = f.final_text.as_str();
     let upper = text.to_uppercase();
     let mut g = goal.clone();
@@ -152,17 +152,14 @@ pub async fn goal_after_turn(engine: &Engine, rt: &Arc<ThreadRt>, f: &Finished) 
     let active = g.status == "active";
     engine.update_thread(rt, |t| t.goal = Some(g.clone()));
     if !active {
-        return false;
+        return None;
     }
-    if !rt.queue.lock().unwrap().is_empty() {
-        return false; // the user's queued message goes first; goal resumes after
-    }
-    let input = vec![UserInput::text(format!(
+    // The caller starts this unless the user has a message queued: that goes first, and the
+    // goal resumes after it.
+    Some(vec![UserInput::text(format!(
         "[goal] Continue working toward the goal: {}. Check progress, then take the next concrete step.",
         g.objective
-    ))];
-    spawn_turn(engine, rt.clone(), input, TurnOpts { synthetic: true, ..Default::default() });
-    true
+    ))])
 }
 
 #[cfg(test)]

@@ -31,6 +31,24 @@ const MARKERS: &[&str] = &[
     "<|python_tag|>",
 ];
 
+/// [`marker_start`] for a model with a declared `tool_call_format`.
+///
+/// Two formats have no marker to wait for: a pythonic call is a bare `[f(x=1)]` and a Llama-3
+/// call a bare JSON object. For a model that declares one of them, a reply that opens like a
+/// call is held back until it can be parsed, so raw call text is never streamed as prose.
+pub fn marker_start_as(content: &str, preferred: Option<&str>) -> Option<usize> {
+    if let Some(i) = marker_start(content) {
+        return Some(i);
+    }
+    let t = content.trim_start();
+    let opens_like_a_call = match preferred.map(str::trim) {
+        Some("pythonic") => t.starts_with('['),
+        Some("llama3_json") => t.starts_with('{'),
+        _ => false,
+    };
+    opens_like_a_call.then(|| content.len() - t.len())
+}
+
 /// Byte offset where tool-call markup starts, or where a *possible* marker
 /// prefix begins at the end of the buffer (so streaming can hold it back).
 pub fn marker_start(content: &str) -> Option<usize> {
@@ -63,21 +81,43 @@ pub fn marker_start(content: &str) -> Option<usize> {
     None
 }
 
+/// Every format, in the order they are tried. The names are the values a model's
+/// `tool_call_format` may take.
+const PARSERS: &[(&str, ParserFn)] = &[
+    ("qwen3_coder", parse_qwen_xml),
+    ("glm45", parse_glm),
+    ("hermes", parse_hermes),
+    ("function_tag", parse_function_tag),
+    ("mistral", parse_mistral),
+    ("deepseek", parse_deepseek),
+    ("kimi_k2", parse_kimi),
+    ("llama3_json", parse_llama_json),
+    ("pythonic", parse_pythonic),
+];
+
+/// The formats in the order they are tried for a model that declares `preferred`: its own
+/// first, then the rest. `auto`, or a name that is not a format, leaves the usual order.
+fn parse_order(preferred: Option<&str>) -> impl Iterator<Item = &'static (&'static str, ParserFn)> {
+    let preferred =
+        preferred.map(str::trim).and_then(|p| PARSERS.iter().map(|(name, _)| *name).find(|name| *name == p));
+    let first = PARSERS.iter().filter(move |(name, _)| Some(*name) == preferred);
+    let rest = PARSERS.iter().filter(move |(name, _)| Some(*name) != preferred);
+    first.chain(rest)
+}
+
 /// Try every known format. `tools` restricts accepted names (and guides type
 /// coercion of XML parameters); an empty slice accepts any name.
 pub fn parse(content: &str, tools: &[ToolSpec]) -> FallbackResult {
-    let parsers: &[(&str, ParserFn)] = &[
-        ("qwen3_coder", parse_qwen_xml),
-        ("glm45", parse_glm),
-        ("hermes", parse_hermes),
-        ("function_tag", parse_function_tag),
-        ("mistral", parse_mistral),
-        ("deepseek", parse_deepseek),
-        ("kimi_k2", parse_kimi),
-        ("llama3_json", parse_llama_json),
-        ("pythonic", parse_pythonic),
-    ];
-    for (name, f) in parsers {
+    parse_as(content, tools, None)
+}
+
+/// Like [`parse`], reading the content in the model's own format first.
+///
+/// `preferred` is the model's `tool_call_format`. Formats overlap (three of them wrap calls in
+/// `<tool_call>`), so when the model's format is known it decides how such markup is read. The
+/// other formats still follow, for a model whose format was configured wrongly.
+pub fn parse_as(content: &str, tools: &[ToolSpec], preferred: Option<&str>) -> FallbackResult {
+    for (name, f) in parse_order(preferred) {
         if let Some((raw, rest)) = f(content) {
             let calls = finalize(raw, tools);
             if !calls.is_empty() {
@@ -715,6 +755,42 @@ mod tests {
         let r = parse("All done! The tests pass.", &tools());
         assert!(r.calls.is_empty());
         assert_eq!(r.content, "All done! The tests pass.");
+    }
+
+    /// Three formats wrap calls in `<tool_call>`, so the order they are tried in matters:
+    /// the model's declared format goes first.
+    #[test]
+    fn declared_format_is_tried_first() {
+        let order = |declared| parse_order(declared).map(|(name, _)| *name).collect::<Vec<_>>();
+        assert_eq!(order(None)[..3], ["qwen3_coder", "glm45", "hermes"]);
+        assert_eq!(order(Some("hermes"))[..3], ["hermes", "qwen3_coder", "glm45"]);
+        assert_eq!(order(Some(" pythonic "))[..2], ["pythonic", "qwen3_coder"]);
+        // not formats: the usual order, and nothing is lost
+        assert_eq!(order(Some("auto")), order(None));
+        assert_eq!(order(Some("nonsense")), order(None));
+        assert_eq!(order(Some("deepseek")).len(), PARSERS.len());
+
+        // whatever was declared, every format still reads its own markup
+        let hermes =
+            "<tool_call>\n{\"name\": \"write_file\", \"arguments\": {\"path\": \"a.txt\", \"content\": \"hi\"}}\n</tool_call>";
+        for declared in [None, Some("hermes"), Some("glm45"), Some("qwen3_coder"), Some("auto")] {
+            let r = parse_as(hermes, &tools(), declared);
+            assert_eq!(r.calls.len(), 1, "{declared:?}");
+            assert_eq!(r.calls[0].name, "write_file", "{declared:?}");
+            assert_eq!(args(&r.calls[0]), json!({"path": "a.txt", "content": "hi"}), "{declared:?}");
+        }
+        assert_eq!(parse_as(hermes, &tools(), Some("hermes")).format, Some("hermes"));
+    }
+
+    #[test]
+    fn bare_calls_are_held_back_for_models_that_declare_them() {
+        assert_eq!(marker_start_as("[write_file(path=", Some("pythonic")), Some(0));
+        assert_eq!(marker_start_as("  {\"na", Some("llama3_json")), Some(2));
+        // not for other models: a reply may well open with a bracket
+        assert_eq!(marker_start_as("[write_file(path=", None), None);
+        assert_eq!(marker_start_as("[1] see the docs", Some("hermes")), None);
+        // markers behave as before
+        assert_eq!(marker_start_as("hi <tool_call>{", Some("pythonic")), Some(3));
     }
 
     #[test]
