@@ -3452,7 +3452,7 @@ dependencies = [
 
 [[package]]
 name = "odex-app-server"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3469,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "odex-apply-patch"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "pretty_assertions",
  "serde",
@@ -3480,7 +3480,7 @@ dependencies = [
 
 [[package]]
 name = "odex-automations"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "croner",
@@ -3492,7 +3492,7 @@ dependencies = [
 
 [[package]]
 name = "odex-browser-bridge"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3512,7 +3512,7 @@ dependencies = [
 
 [[package]]
 name = "odex-comfyui"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -3529,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "odex-computer-use"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "image",
@@ -3541,7 +3541,7 @@ dependencies = [
 
 [[package]]
 name = "odex-config"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -3558,7 +3558,7 @@ dependencies = [
 
 [[package]]
 name = "odex-context"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3578,7 +3578,7 @@ dependencies = [
 
 [[package]]
 name = "odex-core"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3625,7 +3625,7 @@ dependencies = [
 
 [[package]]
 name = "odex-desktop"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3669,7 +3669,7 @@ dependencies = [
 
 [[package]]
 name = "odex-engine"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3687,7 +3687,7 @@ dependencies = [
 
 [[package]]
 name = "odex-exec"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3702,7 +3702,7 @@ dependencies = [
 
 [[package]]
 name = "odex-execpolicy"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "pretty_assertions",
  "regex",
@@ -3713,7 +3713,7 @@ dependencies = [
 
 [[package]]
 name = "odex-file-search"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "globset",
@@ -3728,7 +3728,7 @@ dependencies = [
 
 [[package]]
 name = "odex-git"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -3743,7 +3743,7 @@ dependencies = [
 
 [[package]]
 name = "odex-hooks"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "hex",
  "odex-protocol",
@@ -3757,7 +3757,7 @@ dependencies = [
 
 [[package]]
 name = "odex-llm"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3785,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "odex-mcp-client"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3810,7 +3810,7 @@ dependencies = [
 
 [[package]]
 name = "odex-memories"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "hex",
  "odex-protocol",
@@ -3825,7 +3825,7 @@ dependencies = [
 
 [[package]]
 name = "odex-mock-vllm"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -3844,7 +3844,7 @@ dependencies = [
 
 [[package]]
 name = "odex-protocol"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3853,7 +3853,7 @@ dependencies = [
 
 [[package]]
 name = "odex-sandbox"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "libc",
@@ -3868,7 +3868,7 @@ dependencies = [
 
 [[package]]
 name = "odex-tools"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
