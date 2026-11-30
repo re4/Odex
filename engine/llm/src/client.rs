@@ -223,7 +223,8 @@ impl LlmClient {
             let _permit = permit.map_err(|_| LlmError::Other("client closed".into()))?;
             self.stats.in_flight.fetch_add(1, Ordering::Relaxed);
             self.stats.requests.fetch_add(1, Ordering::Relaxed);
-            let res = self.attempt(&body, req, (strip_think, hold), cancel, on_event).await;
+            let format = model.tool_call_format.as_deref();
+            let res = self.attempt(&body, req, (strip_think, hold, format), cancel, on_event).await;
             self.stats.in_flight.fetch_sub(1, Ordering::Relaxed);
             drop(_permit);
             match res {
@@ -279,7 +280,7 @@ impl LlmClient {
         &self,
         body: &Value,
         req: &ChatRequest,
-        (strip_think, hold): (bool, bool),
+        (strip_think, hold, tool_format): (bool, bool, Option<&str>),
         cancel: &CancellationToken,
         on_event: &mut (dyn FnMut(ChatEvent) + Send),
     ) -> Attempt {
@@ -333,7 +334,7 @@ impl LlmClient {
             };
         }
 
-        let mut asm = Assembler::with_options(strip_think, hold, !req.tools.is_empty());
+        let mut asm = Assembler::with_options(strip_think, hold, !req.tools.is_empty()).with_tool_format(tool_format);
         let mut sse = SseDecoder::default();
         let mut stream = resp.bytes_stream();
         let mut ttft: Option<u64> = None;

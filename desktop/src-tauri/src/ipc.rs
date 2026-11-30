@@ -325,6 +325,10 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
                 _ => Vec::new(),
             };
             let result = d.engine.request(&method, params).await;
+            if let ("config/write", Ok(config)) = (method.as_str(), &result) {
+                // `[notifications]` may have changed
+                engine::apply_notify_overrides(d, config);
+            }
             if result.is_ok() && !forgotten.is_empty() {
                 // the tray counts threads by status: forget the ones that are gone
                 let mut threads = d.threads.lock().unwrap();

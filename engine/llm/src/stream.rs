@@ -97,6 +97,8 @@ pub struct Assembler {
     /// Tool-call markup detected in content: stop streaming content.
     suppress: bool,
     tools_offered: bool,
+    /// The model's declared `tool_call_format`: tried first by the fallback parser.
+    tool_format: Option<String>,
     pub saw_done: bool,
 }
 
@@ -121,8 +123,15 @@ impl Assembler {
             emitted_len: 0,
             suppress: false,
             tools_offered,
+            tool_format: None,
             saw_done: false,
         }
+    }
+
+    /// Read tool calls found in content in this format first (the model's `tool_call_format`).
+    pub fn with_tool_format(mut self, format: Option<&str>) -> Self {
+        self.tool_format = format.map(String::from);
+        self
     }
 
     pub fn has_output(&self) -> bool {
@@ -323,7 +332,7 @@ impl Assembler {
             return;
         }
         if self.tools_offered && self.calls.is_empty() {
-            if let Some(m) = fallback::marker_start(&self.content) {
+            if let Some(m) = fallback::marker_start_as(&self.content, self.tool_format.as_deref()) {
                 // stream only up to the marker; hold the rest
                 if m > self.emitted_len {
                     let safe = self.content[self.emitted_len..m].to_string();
@@ -381,7 +390,7 @@ impl Assembler {
         let mut fallback_parsed = false;
         let mut content = self.content;
         if calls.is_empty() && !tools.is_empty() {
-            let r = fallback::parse(&content, tools);
+            let r = fallback::parse_as(&content, tools, self.tool_format.as_deref());
             if !r.calls.is_empty() {
                 calls = r.calls;
                 content = r.content;

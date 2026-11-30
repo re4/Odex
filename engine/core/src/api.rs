@@ -407,7 +407,8 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
         let active = g.status == "active";
         let objective = g.objective.clone();
         let t = engine.update_thread(&rt, |t| t.goal = Some(g));
-        if active && !rt.is_running() {
+        if active {
+            // a no-op while a turn is running: the goal continues when that turn ends
             let note = if changed { "The goal was updated" } else { "The goal's budget was updated" };
             turn::spawn_turn(
                 engine,
@@ -430,14 +431,13 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
         last_update: None,
     };
     let t = engine.update_thread(&rt, |t| t.goal = Some(goal));
-    if !rt.is_running() {
-        turn::spawn_turn(
-            engine,
-            rt.clone(),
-            vec![UserInput::text(format!("Goal: {}", p.objective.trim()))],
-            TurnOpts::default(),
-        );
-    }
+    // a no-op while a turn is running: the goal takes over when that turn ends
+    turn::spawn_turn(
+        engine,
+        rt.clone(),
+        vec![UserInput::text(format!("Goal: {}", p.objective.trim()))],
+        TurnOpts::default(),
+    );
     Ok(ThreadResponse { thread: t })
 }
 
@@ -473,17 +473,16 @@ pub async fn goal_resume(engine: &Engine, p: ThreadIdParams) -> EResult<ThreadRe
             g.status = "active".into();
         }
     });
-    if !rt.is_running() {
-        turn::spawn_turn(
-            engine,
-            rt.clone(),
-            vec![UserInput::text(format!(
-                "[goal] Resume working toward the goal: {}. Check progress, then take the next concrete step.",
-                g.objective
-            ))],
-            TurnOpts { synthetic: true, ..Default::default() },
-        );
-    }
+    // a no-op while a turn is running: the goal resumes when that turn ends
+    turn::spawn_turn(
+        engine,
+        rt.clone(),
+        vec![UserInput::text(format!(
+            "[goal] Resume working toward the goal: {}. Check progress, then take the next concrete step.",
+            g.objective
+        ))],
+        TurnOpts { synthetic: true, ..Default::default() },
+    );
     Ok(ThreadResponse { thread: t })
 }
 
@@ -711,28 +710,15 @@ pub async fn review_start(engine: &Engine, p: ReviewStartParams) -> EResult<Turn
     {
         hidden.push_str(&format!("\n\nReview guidelines from the user (always apply):\n{r}"));
     }
-    if rt.is_running() {
-        return Err(EngineError::new(jsonrpc::error_codes::THREAD_BUSY, "a turn is running"));
-    }
-    let prev_model = t.model.clone();
-    if let Some(r) = reviewer {
-        engine.update_thread(&rt, |t| t.model = Some(r));
-    }
+    // The reviewer model applies to this turn only: the thread keeps its own model, so there is
+    // nothing to restore afterwards and a turn that follows the review runs on the right one.
     let turn = turn::spawn_turn(
         engine,
         rt.clone(),
         vec![UserInput::text(text)],
-        TurnOpts { mode: TurnMode::Review, hidden_context: Some(hidden), ..Default::default() },
-    );
-    // restore the thread's model once the review turn is set up
-    let e2 = engine.clone();
-    let rt2 = rt.clone();
-    tokio::spawn(async move {
-        while rt2.is_running() {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        }
-        e2.update_thread(&rt2, |t| t.model = prev_model);
-    });
+        TurnOpts { mode: TurnMode::Review, model: reviewer, hidden_context: Some(hidden), ..Default::default() },
+    )
+    .ok_or_else(|| EngineError::new(jsonrpc::error_codes::THREAD_BUSY, "a turn is running"))?;
     Ok(TurnStartResponse { turn: Some(turn), queued: false, steered: false })
 }
 

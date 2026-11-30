@@ -263,7 +263,16 @@ impl Term {
         if let Some(mut k) = self.killer.lock().unwrap().take() {
             let _ = k.kill();
         }
-        // closing the pty ends the reader and writer threads
+        self.release();
+    }
+
+    /// Let go of the pty. Closing it ends the writer thread and the reader thread (the console
+    /// host only reports the end of the output once the pty is closed; what it had already
+    /// written is still read first). Called when the terminal is closed and when its shell
+    /// exits on its own: the terminal then stays listed, with its scrollback, until its tab is
+    /// closed, but no longer holds a pty and two threads.
+    fn release(&self) {
+        self.killer.lock().unwrap().take();
         self.input.lock().unwrap().take();
         self.master.lock().unwrap().take();
     }
@@ -350,6 +359,7 @@ impl Terminals {
             if let Some(d) = crate::try_desktop() {
                 d.hub.emit("odex:terminal-exit", &json!({ "id": waiter.id(), "exitCode": code }));
             }
+            waiter.release();
         });
         Ok((info, term))
     }

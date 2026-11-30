@@ -6,6 +6,8 @@
 //! are still readable on Windows and are re-encrypted on first load.
 
 use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Mutex;
 
 use base64::Engine as _;
 
@@ -19,17 +21,62 @@ fn file() -> std::path::PathBuf {
     paths::odex_home().join("secrets.json")
 }
 
-fn load() -> Store {
-    std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// One writer at a time: saving is read, change, write back, and two saves that interleave
+/// would each drop the other's key.
+static WRITE: Mutex<()> = Mutex::new(());
+
+enum Loaded {
+    Missing,
+    Store(Store),
+    /// The file is there but is not a secrets store (damaged, or not readable right now).
+    Unreadable,
 }
 
-fn save(s: &Store) -> anyhow::Result<()> {
+fn read(path: &Path) -> Loaded {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Loaded::Missing,
+        Err(_) => Loaded::Unreadable,
+        Ok(text) if text.trim().is_empty() => Loaded::Missing,
+        Ok(text) => serde_json::from_str(&text).map(Loaded::Store).unwrap_or(Loaded::Unreadable),
+    }
+}
+
+/// The store for reading: an unreadable file has no usable secrets (and is left as it is).
+fn load(path: &Path) -> Store {
+    match read(path) {
+        Loaded::Store(s) => s,
+        Loaded::Missing | Loaded::Unreadable => Store::default(),
+    }
+}
+
+/// The store to change and write back. A file that can't be read is never overwritten: it is
+/// set aside first (it may still hold keys that can be recovered by hand), and if that fails
+/// the save fails rather than replace it with a store holding only the new key.
+fn load_for_write(path: &Path) -> anyhow::Result<Store> {
+    match read(path) {
+        Loaded::Store(s) => Ok(s),
+        Loaded::Missing => Ok(Store::default()),
+        Loaded::Unreadable => {
+            let aside = path.with_extension(format!("json.unreadable-{}", paths::now_ms()));
+            std::fs::rename(path, &aside).map_err(|e| {
+                anyhow::anyhow!(
+                    "{} can't be read and could not be set aside ({e}). Nothing was saved: fix or remove the file.",
+                    path.display()
+                )
+            })?;
+            tracing::warn!("{} could not be read; it was kept as {}", path.display(), aside.display());
+            Ok(Store::default())
+        }
+    }
+}
+
+fn save(path: &Path, s: &Store) -> anyhow::Result<()> {
     let text = serde_json::to_string_pretty(s)?;
-    paths::write_atomic(&file(), text.as_bytes())?;
+    paths::write_atomic(path, text.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(file(), std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
     Ok(())
 }
@@ -54,26 +101,38 @@ fn dec(value: &str) -> Option<String> {
 }
 
 pub fn set(key: &str, value: Option<&str>) -> anyhow::Result<()> {
-    let mut s = load();
-    match value {
-        Some(v) if !v.is_empty() => {
-            s.insert(key.to_string(), enc(v)?);
+    set_in(&file(), key, value)
+}
+
+fn set_in(path: &Path, key: &str, value: Option<&str>) -> anyhow::Result<()> {
+    // encrypt before taking the lock: the OS call can be slow
+    let sealed = match value {
+        Some(v) if !v.is_empty() => Some(enc(v)?),
+        _ => None,
+    };
+    let _writer = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = load_for_write(path)?;
+    match sealed {
+        Some(v) => {
+            s.insert(key.to_string(), v);
         }
-        _ => {
+        None => {
             s.remove(key);
         }
     }
-    save(&s)
+    save(path, &s)
 }
 
 pub fn has(key: &str) -> bool {
-    load().contains_key(key)
+    load(&file()).contains_key(key)
 }
 
 /// Every secret that can be decrypted, for the engine. Legacy values are
 /// re-encrypted in the current format along the way.
 pub fn all() -> BTreeMap<String, String> {
-    let mut store = load();
+    let path = file();
+    let _writer = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = load(&path);
     let mut out = BTreeMap::new();
     let mut migrated = false;
     for (k, v) in store.clone() {
@@ -87,9 +146,77 @@ pub fn all() -> BTreeMap<String, String> {
         out.insert(k, plain);
     }
     if migrated {
-        let _ = save(&store);
+        let _ = save(&path, &store);
     }
     out
+}
+
+/// The store itself (not the OS encryption under it, which has its own tests per platform).
+#[cfg(all(test, windows))]
+mod store_tests {
+    use super::*;
+
+    fn temp_store(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("odex-secrets-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secrets.json");
+        (dir, file)
+    }
+
+    #[test]
+    fn setting_one_key_keeps_the_others() {
+        let (dir, file) = temp_store("keeps");
+        set_in(&file, "a", Some("one")).unwrap();
+        set_in(&file, "b", Some("two")).unwrap();
+        set_in(&file, "a", None).unwrap();
+        let store = load(&file);
+        assert_eq!(store.keys().collect::<Vec<_>>(), vec!["b"]);
+        assert_eq!(dec(&store["b"]).as_deref(), Some("two"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A damaged file used to read as an empty store, so the next save replaced it with a file
+    /// holding only the new key.
+    #[test]
+    fn an_unreadable_file_is_set_aside_not_overwritten() {
+        let (dir, file) = temp_store("unreadable");
+        let damaged = "{ \"provider:main\": \"dpapi:AAAA\", \"github\": ";
+        std::fs::write(&file, damaged).unwrap();
+        assert!(load(&file).is_empty());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged, "reading leaves the file alone");
+
+        set_in(&file, "new", Some("value")).unwrap();
+        assert_eq!(load(&file).keys().collect::<Vec<_>>(), vec!["new"]);
+        let kept: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("secrets.json.unreadable-"))
+            .collect();
+        assert_eq!(kept.len(), 1, "the damaged file is kept beside the new one");
+        assert_eq!(std::fs::read_to_string(kept[0].path()).unwrap(), damaged);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Saves are read, change, write back: without a lock, saves from different threads each
+    /// wrote back a copy that lacked the others' keys.
+    #[test]
+    fn concurrent_saves_all_land() {
+        let (dir, file) = temp_store("concurrent");
+        let workers: Vec<_> = (0..12)
+            .map(|i| {
+                let file = file.clone();
+                std::thread::spawn(move || set_in(&file, &format!("key{i}"), Some("v")).unwrap())
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        assert_eq!(load(&file).len(), 12);
+        let leftovers = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path() != file).count();
+        assert_eq!(leftovers, 0, "no temporary files left behind");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 /// Have the engine encrypt its MCP OAuth token file (`~/.odex/mcp_tokens.json`) with the OS.

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { RotateCcw } from 'lucide-react'
-import type { DesktopSettings } from '@shared/index'
+import type { DesktopSettings, NotificationsToml } from '@shared/index'
 import { useApp } from '@/store/app'
 import { Toggle } from '@/components/ui'
 import { useEngineConfig } from '@/views/settings/ConfigSettings'
@@ -91,9 +91,9 @@ export function useSetting<K extends keyof DesktopSettings>(key: K): [DesktopSet
   return [value, set]
 }
 
-function Select<T extends string>({ value, options, onChange, label }: { value: T | undefined; options: Array<[T, string]>; onChange: (v: T) => void; label: string }) {
+function Select<T extends string>({ value, options, onChange, label, disabled }: { value: T | undefined; options: Array<[T, string]>; onChange: (v: T) => void; label: string; disabled?: boolean }) {
   return (
-    <select className="select" value={value} onChange={(e) => onChange(e.target.value as T)} aria-label={label} style={{ minWidth: 160 }}>
+    <select className="select" value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as T)} aria-label={label} style={{ minWidth: 160 }}>
       {options.map(([v, l]) => (
         <option key={v} value={v}>
           {l}
@@ -104,6 +104,37 @@ function Select<T extends string>({ value, options, onChange, label }: { value: 
 }
 
 const ACCENTS = ['#2f6feb', '#7c3aed', '#0d9488', '#db2777', '#ea580c', '#16a34a', '#64748b']
+
+/**
+ * Notification settings. A value set under `[notifications]` in config.toml overrides the
+ * setting here (the host applies it), so the control shows what is in effect and says why.
+ */
+function NotificationRows({ s, set }: { s: DesktopSettings; set: (patch: Partial<DesktopSettings>) => void }) {
+  const { cfg } = useEngineConfig()
+  const fixed: NotificationsToml = cfg?.effective.notifications ?? {}
+  const from = (key: string, v: boolean) => `Set by ${key} = ${v} under [notifications] in config.toml`
+  const turn = fixed.turn_complete
+  const turnShown = turn === false ? 'never' : turn === true && s.notifyTurnComplete === 'never' ? 'background' : s.notifyTurnComplete
+  return (
+    <>
+      <Row label="Notify when a turn completes" hint={turn == null ? undefined : from('turn_complete', turn)}>
+        <Select
+          label="Turn notifications"
+          value={turnShown}
+          disabled={turn === false}
+          options={turn === true ? [['background', 'When in background'], ['always', 'Always']] : [['background', 'When in background'], ['always', 'Always'], ['never', 'Never']]}
+          onChange={(v) => set({ notifyTurnComplete: v })}
+        />
+      </Row>
+      <Row label="Notify when approval is needed" hint={fixed.approval_needed == null ? undefined : from('approval_needed', fixed.approval_needed)}>
+        <Toggle checked={fixed.approval_needed ?? s.notifyApprovals} disabled={fixed.approval_needed != null} onChange={(v) => set({ notifyApprovals: v })} label="Approval notifications" />
+      </Row>
+      <Row label="Keep the computer awake while agents run" hint={fixed.keep_awake == null ? undefined : from('keep_awake', fixed.keep_awake)}>
+        <Toggle checked={fixed.keep_awake ?? s.keepAwake} disabled={fixed.keep_awake != null} onChange={(v) => set({ keepAwake: v })} label="Keep awake" />
+      </Row>
+    </>
+  )
+}
 
 export function GeneralSettings() {
   const s = useApp((st) => st.settings)
@@ -191,15 +222,7 @@ export function GeneralSettings() {
       <h3 className="section-title" style={{ marginTop: 20 }}>
         Notifications & background
       </h3>
-      <Row label="Notify when a turn completes">
-        <Select label="Turn notifications" value={s.notifyTurnComplete} options={[['background', 'When in background'], ['always', 'Always'], ['never', 'Never']]} onChange={(v) => set({ notifyTurnComplete: v })} />
-      </Row>
-      <Row label="Notify when approval is needed">
-        <Toggle checked={s.notifyApprovals} onChange={(v) => set({ notifyApprovals: v })} label="Approval notifications" />
-      </Row>
-      <Row label="Keep the computer awake while agents run">
-        <Toggle checked={s.keepAwake} onChange={(v) => set({ keepAwake: v })} label="Keep awake" />
-      </Row>
+      <NotificationRows s={s} set={set} />
       <Row label="Keep running in the tray" hint="Closing the window keeps automations and agents running">
         <Toggle checked={s.keepRunningInTray} onChange={(v) => set({ keepRunningInTray: v })} label="Run in tray" />
       </Row>

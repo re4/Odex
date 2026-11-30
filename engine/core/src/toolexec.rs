@@ -410,7 +410,7 @@ async fn approve_exec(
         network_allowed: s.sandbox.network_access,
         session_allows,
         sandbox_available: sandbox_available(o.engine, s),
-        plan_mode: o.tctx.mode == TurnMode::Plan,
+        turn_mode: o.tctx.mode,
         policy: s.raw.approval_policy.unwrap_or_default(),
     });
     match plan {
@@ -507,7 +507,8 @@ async fn shell(o: &Out<'_>) -> ToolOutcome {
     if let Some(c) = replaced {
         command = c;
     }
-    let readonly = o.rt.thread().permission_mode == PermissionMode::ReadOnly || o.tctx.mode == TurnMode::Plan;
+    // plan and review turns never write, whatever the thread's permission mode
+    let readonly = o.rt.thread().permission_mode == PermissionMode::ReadOnly || o.tctx.mode != TurnMode::Default;
     let mut attempt = 0;
     loop {
         attempt += 1;

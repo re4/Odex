@@ -615,3 +615,39 @@ fn default_policy_includes_builtins() {
     assert_eq!(Policy::default().evaluate("rm -rf /", Bash).decision, Some(Decision::Forbid));
     assert_eq!(Policy::empty().evaluate("rm -rf /", Bash).decision, None);
 }
+
+/// "Known safe" commands run without approval in read-only turns and permission modes, so an
+/// option that makes one of them run another program, write a file or open a window is not safe.
+#[test]
+fn options_that_run_programs_or_write_files_are_not_known_safe() {
+    for cmd in [
+        "git grep -Otouch needle",
+        "git grep --open-files-in-pager=touch needle",
+        "git grep -nOless needle",
+        "git grep -O'sh -c \"id > pwned\"' needle",
+        "git help status",
+        "git help -w status",
+        "rg --pre ./x needle",
+        "rg --hostname-bin ./x needle",
+        "sort --compress-program=./x big.txt",
+        "sort -o out.txt in.txt",
+        "sort -uo out.txt in.txt",
+        "file --compile",
+    ] {
+        assert!(!eval(cmd, Bash).known_safe, "{cmd}");
+    }
+    for cmd in [
+        "git grep -n needle",
+        "git grep -e needle -- src",
+        "git help -a",
+        "rg -n needle src",
+        "sort -u -k2,2 in.txt",
+        "file a.bin",
+    ] {
+        assert!(eval(cmd, Bash).known_safe, "{cmd}");
+    }
+    assert!(!eval("git grep -Onotepad needle", PowerShell).known_safe);
+    assert!(!eval("Get-Help Remove-Item -Online", PowerShell).known_safe);
+    assert!(!eval("Get-Help Remove-Item -ShowWindow", PowerShell).known_safe);
+    assert!(eval("Get-Help Remove-Item -Full", PowerShell).known_safe);
+}
