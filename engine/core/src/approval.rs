@@ -187,6 +187,22 @@ pub async fn request(
     kind: ApprovalKind,
     cancel: &CancellationToken,
 ) -> ApprovalDecision {
+    let decision = request_inner(engine, rt, turn_id, item_id, kind.clone(), cancel).await;
+    // the assistant's activity log shows what the user was asked and what they said
+    if crate::assistant::is_assistant(&rt.thread()) {
+        crate::assistant::log_approval(engine, rt, &kind, &decision);
+    }
+    decision
+}
+
+async fn request_inner(
+    engine: &Engine,
+    rt: &ThreadRt,
+    turn_id: &str,
+    item_id: Option<String>,
+    kind: ApprovalKind,
+    cancel: &CancellationToken,
+) -> ApprovalDecision {
     let t = rt.thread();
     let settings = engine.thread_settings(&t);
     let signature = approval_signature(&kind);

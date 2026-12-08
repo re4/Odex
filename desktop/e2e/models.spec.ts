@@ -74,6 +74,41 @@ test('remove a model, then restore it', async () => {
   await expect.poll(configText).not.toMatch(/mock-small/)
 })
 
+test('thinking modes: choose how a model thinks; the mode reaches the request', async () => {
+  const { page } = L
+  await openPanel(page, 'Models & Endpoints')
+  // a model without a preset and without a Doctor run has nothing to choose
+  await expect(page.getByTestId('thinking-mock-coder')).toContainText('No thinking')
+  await page.getByTestId('thinking-mock-coder').click()
+  const dlg = page.getByRole('dialog', { name: /^Thinking: / })
+  await expect(dlg).toBeVisible()
+  await dlg.getByLabel('How thinking is switched').selectOption('enable_thinking')
+  await expect(dlg.getByTestId('thinking-modes').locator('.badge')).toHaveText(['Off', 'On'])
+  await dlg.getByLabel('Mode for new threads').selectOption({ label: 'On' })
+  await expect.poll(configText).toMatch(/enable_thinking/)
+  await page.screenshot({ path: path.join(SHOTS, 'thinking-editor.png') })
+  await dlg.getByRole('button', { name: 'Done' }).click()
+  await expect(dlg).toBeHidden()
+  await expect(page.getByTestId('thinking-mock-coder')).toContainText('Off / On')
+  const model = (await rpc(page, 'model/list')).models.find((m: any) => m.key === 'mock:mock-coder')
+  expect(model.thinkingLevels.map((l: any) => l.label)).toEqual(['Off', 'On'])
+
+  // a new thread uses the default mode: the switch is sent with the request
+  await page.evaluate(() => (window as any).__odexStore.getState().selectThread(null))
+  const box = page.getByRole('textbox', { name: 'Message' })
+  await box.fill('think this through please')
+  await box.press('Enter')
+  const turnRequest = async () => (await mock.requests()).find((r: any) => (r.body?.tools ?? []).length > 0 && JSON.stringify(r.body.messages ?? '').includes('think this through please'))
+  await expect.poll(async () => (await turnRequest())?.body?.chat_template_kwargs?.enable_thinking, { timeout: 30_000 }).toBe(true)
+
+  // the levels control sends the effort field instead
+  await rpc(page, 'model/setThinking', { key: 'mock:mock-coder', control: 'reasoning_effort' })
+  const levels = (await rpc(page, 'model/list')).models.find((m: any) => m.key === 'mock:mock-coder').thinkingLevels.map((l: any) => l.label)
+  expect(levels).toEqual(['Off', 'Low', 'Medium', 'High'])
+  await rpc(page, 'model/setThinking', { key: 'mock:mock-coder', control: 'none' })
+  expect((await rpc(page, 'model/list')).models.find((m: any) => m.key === 'mock:mock-coder').thinkingLevels).toEqual([])
+})
+
 test('ComfyUI: connect, pick a workflow, generate an image', async () => {
   const { page } = L
   const dir = path.join(L.home, 'comfyui')

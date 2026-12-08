@@ -16,8 +16,8 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 - Remote windows: work on another machine over SSH, with the engine running there ([docs/remote.md](docs/remote.md)).
 - IDE context: include your editor's active file, selection and open files with each message ([docs/ide-context.md](docs/ide-context.md)).
 - **Local** and **Worktree** run modes. Worktree mode gives each thread its own git worktree, with setup scripts and hand-off back to your branch.
-- Composer with model, reasoning-effort and permission pickers, `@` mentions, a `/` command menu, attachments, and queueing or steering while a turn runs.
-- Slash commands: `/plan`, `/goal`, `/compact`, `/review`, `/init`, `/status`, `/mcp`, `/model`, `/reasoning`, `/memories`, `/approve`, `/skills`, `/fork`, `/side`, `/ide-context`, and more.
+- Composer with model, thinking-mode and permission pickers, `@` mentions, a `/` command menu, attachments, and queueing or steering while a turn runs.
+- Slash commands: `/plan`, `/goal`, `/compact`, `/review`, `/init`, `/status`, `/mcp`, `/plugins`, `/model`, `/thinking`, `/memories`, `/approve`, `/skills`, `/fork`, `/side`, `/ide-context`, and more.
 - Subagents with live activity, identicons and diff stats.
 - A review pane with stage, unstage and revert per file or hunk, plus inline comments sent back to the agent. Commit with an AI-written message, push, open PRs, and use the PR panel and PR Chat.
 - Per-turn undo snapshots, an integrated terminal, project run actions, a command palette, file search and `odex://` deep links.
@@ -28,6 +28,7 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 - Model roles: `main`, `compactor`, `reviewer`, `vision`, `utility`, each falling back to `main`. Discovered models you don't want can be removed from the list (and restored).
 - Image and 3D generation through ComfyUI: pick API-format workflows for the Image generation and 3D generation roles, and the agent gets `generate_image` / `generate_3d`, saving results into the workspace. See [`[comfyui]`](docs/config.md#comfyui).
 - [Presets](presets/models.toml) for popular coding models, each with the exact `vllm serve` flags it needs.
+- Thinking modes per model: Off / On for models with a switch, Off / Low / … / Extra high for models with levels, chosen in the composer (`/thinking`) and set per model in Settings ([docs/config.md](docs/config.md#thinking-modes)).
 - **Doctor:** checks an endpoint for streaming, native and parallel tool calls, reasoning parsing, vision, `/tokenize`, prefix caching and structured output, then suggests the missing server flags.
 - A client-side fallback parser for tool calls that arrive as text (Hermes, Qwen3-Coder XML, GLM, Mistral, DeepSeek and DSML, Kimi, Inkling, Gemma, MiniMax, Olmo, Llama JSON, pythonic), JSON argument repair, retries with backoff, and transparent recovery from context-overflow errors.
 
@@ -44,11 +45,19 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 
 **MCP, skills and automation**
 - MCP client for stdio and HTTP servers with OAuth. Tools load lazily when their schemas would crowd the context.
-- Skills and local plugins.
+- MCP servers with a purpose load **on demand**: a Roblox Studio or IDA Pro server stays out of a thread until the task is about game development or reverse engineering. Read-only access per server.
+- Skills, and plugins that bundle skills, slash commands, MCP servers, hooks and actions: a built-in directory, marketplaces from a git repo or folder, and a trust review before anything runs. Codex and Claude Code plugins install as they are ([docs/plugins.md](docs/plugins.md)).
 - Scheduled and thread automations with a review queue.
 - Opt-in local memories.
 - Notifications and a tray icon.
 - In-app updates from GitHub Releases: new versions download in the background and Odex asks before restarting to install them (Settings → About; can be turned off).
+
+**Personal assistant**
+- An Assistant page next to your projects: ask it for something and it plans, does the work and reports, on your own model.
+- Tasks, reminders (once or repeating, as system notifications) and routines such as a morning briefing, an end-of-day summary and a weekly review.
+- Memory you can read, edit and clear: it keeps what you tell it about yourself and forgets on request.
+- An activity log of what it did, what it asked you to approve and what is planned. Steps that reach other people or cannot be undone ask first.
+- Connectors (MCP servers) with read-only or full access each, plus the in-app browser and computer use. See [docs/assistant.md](docs/assistant.md).
 
 **PC control**
 - Computer use, Windows first: background screenshots, UI Automation trees and actions, per-app allowlists, a kill switch, and before/after screenshots logged in the thread.
@@ -236,6 +245,8 @@ For that to work, a release must carry the update metadata next to the installer
 
 - [`docs/vllm-setup.md`](docs/vllm-setup.md): serving models, flags, Doctor, troubleshooting
 - [`docs/config.md`](docs/config.md): every configuration key
+- [`docs/plugins.md`](docs/plugins.md): using, writing and sharing plugins
+- [`docs/assistant.md`](docs/assistant.md): the personal assistant
 - [`docs/PARITY.md`](docs/PARITY.md): feature audit (keep / adapt / cut / stretch)
 - [`docs/DECISIONS.md`](docs/DECISIONS.md): design decisions and their reasons
 - [`docs/PROGRESS.md`](docs/PROGRESS.md): status, test suites, known issues

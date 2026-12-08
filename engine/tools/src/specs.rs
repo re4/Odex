@@ -338,7 +338,7 @@ pub fn wait_agents() -> ToolSpec {
 pub fn search_tools() -> ToolSpec {
     spec(
         "search_tools",
-        "Find additional MCP tools by keyword. Matching tools become callable on your next step.",
+        "Load tools of an external MCP server that are not in your tool list yet. Query with the server's name (as listed under \"MCP servers\") or a keyword; matching tools become callable on your next step. Only call this when the user's task is about what that server is for. Do not call it for ordinary coding work.",
         json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}),
     )
 }

@@ -2,6 +2,8 @@
 import type { ModelCapabilities } from "./ModelCapabilities";
 import type { ModelRole } from "./ModelRole";
 import type { ReasoningEffort } from "./ReasoningEffort";
+import type { ThinkingControl } from "./ThinkingControl";
+import type { ThinkingLevel } from "./ThinkingLevel";
 import type { ToolProfile } from "./ToolProfile";
 
 export type ModelInfo = { 
@@ -17,6 +19,23 @@ roles: Array<ModelRole>,
  * Reasoning efforts this model maps (empty = no effort control).
  */
 efforts: Array<ReasoningEffort>, defaultEffort?: ReasoningEffort | null, 
+/**
+ * The thinking modes to offer: `efforts` with the ones that send the same request folded
+ * together (a model with only an on/off switch has two). Empty = nothing to choose.
+ */
+thinkingLevels: Array<ThinkingLevel>, 
+/**
+ * `none` (does not think), `always` (thinks, no switch), `toggle` (off/on) or `levels`.
+ */
+thinking: string, 
+/**
+ * The configured control (`[models.<key>] thinking`).
+ */
+thinkingControl: ThinkingControl, 
+/**
+ * Thinking from earlier turns is sent back to the model (`reasoning_history = "all"`).
+ */
+keepsThinking: boolean, 
 /**
  * Discovered on the endpoint (vs only configured).
  */

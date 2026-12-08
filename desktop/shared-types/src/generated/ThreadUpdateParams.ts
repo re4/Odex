@@ -3,7 +3,11 @@ import type { PermissionMode } from "./PermissionMode";
 import type { ReasoningEffort } from "./ReasoningEffort";
 import type { RunMode } from "./RunMode";
 
-export type ThreadUpdateParams = { threadId: string, name?: string | null, pinned?: boolean | null, unread?: boolean | null, model?: string | null, effort?: ReasoningEffort | null, permissionMode?: PermissionMode | null, memoriesEnabled?: boolean | null, projectId?: string | null, cwd?: string | null, runMode?: RunMode | null, 
+export type ThreadUpdateParams = { threadId: string, name?: string | null, pinned?: boolean | null, unread?: boolean | null, model?: string | null, effort?: ReasoningEffort | null, 
+/**
+ * Go back to the model's default thinking mode (clears `effort`).
+ */
+defaultEffort?: boolean | null, permissionMode?: PermissionMode | null, memoriesEnabled?: boolean | null, projectId?: string | null, cwd?: string | null, runMode?: RunMode | null, 
 /**
  * A section of the thread's project; `""` takes the thread out of its section.
  */

@@ -172,8 +172,8 @@ impl LlmClient {
         // effort mapping → extra body → request extra (in that order)
         let effort = req.effort.or(model.default_effort);
         if let Some(e) = effort {
-            if let Some(extra) = model.reasoning_effort_map.get(&e) {
-                merge_deep(&mut v, extra);
+            if let Some(extra) = model.effort_body(e) {
+                merge_deep(&mut v, &extra);
             }
         }
         if let Some(extra) = &model.extra_body {
@@ -214,12 +214,7 @@ impl LlmClient {
         // Any model may leak `<think>` tags; only reasoning models with thinking on
         // get early content held back to detect a prefilled thought.
         let strip_think = true;
-        let effort = req.effort.or(model.default_effort);
-        let hold = model.capabilities.reasoning
-            && !matches!(
-                effort,
-                Some(odex_protocol::ReasoningEffort::None) | Some(odex_protocol::ReasoningEffort::Minimal)
-            );
+        let hold = model.thinks_at(req.effort);
         let mut req_attempts = 0u32;
         let mut stream_attempts = 0u32;
         let started = Instant::now();

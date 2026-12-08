@@ -27,6 +27,7 @@ pub async fn scheduler(engine: Engine, shutdown: CancellationToken) {
             _ = tokio::time::sleep(Duration::from_secs(20)) => {}
             _ = shutdown.cancelled() => return,
         }
+        crate::assistant::fire_due(&engine);
         let Ok(store) = automations(&engine) else { continue };
         let now = chrono::Local::now();
         for a in store.due(now) {
@@ -57,7 +58,12 @@ pub async fn run_automation(engine: &Engine, a: Automation) {
         let params = ThreadStartParams {
             project_id: a.project_id.clone(),
             cwd: a.cwd.clone(),
-            kind: Some(ThreadKind::Automation),
+            // a routine (an automation in the assistant's workspace) runs as the assistant
+            kind: Some(if crate::assistant::is_workspace(engine, a.cwd.as_deref()) {
+                ThreadKind::Assistant
+            } else {
+                ThreadKind::Automation
+            }),
             name: Some(a.name.clone()),
             model: a.model.clone(),
             effort: a.effort,
@@ -188,7 +194,9 @@ pub async fn propose_memories(engine: &Engine, rt: &ThreadRt) -> anyhow::Result<
 pub fn schedule_memory_proposal(engine: Engine, rt: Arc<ThreadRt>) {
     let t = rt.thread();
     let s = engine.thread_settings(&t);
-    if !(s.memories_enabled && s.memories_generate && t.memories_enabled) || t.kind == ThreadKind::Subagent {
+    if !(s.memories_enabled && s.memories_generate && t.memories_enabled)
+        || matches!(t.kind, ThreadKind::Subagent | ThreadKind::Assistant)
+    {
         return;
     }
     let at = rt.turn_counter.load(std::sync::atomic::Ordering::SeqCst);

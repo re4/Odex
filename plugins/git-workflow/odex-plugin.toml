@@ -1,0 +1,19 @@
+name = "git-workflow"
+display_name = "Git Workflow"
+version = "1.0.0"
+description = "Commit messages, pull request descriptions, changelogs, bisecting and safe recovery from git mistakes. Useful in any repository where the agent commits changes or prepares them for review."
+author = "Odex"
+license = "MIT"
+category = "Coding"
+keywords = ["git", "commit", "pull request", "changelog", "bisect", "rebase"]
+prompts = [
+  "Commit the staged changes with a good message",
+  "Write a PR description for this branch",
+  "Find which commit broke the test suite",
+]
+
+[[actions]]
+id = "git-fetch-prune"
+name = "Fetch and prune"
+command = "git fetch --all --prune"
+icon = "play"

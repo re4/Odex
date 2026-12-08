@@ -190,12 +190,31 @@ fn tool_enabled(cfg: &McpServerToml, name: &str) -> bool {
     allowed && !list_matches(&cfg.disabled_tools, name)
 }
 
+fn read_only_access(cfg: &McpServerToml) -> bool {
+    cfg.access
+        .as_deref()
+        .is_some_and(|a| matches!(a.trim().to_lowercase().as_str(), "read_only" | "read-only" | "readonly"))
+}
+
+/// Is the tool offered? The tool filters decide, and on a read-only server so does what the
+/// tool does: one the server marks as read-only, or (many servers mark nothing) one whose name
+/// starts with a verb that only reads.
+fn tool_offered(cfg: &McpServerToml, name: &str, read_only_hint: bool) -> bool {
+    tool_enabled(cfg, name) && (!read_only_access(cfg) || read_only_hint || crate::scope::reads_only(name))
+}
+
 /// Fields whose change requires reconnecting (everything but tool filters).
 fn same_connection(a: &McpServerToml, b: &McpServerToml) -> bool {
     let strip = |c: &McpServerToml| McpServerToml {
         enabled_tools: None,
         disabled_tools: Vec::new(),
         auto_approve_tools: Vec::new(),
+        // the scope and the access level decide which tools are offered, not how the server is reached
+        access: None,
+        purpose: None,
+        keywords: Vec::new(),
+        project_files: Vec::new(),
+        activation: None,
         ..c.clone()
     };
     strip(a) == strip(b)
@@ -397,6 +416,16 @@ impl McpManager {
         Ok(conn.request("prompts/get", Some(params), tool_timeout(&s.config())).await?)
     }
 
+    /// The scope of every enabled server (what it is for, and whether it loads on demand).
+    pub fn scopes(&self) -> BTreeMap<String, crate::scope::Scope> {
+        self.inner
+            .server_list()
+            .iter()
+            .filter(|s| s.config().enabled.unwrap_or(true))
+            .map(|s| (s.name.clone(), crate::scope::resolve(&s.name, &s.config())))
+            .collect()
+    }
+
     /// Last ~500 log lines (stderr, protocol errors, server log messages).
     pub fn logs(&self, name: &str) -> Vec<String> {
         self.inner.servers.lock().unwrap().get(name).map(|s| s.log.lines()).unwrap_or_default()
@@ -574,7 +603,7 @@ impl Inner {
                     read_only_hint: t.read_only,
                     destructive_hint: t.destructive,
                     auto_approve: list_matches(&cfg.auto_approve_tools, &t.name),
-                    enabled: tool_enabled(&cfg, &t.name),
+                    enabled: tool_offered(&cfg, &t.name, t.read_only),
                 });
             }
         }
@@ -596,7 +625,7 @@ impl Inner {
                     name: t.name.clone(),
                     description: t.description.clone(),
                     input_schema: t.input_schema.clone(),
-                    enabled: tool_enabled(&cfg, &t.name),
+                    enabled: tool_offered(&cfg, &t.name, t.read_only),
                     read_only_hint: t.read_only,
                     auto_approve: list_matches(&cfg.auto_approve_tools, &t.name),
                     schema_tokens: t.schema_tokens,
@@ -605,7 +634,13 @@ impl Inner {
         } else {
             Vec::new()
         };
+        let scope = crate::scope::resolve(&s.name, &cfg);
         McpServerStatus {
+            purpose: scope.purpose,
+            keywords: scope.keywords,
+            on_demand: scope.on_demand,
+            scope_source: scope.source.as_str().to_string(),
+            read_only: read_only_access(&cfg),
             name: s.name.clone(),
             transport: transport_kind(&cfg).to_string(),
             enabled: cfg.enabled.unwrap_or(true),
@@ -1145,6 +1180,13 @@ mod tests {
         assert!(!tool_enabled(&cfg, "b"));
         assert!(!tool_enabled(&cfg, "c"));
         assert!(tool_enabled(&McpServerToml::default(), "anything"));
+        // a read-only server offers what reads: by the server's own hint, else by the tool's name
+        let ro = McpServerToml { access: Some("read_only".into()), ..Default::default() };
+        assert!(tool_offered(&ro, "list_events", false) && tool_offered(&ro, "search-mail", false));
+        assert!(tool_offered(&ro, "odd_name", true), "the server says it only reads");
+        assert!(!tool_offered(&ro, "send_email", false) && !tool_offered(&ro, "delete_event", false));
+        assert!(!tool_offered(&ro, "get_and_delete", false), "a write verb anywhere in the name counts");
+        assert!(tool_offered(&McpServerToml::default(), "send_email", false));
         let star = McpServerToml { disabled_tools: vec!["*".into()], ..Default::default() };
         assert!(!tool_enabled(&star, "a"));
     }
