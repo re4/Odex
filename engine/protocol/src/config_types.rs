@@ -208,6 +208,11 @@ pub struct ModelToml {
     pub reasoning_effort_map: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_reasoning_effort: Option<ReasoningEffort>,
+    /// How this model's thinking is switched: `auto` (default), `none`, `enable_thinking`,
+    /// `thinking`, `reasoning_effort`, `template_effort` or `always`. A value other than `auto`
+    /// replaces the preset's `reasoning_effort_map`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ThinkingControl>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_profile: Option<ToolProfile>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +338,26 @@ pub struct McpServerToml {
     /// Tools that never need approval for this server.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub auto_approve_tools: Vec<String>,
+    /// What this server is for, in a few words ("Roblox game development in Roblox Studio").
+    /// The model is told to use the server's tools for that kind of task only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
+    /// Words that mark a message as being about this server's job. With `activation = "on_demand"`
+    /// the server's tools are offered to the model once one of them (or the server's name) appears.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+    /// File names or `*` patterns that mark a project folder as being about this server's job
+    /// (`*.rbxl`, `default.project.json`). Checked in the thread's working folder.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub project_files: Vec<String>,
+    /// When the server's tools are offered: `auto` (default: `on_demand` for a server with a
+    /// purpose or keywords, else `always`), `always`, or `on_demand`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation: Option<String>,
+    /// What the model may do through this server: `full` (default; tools that change things ask
+    /// for approval) or `read_only` (only tools that read are offered at all).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

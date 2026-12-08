@@ -48,10 +48,13 @@ pub fn spawn_title(engine: Engine, rt: Arc<ThreadRt>, first_message: String) {
         let t = rt.thread();
         let msg: String = first_message.chars().take(2000).collect();
         let fallback = fallback_title(&msg);
+        // an assistant conversation is about the user's day, not about code
+        let what =
+            if crate::assistant::is_assistant(&t) { "a request to a personal assistant" } else { "a coding task" };
         let title = utility(
             &engine,
             &t,
-            "Write a short title (3 to 7 words) for a coding task. Reply with the title only, no quotes or punctuation at the end.",
+            &format!("Write a short title (3 to 7 words) for {what}. Reply with the title only, no quotes or punctuation at the end."),
             &msg,
             None,
             32,
@@ -99,7 +102,11 @@ pub fn spawn_followups(engine: Engine, rt: Arc<ThreadRt>, final_text: String) {
         let Some(out) = utility(
             &engine,
             &t,
-            "You suggest helpful follow-up prompts for a coding assistant conversation.",
+            if crate::assistant::is_assistant(&t) {
+                "You suggest helpful follow-up prompts for a conversation with a personal assistant."
+            } else {
+                "You suggest helpful follow-up prompts for a coding assistant conversation."
+            },
             &user,
             Some(schema),
             200,

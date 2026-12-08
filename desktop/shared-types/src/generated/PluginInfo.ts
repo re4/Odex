@@ -9,4 +9,12 @@ source: string, enabled: boolean, trusted: boolean,
 /**
  * Content hash reviewed at trust time.
  */
-hash: string, };
+hash: string, 
+/**
+ * Names of the skills it holds.
+ */
+skillNames: Array<string>, 
+/**
+ * Installed from the plugins that ship with Odex.
+ */
+builtin: boolean, };

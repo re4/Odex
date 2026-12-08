@@ -25,9 +25,36 @@ pub struct ModelInfo {
     /// Reasoning efforts this model maps (empty = no effort control).
     pub efforts: Vec<ReasoningEffort>,
     pub default_effort: Option<ReasoningEffort>,
+    /// The thinking modes to offer: `efforts` with the ones that send the same request folded
+    /// together (a model with only an on/off switch has two). Empty = nothing to choose.
+    #[serde(default)]
+    pub thinking_levels: Vec<ThinkingLevel>,
+    /// `none` (does not think), `always` (thinks, no switch), `toggle` (off/on) or `levels`.
+    #[serde(default)]
+    pub thinking: String,
+    /// The configured control (`[models.<key>] thinking`).
+    #[serde(default)]
+    pub thinking_control: ThinkingControl,
+    /// Thinking from earlier turns is sent back to the model (`reasoning_history = "all"`).
+    #[serde(default)]
+    pub keeps_thinking: bool,
     /// Discovered on the endpoint (vs only configured).
     pub available: bool,
     pub preset: Option<String>,
+}
+
+/// One thinking mode of a model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkingLevel {
+    /// The effort to select for this mode.
+    pub effort: ReasoningEffort,
+    /// Every effort that sends the same request as `effort`.
+    pub efforts: Vec<ReasoningEffort>,
+    /// `Off`, `On`, `Low`, `High`, `Max`…
+    pub label: String,
+    /// Thinking is switched off in this mode.
+    pub off: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

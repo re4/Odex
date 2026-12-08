@@ -75,6 +75,9 @@ pub fn tool_specs(
         tools.push(specs::spawn_agent());
         tools.push(specs::wait_agents());
     }
+    if crate::assistant::is_assistant(t) {
+        tools.extend(crate::assistant::tool_specs());
+    }
     tools.extend(crate::extensions::extra_tools(engine, rt, t, s, handle));
     tools.extend(generation_specs(s));
     if matches!(mode, TurnMode::Plan | TurnMode::Review) {
@@ -257,7 +260,14 @@ pub async fn run_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &Too
     }
     let summary = odex_tools::args_summary(&call.name, &args);
     let o = Out { engine, rt, tctx, call, args, summary };
-    let mut out = dispatch(&o).await;
+    let assistant = crate::assistant::is_assistant(&rt.thread());
+    let mut out = match assistant.then(|| crate::assistant::run_tool(engine, rt, call, &o.args, &o.summary)).flatten() {
+        Some(out) => out,
+        None => dispatch(&o).await,
+    };
+    if assistant {
+        crate::assistant::log_tool(engine, rt, call, &out);
+    }
     let post = crate::hooks_rt::run(
         engine,
         rt,

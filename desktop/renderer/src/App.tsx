@@ -19,6 +19,7 @@ import { CommandPalette } from '@/views/CommandPalette'
 import { ContextView } from '@/views/ContextView'
 import { ActivityView } from '@/views/ActivityView'
 import { AutomationsView } from '@/views/AutomationsView'
+import { AssistantView } from '@/views/AssistantView'
 import { SearchView } from '@/views/SearchView'
 import { QuickChat } from '@/views/QuickChat'
 import { AskOdex } from '@/components/AskOdex'
@@ -387,6 +388,8 @@ export function App() {
                 <ActivityView />
               ) : ui.view === 'automations' ? (
                 <AutomationsView />
+              ) : ui.view === 'assistant' ? (
+                <AssistantView />
               ) : ui.view === 'search' ? (
                 <SearchView />
               ) : ui.view === 'thread' ? (

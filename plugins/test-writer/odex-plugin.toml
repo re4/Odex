@@ -1,0 +1,13 @@
+name = "test-writer"
+display_name = "Test Writer"
+version = "1.0.0"
+description = "Writes focused, deterministic tests in the project's own framework and fixes failing or flaky tests at the root cause. Useful when adding coverage, repairing a red test suite or hunting intermittent failures."
+author = "Odex"
+license = "MIT"
+category = "Coding"
+keywords = ["tests", "testing", "pytest", "jest", "vitest", "cargo test", "go test", "flaky"]
+prompts = [
+  "Write tests for src/parser.ts",
+  "Run the test suite and fix the failures",
+  "Which behavior in this package is not tested?",
+]

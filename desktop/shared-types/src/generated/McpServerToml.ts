@@ -8,4 +8,29 @@ oauth?: boolean | null, startup_timeout_ms?: number | null, tool_timeout_ms?: nu
 /**
  * Tools that never need approval for this server.
  */
-auto_approve_tools: Array<string>, };
+auto_approve_tools: Array<string>, 
+/**
+ * What this server is for, in a few words ("Roblox game development in Roblox Studio").
+ * The model is told to use the server's tools for that kind of task only.
+ */
+purpose?: string | null, 
+/**
+ * Words that mark a message as being about this server's job. With `activation = "on_demand"`
+ * the server's tools are offered to the model once one of them (or the server's name) appears.
+ */
+keywords: Array<string>, 
+/**
+ * File names or `*` patterns that mark a project folder as being about this server's job
+ * (`*.rbxl`, `default.project.json`). Checked in the thread's working folder.
+ */
+project_files: Array<string>, 
+/**
+ * When the server's tools are offered: `auto` (default: `on_demand` for a server with a
+ * purpose or keywords, else `always`), `always`, or `on_demand`.
+ */
+activation?: string | null, 
+/**
+ * What the model may do through this server: `full` (default; tools that change things ask
+ * for approval) or `read_only` (only tools that read are offered at all).
+ */
+access?: string | null, };

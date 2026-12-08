@@ -163,8 +163,9 @@ Per-model settings, layered on a preset. Models that appear on an endpoint but h
 | `capabilities` | inline table | preset values; otherwise tools `true`, others `false` | `{ tools, vision, parallel_tools, reasoning }`. Without this table, Doctor's findings (cached in `models_cache.json`) adjust the preset: they can turn off `tools` and `parallel_tools`, and detect `vision` and `reasoning`. Setting the table here pins the values. |
 | `chat_template_kwargs` | table | none | Sent verbatim as `chat_template_kwargs`, for example `{ enable_thinking = false }`. |
 | `extra_body` | table | none | Merged verbatim into every request body, after the effort mapping. |
-| `reasoning_effort_map` | table: effort → table | preset values | For each effort level, JSON merged into the request body. Examples: `high = { reasoning_effort = "high" }` (gpt-oss), or `none = { chat_template_kwargs = { enable_thinking = false } }` (Qwen3, GLM). The levels listed here are the ones `/reasoning` offers. |
+| `reasoning_effort_map` | table: effort → table | preset values | For each effort level, JSON merged into the request body. Examples: `high = { reasoning_effort = "high" }` (gpt-oss), or `none = { chat_template_kwargs = { enable_thinking = false } }` (Qwen3, GLM). The levels listed here become the model's [thinking modes](#thinking-modes). |
 | `default_reasoning_effort` | effort | preset value | Effort used when the thread doesn't choose one. |
+| `thinking` | `"auto"` \| `"enable_thinking"` \| `"thinking"` \| `"reasoning_effort"` \| `"template_effort"` \| `"always"` \| `"none"` | `"auto"` | How this model's thinking is switched, for a model whose preset has it wrong or that has no preset. See [Thinking modes](#thinking-modes). |
 | `tool_profile` | `"codex"` \| `"extended"` \| `"minimal"` | `"extended"` | `codex`: core tools only (shell, exec sessions, `apply_patch`, `update_plan`, `view_image`). `extended`: core plus `read_file`, `list_dir`, `grep`, `glob`, `edit_file`, `write_file`, `read_output` and `recall`. `minimal`: shell, edit, read and plan, for small models. Models with a window ≤ 8,192 tokens always get the compact 7-tool set (D-014). |
 | `reasoning_history` | `"drop"` \| `"current_turn"` \| `"all"` | `"current_turn"` | How much earlier reasoning is sent back. Interleaved-thinking models (Kimi-K2-Thinking, MiniMax-M2) need `all`. |
 | `coordinate_space` | `"pixels"` \| `"normalized_1000"` \| `"normalized_1"` | `"pixels"` | How a vision model expresses screen coordinates in computer use. Qwen-VL and GLM-V use `normalized_1000`. |
@@ -194,6 +195,49 @@ model = "Qwen/Qwen3-VL-30B-A3B-Instruct"
 capabilities = { tools = true, vision = true, parallel_tools = true, reasoning = false }
 coordinate_space = "normalized_1000"
 ```
+
+### Thinking modes
+
+A model's thinking modes are the *different* requests its effort levels make. Efforts that send the same thing are one mode, so a model with an on/off switch shows **Off / On**, a Qwen4 shows **Off / Low / High / Extra high**, and a thinking-only model shows nothing to choose. The composer's Thinking menu (`/thinking`, or `/reasoning`) lists them, with **Model default** to go back to `default_reasoning_effort`. **Settings → Models** shows each model's modes; the button in the **Thinking** column opens the editor for the three settings below.
+
+Where the modes come from, first match wins:
+
+1. `reasoning_effort_map` in `[models.<key>]`: you write what each effort sends.
+2. `thinking` in `[models.<key>]`: one of the controls in the table below. It replaces the preset's map.
+3. The preset's `reasoning_effort_map` or `thinking`.
+4. For a model that reasons (preset or Doctor says so) and has none of the above: the `reasoning_effort` control.
+
+| `thinking` | What is sent | Modes | For |
+|---|---|---|---|
+| `enable_thinking` | `chat_template_kwargs.enable_thinking` = `true` / `false` | Off / On | Qwen3 hybrids, GLM, Gemma, most chat templates with a thinking switch |
+| `thinking` | `chat_template_kwargs.thinking` = `true` / `false` | Off / On | DeepSeek, Kimi |
+| `reasoning_effort` | the `reasoning_effort` request field (`none`, `low`, `medium`, `high`), plus `enable_thinking` for servers that do not derive it | Off / Low / Medium / High | gpt-oss and any model behind a vLLM 0.30+ reasoning parser |
+| `template_effort` | `chat_template_kwargs.reasoning_effort` | Off / Low / Medium / High | Templates that read the level themselves |
+| `always` | nothing | none | Thinking-only models. Their reasoning is still shown. |
+| `none` | nothing | none | Models that do not think |
+
+```toml
+# A fine-tune served under a name no preset matches
+[models."gpu1:my-qwen-finetune"]
+provider = "gpu1"
+model = "my-qwen-finetune"
+thinking = "enable_thinking"
+default_reasoning_effort = "none"     # start new threads with thinking off
+
+# Four modes, each with its own sampling
+[models.q4]
+provider = "gpu1"
+model = "Qwen/Qwen4-35B-A3B"
+[models.q4.reasoning_effort_map]
+none  = { reasoning_effort = "none", chat_template_kwargs = { enable_thinking = false }, temperature = 0.7, top_p = 0.8 }
+low   = { reasoning_effort = "low" }
+high  = { reasoning_effort = "high" }
+xhigh = { reasoning_effort = "xhigh" }
+```
+
+`reasoning_history = "all"` is the "Keep thinking between turns" switch: the model gets its own earlier thinking back (preserved or interleaved thinking). Qwen4, Kimi-K2 Thinking and MiniMax-M2 expect it; other models save context with the default.
+
+The built-in **`qwen4`** preset (any served name containing `qwen4`) sets all of this for Qwen4: the four modes above, `high` as the default, `preserve_thinking`, vision, and the sampling the model card gives for thinking and non-thinking use. Serve it with `--tool-call-parser qwen4 --reasoning-parser qwen4` (vLLM 0.36 or later).
 
 ## `[roles]`
 
@@ -337,6 +381,24 @@ MCP servers, also editable in Settings → MCP. Servers start in parallel. A fai
 | `enabled_tools` | array of strings | all | Allow-list of tool names. |
 | `disabled_tools` | array of strings | `[]` | Tools to hide. |
 | `auto_approve_tools` | array of strings | `[]` | Tools that never ask for approval. "Don't ask again" in an approval card adds to this list. |
+| `purpose` | string | recognized servers have one | What the server is for, in a few words. The agent is told to use the server's tools for that kind of task only. |
+| `keywords` | array of strings | recognized servers have some | Words that mark a message as being about the server's job. Matched as whole words, without regard to case. The server's name always counts. |
+| `project_files` | array of strings | recognized servers have some | File or folder names, with `*` wildcards, that mark a project folder as being about the server's job (`*.rbxl`, `default.project.json`). Checked in the thread's working folder, not in subfolders. |
+| `activation` | `"auto"` \| `"always"` \| `"on_demand"` | `"auto"` | When the server's tools are offered. `always`: in every thread. `on_demand`: only in threads whose task matches (see below). `auto`: `on_demand` when the server has a purpose, keywords or project files, otherwise `always`. |
+| `access` | `"full"` \| `"read_only"` | `"full"` | What the model may do through this server. `full`: every enabled tool is offered, and calls that change something go through approvals. `read_only`: only tools that read are offered: the ones the server marks with `readOnlyHint`, and tools whose name starts with a reading verb (`get`, `list`, `search`, `read`, `find`, `fetch`, `query`, `describe`, `show`, `view`, …) and holds no changing verb (`create`, `update`, `delete`, `send`, `write`, `run`, …). The other tools cannot be called. Also in Settings → MCP servers and in Assistant → Connectors. |
+
+### Servers that load on demand
+
+A model that sees forty Roblox Studio tools in every request reaches for them in tasks that have nothing to do with Roblox. A server with a scope (`purpose`, `keywords`, `project_files`) is therefore offered **on demand**: its tools and its instructions stay out of a thread until one of these happens.
+
+- A message you send mentions one of the keywords or the server's name ("decompile this function", "in my Roblox game").
+- You attach one of the server's resources with `@`.
+- The thread's working folder contains one of the `project_files`.
+- The agent decides the task is about the server's purpose and loads it with `search_tools("<server name>")`. The system prompt lists each scoped server with its purpose and whether it is loaded.
+
+Once loaded, the server stays loaded for that thread (and for its subagents), and a note in the thread says why it was loaded. Other threads are not affected. Changing a scope never restarts the server.
+
+Odex recognizes these single-purpose servers by their name, command or arguments and scopes them without any configuration: Roblox Studio, IDA Pro, Ghidra, Binary Ninja, Blender, Unity, Unreal Engine, Godot and Figma. Set `activation = "always"` to offer one of them everywhere, or set your own `purpose` and `keywords` to replace the built-in ones.
 
 ```toml
 [mcp_servers.github]
@@ -349,13 +411,24 @@ disabled_tools = ["delete_repository"]
 url = "https://mcp.example.com/mcp"
 oauth = true
 auto_approve_tools = ["web_search"]
+
+# recognized: loads only for Roblox work, nothing to configure
+[mcp_servers.roblox-studio]
+command = "cmd.exe"
+args = ["/c", '%LOCALAPPDATA%\Roblox\mcp.bat']
+
+# your own scope for a server Odex does not know
+[mcp_servers.billing-db]
+command = "billing-mcp"
+purpose = "Looking up customers and invoices in the billing database"
+keywords = ["invoice", "billing", "customer account"]
 ```
 
 ## `[mcp]`
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `lazy_tools` | `"auto"` \| `"always"` \| `"never"` | `"auto"` | `auto` switches to lazy tool loading when MCP schemas exceed `context.mcp_tool_budget_ratio` of the window. The model then sees a `search_tools(query)` tool instead of every schema. |
+| `lazy_tools` | `"auto"` \| `"always"` \| `"never"` | `"auto"` | `auto` switches to lazy tool loading when the MCP schemas a thread can see exceed `context.mcp_tool_budget_ratio` of the window. The model then sees a `search_tools(query)` tool instead of every schema. This is about size; whether a server belongs in a thread at all is its [`activation`](#servers-that-load-on-demand). |
 
 ## `[hooks]`
 

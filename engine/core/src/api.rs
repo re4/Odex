@@ -310,6 +310,9 @@ pub async fn thread_update(engine: &Engine, p: ThreadUpdateParams) -> EResult<Th
         if let Some(e) = p.effort {
             t.effort = Some(e);
         }
+        if p.default_effort == Some(true) {
+            t.effort = None;
+        }
         if let Some(pm) = p.permission_mode {
             t.permission_mode = pm;
         }
@@ -794,6 +797,50 @@ pub fn model_remove(engine: &Engine, p: ModelRemoveParams) -> EResult<ModelListR
         edits.push(ConfigEdit { key_path: "model".into(), value: Value::Null });
     }
     config_write(engine, ConfigWriteParams { edits, project_path: None })?;
+    Ok(model_list(engine))
+}
+
+/// Change how a model's thinking is switched. A discovered model gets a `[models."<key>"]`
+/// entry under the key it already has, so roles and threads that name it keep working.
+pub fn model_set_thinking(engine: &Engine, p: ModelThinkingParams) -> EResult<ModelListResponse> {
+    let m = engine
+        .registry
+        .list()
+        .into_iter()
+        .find(|m| m.key == p.key)
+        .ok_or_else(|| bad(format!("model {} not found", p.key)))?;
+    let user = engine.config.read().unwrap().user.clone();
+    let base = format!("models.{}", quote_key(&m.key));
+    let mut edits = Vec::new();
+    if !user.models.contains_key(&m.key) {
+        edits.push(ConfigEdit { key_path: format!("{base}.provider"), value: json!(m.provider_id) });
+        edits.push(ConfigEdit { key_path: format!("{base}.model"), value: json!(m.model_id) });
+    }
+    if let Some(c) = p.control {
+        let value = if c == ThinkingControl::Auto { Value::Null } else { json!(c) };
+        edits.push(ConfigEdit { key_path: format!("{base}.thinking"), value });
+        // a default mode chosen under the old control may not exist under the new one
+        if p.default_effort.is_none() && user.models.get(&m.key).is_some_and(|u| u.default_reasoning_effort.is_some()) {
+            edits.push(ConfigEdit { key_path: format!("{base}.default_reasoning_effort"), value: Value::Null });
+        }
+    }
+    if let Some(e) = &p.default_effort {
+        let value = if e.is_empty() {
+            Value::Null
+        } else {
+            let effort: ReasoningEffort =
+                serde_json::from_value(json!(e)).map_err(|_| bad(format!("unknown effort `{e}`")))?;
+            json!(effort)
+        };
+        edits.push(ConfigEdit { key_path: format!("{base}.default_reasoning_effort"), value });
+    }
+    if let Some(keep) = p.keep_thinking {
+        let value = if keep { json!(ReasoningHistory::All) } else { json!(ReasoningHistory::CurrentTurn) };
+        edits.push(ConfigEdit { key_path: format!("{base}.reasoning_history"), value });
+    }
+    if !edits.is_empty() {
+        config_write(engine, ConfigWriteParams { edits, project_path: None })?;
+    }
     Ok(model_list(engine))
 }
 
@@ -2212,7 +2259,10 @@ pub fn plugins_list(engine: &Engine) -> PluginsListResponse {
 }
 
 pub async fn plugins_install(engine: &Engine, p: PluginInstallParams) -> EResult<PluginResponse> {
-    Ok(PluginResponse { plugin: crate::plugins::install(engine, &p.source).await.map_err(|e| bad(format!("{e:#}")))? })
+    let plugin = crate::plugins::install(engine, &p.source).await.map_err(|e| bad(format!("{e:#}")))?;
+    // replacing an installed plugin stopped its servers; the same trusted files start them again
+    crate::extensions::sync_mcp(engine).await;
+    Ok(PluginResponse { plugin })
 }
 
 pub async fn plugins_trust(engine: &Engine, p: HookTrustParams) -> EResult<PluginResponse> {
@@ -2222,7 +2272,7 @@ pub async fn plugins_trust(engine: &Engine, p: HookTrustParams) -> EResult<Plugi
 }
 
 pub async fn plugins_remove(engine: &Engine, p: IdParams) -> EResult<EmptyResponse> {
-    crate::plugins::remove(engine, &p.id).map_err(|e| bad(format!("{e:#}")))?;
+    crate::plugins::remove(engine, &p.id).await.map_err(|e| bad(format!("{e:#}")))?;
     crate::extensions::sync_mcp(engine).await;
     Ok(EmptyResponse {})
 }
@@ -2231,6 +2281,110 @@ pub async fn plugins_set_enabled(engine: &Engine, p: SetEnabledParams) -> EResul
     crate::plugins::set_enabled(engine, &p.name, p.enabled).map_err(|e| bad(format!("{e:#}")))?;
     crate::extensions::sync_mcp(engine).await;
     Ok(plugins_list(engine))
+}
+
+// ------------------------------------------------------------------ personal assistant
+
+fn io_bad(e: std::io::Error) -> EngineError {
+    bad(e.to_string())
+}
+
+pub fn assistant_state(engine: &Engine) -> AssistantState {
+    crate::assistant::state(engine)
+}
+
+pub fn assistant_set_profile(engine: &Engine, p: AssistantProfile) -> EResult<AssistantState> {
+    crate::assistant::set_profile(engine, p).map_err(io_bad)?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_task_upsert(engine: &Engine, p: AssistantTaskUpsertParams) -> EResult<AssistantState> {
+    crate::assistant::task_upsert(engine, p, None).map_err(io_bad)?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_task_delete(engine: &Engine, p: IdParams) -> EResult<AssistantState> {
+    crate::assistant::task_delete(engine, &p.id, None).map_err(io_bad)?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_reminder_upsert(engine: &Engine, p: AssistantReminderUpsertParams) -> EResult<AssistantState> {
+    crate::assistant::reminder_upsert(engine, p, None).map_err(io_bad)?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_reminder_delete(engine: &Engine, p: IdParams) -> EResult<AssistantState> {
+    crate::assistant::reminder_delete(engine, &p.id, None).map_err(io_bad)?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_memory_add(engine: &Engine, p: AssistantTextParams) -> EResult<AssistantState> {
+    crate::assistant::remember(engine, &p.text, None).map_err(io_bad)?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_memory_delete(engine: &Engine, p: IdParams) -> EResult<AssistantState> {
+    crate::assistant::memory_delete(engine, &p.id).map_err(io_bad)?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_forget(engine: &Engine, p: AssistantTextParams) -> EResult<AssistantForgetResponse> {
+    let removed = crate::assistant::forget(engine, &p.text, None).map_err(io_bad)?;
+    Ok(AssistantForgetResponse { removed, state: assistant_state(engine) })
+}
+
+pub fn assistant_routine_upsert(engine: &Engine, p: AssistantRoutineUpsertParams) -> EResult<AssistantState> {
+    crate::assistant::routine_upsert(engine, p, None).map_err(|e| bad(format!("{e:#}")))?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_routine_delete(engine: &Engine, p: IdParams) -> EResult<AssistantState> {
+    crate::assistant::routine_delete(engine, &p.id, None).map_err(|e| bad(format!("{e:#}")))?;
+    Ok(assistant_state(engine))
+}
+
+pub fn assistant_activity_clear(engine: &Engine) -> AssistantState {
+    crate::assistant::clear_activity(engine);
+    assistant_state(engine)
+}
+
+pub fn plugins_catalog(engine: &Engine) -> PluginCatalogResponse {
+    crate::plugins::catalog(engine)
+}
+
+pub async fn plugins_catalog_install(engine: &Engine, p: PluginCatalogInstallParams) -> EResult<PluginResponse> {
+    let plugin =
+        crate::plugins::install_from_catalog(engine, &p.marketplace, &p.id).await.map_err(|e| bad(format!("{e:#}")))?;
+    crate::extensions::sync_mcp(engine).await;
+    Ok(PluginResponse { plugin })
+}
+
+pub async fn plugins_marketplace_add(engine: &Engine, p: PluginMarketplaceAddParams) -> EResult<PluginCatalogResponse> {
+    crate::plugins::marketplace_add(engine, &p.source).await.map_err(|e| bad(format!("{e:#}")))?;
+    Ok(plugins_catalog(engine))
+}
+
+pub fn plugins_marketplace_remove(engine: &Engine, p: IdParams) -> EResult<PluginCatalogResponse> {
+    crate::plugins::marketplace_remove(engine, &p.id).map_err(|e| bad(format!("{e:#}")))?;
+    Ok(plugins_catalog(engine))
+}
+
+pub async fn plugins_marketplace_refresh(engine: &Engine, p: IdParams) -> EResult<PluginCatalogResponse> {
+    crate::plugins::marketplace_refresh(engine, &p.id).await.map_err(|e| bad(format!("{e:#}")))?;
+    Ok(plugins_catalog(engine))
+}
+
+pub fn plugins_commands(engine: &Engine) -> PluginCommandsResponse {
+    let commands = crate::plugins::commands(engine)
+        .into_iter()
+        .map(|(plugin, c)| PluginCommandInfo {
+            plugin,
+            name: c.name,
+            description: c.description,
+            argument_hint: c.argument_hint,
+        })
+        .collect();
+    PluginCommandsResponse { commands }
 }
 
 pub fn hooks_list(engine: &Engine, p: HooksListParams) -> HooksListResponse {

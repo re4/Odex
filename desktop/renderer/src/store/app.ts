@@ -63,7 +63,8 @@ export interface ServerRequest {
 }
 
 export type SidePanelTab = 'review' | 'plan' | 'sources' | 'files' | 'browser' | 'git' | 'terminal'
-export type MainView = 'thread' | 'home' | 'activity' | 'automations' | 'search' | 'settings'
+export type MainView = 'thread' | 'home' | 'assistant' | 'activity' | 'automations' | 'search' | 'settings'
+export type AssistantTab = 'today' | 'tasks' | 'reminders' | 'routines' | 'activity' | 'memory' | 'connectors'
 
 export interface UiState {
   view: MainView
@@ -111,6 +112,10 @@ interface AppState {
   proposedMemories: Memory[]
   automationRuns: AutomationRun[]
   automationUnread: number
+  /** Bumped when the assistant's tasks, reminders, memories, routines or log changed. */
+  assistantRev: number
+  /** The tab the assistant page shows. */
+  assistantTab: AssistantTab
   computerUseActive: { active: boolean; threadId?: string | null; app?: string | null; takeover: boolean }
   killSwitch: boolean
   /** App updates (Settings → About, the update prompt). */
@@ -261,6 +266,8 @@ export const useApp = create<AppState>((set, get) => ({
   proposedMemories: [],
   automationRuns: [],
   automationUnread: 0,
+  assistantRev: 0,
+  assistantTab: 'today',
   computerUseActive: { active: false, takeover: false },
   killSwitch: false,
   update: null,
@@ -453,6 +460,14 @@ export const useApp = create<AppState>((set, get) => ({
         set({ automationRuns: runs, automationUnread: runs.filter((r) => r.unread && !r.archived).length })
         break
       }
+      case 'assistant/updated':
+        set({ assistantRev: s.assistantRev + 1 })
+        break
+      case 'assistant/notify':
+        // the desktop shell shows the system notification; this is the in-app copy
+        toast(p.message ? `${p.title}: ${p.message}` : p.title)
+        set({ assistantRev: s.assistantRev + 1 })
+        break
       case 'memory/proposed':
         set({ proposedMemories: [...p.memories, ...s.proposedMemories] })
         toast(`${p.memories.length} new memory suggestion(s) to review in Settings → Memories`)

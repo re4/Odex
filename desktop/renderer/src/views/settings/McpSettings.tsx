@@ -37,11 +37,16 @@ function emptyServer(): McpServerToml {
     enabled_tools: null,
     disabled_tools: [],
     auto_approve_tools: [],
+    purpose: null,
+    keywords: [],
+    project_files: [],
+    activation: null,
+    access: null,
   }
 }
 
 /** `config/read` omits empty fields; fill them in. */
-function normalize(t: Partial<McpServerToml> | undefined): McpServerToml {
+export function normalizeMcpServer(t: Partial<McpServerToml> | undefined): McpServerToml {
   return {
     ...emptyServer(),
     ...(t ?? {}),
@@ -50,12 +55,14 @@ function normalize(t: Partial<McpServerToml> | undefined): McpServerToml {
     headers: t?.headers ?? {},
     disabled_tools: t?.disabled_tools ?? [],
     auto_approve_tools: t?.auto_approve_tools ?? [],
+    keywords: t?.keywords ?? [],
+    project_files: t?.project_files ?? [],
   }
 }
 
 /** Connection-relevant config as a stable string (tool filters excluded). */
 function connectionKey(s: McpServerToml): string {
-  const { enabled_tools: _a, disabled_tools: _b, auto_approve_tools: _c, ...rest } = s
+  const { enabled_tools: _a, disabled_tools: _b, auto_approve_tools: _c, purpose: _d, keywords: _e, project_files: _f, activation: _g, access: _h, ...rest } = s
   const clean = (v: unknown): unknown => {
     if (Array.isArray(v)) return v.length ? v : undefined
     if (v && typeof v === 'object') {
@@ -85,7 +92,7 @@ function errText(e: unknown): string {
 const IS_WIN = window.odex?.platform === 'win32'
 
 /** Popular local servers to start from (adapted "recommended servers"). */
-const TEMPLATES: Array<{ id: string; label: string; command: string; args: string[]; hint: string; startupSecs?: number }> = [
+const TEMPLATES: Array<{ id: string; label: string; command: string; args: string[]; hint: string; startupSecs?: number; purpose?: string }> = [
   { id: 'filesystem', label: 'Filesystem', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], hint: 'Read and write files under the given folders' },
   { id: 'playwright', label: 'Playwright', command: 'npx', args: ['-y', '@playwright/mcp@latest'], hint: 'Drive a browser' },
   { id: 'fetch', label: 'Fetch', command: 'uvx', args: ['mcp-server-fetch'], hint: 'Fetch web pages as markdown' },
@@ -96,6 +103,7 @@ const TEMPLATES: Array<{ id: string; label: string; command: string; args: strin
     label: 'Roblox Studio',
     ...(IS_WIN ? { command: 'cmd.exe', args: ['/c', '%LOCALAPPDATA%\\Roblox\\mcp.bat'] } : { command: '/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP', args: [] }),
     hint: 'Build and test in Roblox Studio (keep Studio open)',
+    purpose: 'Roblox game development in Roblox Studio (Luau scripts, instances, assets, play-testing)',
   },
   // the official Hex-Rays server (github.com/HexRaysSA/ida-mcp); the first uvx run downloads it
   {
@@ -105,6 +113,7 @@ const TEMPLATES: Array<{ id: string; label: string; command: string; args: strin
     args: ['ida-nexus', 'mcp', '--agent=odex'],
     hint: 'Reverse engineering with IDA Pro 9.4+ (needs uv; install the ida-mcp plugin to use databases open in IDA)',
     startupSecs: 120,
+    purpose: 'Reverse engineering binaries in IDA Pro (disassembly, decompilation, functions, cross-references)',
   },
 ]
 
@@ -161,6 +170,13 @@ function McpServerEditor(props: { name: string | null; initial: McpServerToml; e
   const [disabledTools, setDisabledTools] = useState(init.disabled_tools.join(', '))
   const [approval, setApproval] = useState<'ask' | 'all' | 'list'>(init.auto_approve_tools.includes('*') ? 'all' : init.auto_approve_tools.length ? 'list' : 'ask')
   const [autoList, setAutoList] = useState(init.auto_approve_tools.filter((t) => t !== '*').join(', '))
+  const [purpose, setPurpose] = useState(init.purpose ?? '')
+  const [keywords, setKeywords] = useState(init.keywords.join(', '))
+  const [projectFiles, setProjectFiles] = useState(init.project_files.join(', '))
+  const [activation, setActivation] = useState<'auto' | 'always' | 'on_demand'>(init.activation === 'always' || init.activation === 'on_demand' ? init.activation : 'auto')
+  const [access, setAccess] = useState<'full' | 'read_only'>(init.access === 'read_only' ? 'read_only' : 'full')
+  /** What the engine worked out for this server (a recognized server has a scope without any config). */
+  const detected = useApp((st) => st.mcp.find((x) => x.name === props.name))
   const [busy, setBusy] = useState<'test' | 'save' | null>(null)
   const [result, setResult] = useState<McpServerStatus | { error: string } | null>(null)
   const [attempted, setAttempted] = useState(false)
@@ -192,6 +208,11 @@ function McpServerEditor(props: { name: string | null; initial: McpServerToml; e
       enabled_tools: allow.length ? allow : null,
       disabled_tools: parseList(disabledTools),
       auto_approve_tools: approval === 'all' ? ['*'] : approval === 'list' ? parseList(autoList) : [],
+      purpose: purpose.trim() || null,
+      keywords: parseList(keywords),
+      project_files: parseList(projectFiles),
+      activation: activation === 'auto' ? null : activation,
+      access: access === 'full' ? null : access,
     }
     if (type === 'stdio') return { ...emptyServer(), ...common, command: command.trim(), args: args.filter((a) => a.length > 0), env: pairsToRecord(env), cwd: cwd.trim() || null }
     return { ...emptyServer(), ...common, url: url.trim(), bearer_token: init.bearer_token ?? null, bearer_token_env_var: tokenEnv.trim() || null, headers: pairsToRecord(headers), oauth: oauth || null }
@@ -230,6 +251,7 @@ function McpServerEditor(props: { name: string | null; initial: McpServerToml; e
     setCommand(t.command)
     setArgs(t.args)
     if (t.startupSecs) setStartup(String(t.startupSecs))
+    setPurpose(t.purpose ?? '')
     if (!name.trim()) setName(t.id)
   }
 
@@ -348,7 +370,48 @@ function McpServerEditor(props: { name: string | null; initial: McpServerToml; e
           </>
         )}
 
-        <details className="int-details" open={advancedOpen}>
+        <div className="field" data-testid="mcp-scope">
+          <label htmlFor="mcp-purpose">Use for</label>
+          <input id="mcp-purpose" className="input" value={purpose} onChange={(e) => setPurpose(e.target.value)} placeholder={detected?.scopeSource === 'builtin' && detected.purpose ? detected.purpose : 'What this server is for, e.g. “Roblox game development in Roblox Studio”'} autoComplete="off" />
+          <span className="hint">
+            The agent is told to use this server's tools for this kind of task only.
+            {!purpose.trim() && detected?.scopeSource === 'builtin' && <> Odex recognized this server and filled in a purpose and keywords; type here to replace them.</>}
+          </span>
+        </div>
+        <div className="int-form-grid">
+          <div className="field">
+            <label htmlFor="mcp-activation">Offer its tools</label>
+            <select id="mcp-activation" className="select" value={activation} onChange={(e) => setActivation(e.target.value as typeof activation)}>
+              <option value="auto">Automatically (only for matching tasks when a purpose is known)</option>
+              <option value="on_demand">Only for matching tasks</option>
+              <option value="always">In every thread</option>
+            </select>
+            <span className="hint">
+              {activation === 'always'
+                ? 'The tools are sent with every request. Good for general helpers; a single-purpose server can pull the agent off task.'
+                : 'The tools stay out of a thread until a message mentions a keyword or the server’s name, the project folder matches, or the agent asks for them.'}
+            </span>
+          </div>
+          <div className="field">
+            <label htmlFor="mcp-keywords">Keywords</label>
+            <input id="mcp-keywords" className="input mono" value={keywords} onChange={(e) => setKeywords(e.target.value)} placeholder={detected?.scopeSource === 'builtin' && detected.keywords.length ? detected.keywords.slice(0, 6).join(', ') + '…' : 'roblox, luau, rojo'} autoComplete="off" />
+            <span className="hint">Comma-separated words that mark a message as being about this. The server’s name always counts.</span>
+          </div>
+          <div className="field">
+            <label htmlFor="mcp-access">Access</label>
+            <select id="mcp-access" className="select" value={access} onChange={(e) => setAccess(e.target.value as typeof access)}>
+              <option value="full">Read and change (changes ask for approval)</option>
+              <option value="read_only">Read only</option>
+            </select>
+            <span className="hint">
+              {access === 'read_only'
+                ? 'Only tools that read are offered: the ones the server marks as read-only, or whose name starts with a reading verb such as get, list or search.'
+                : 'Every enabled tool is offered. Calls that change something still go through your approval settings.'}
+            </span>
+          </div>
+        </div>
+
+        <details className="int-details" open={advancedOpen || init.project_files.length > 0}>
           <summary>Advanced</summary>
           <div className="int-form">
             <div className="int-form-grid">
@@ -372,6 +435,11 @@ function McpServerEditor(props: { name: string | null; initial: McpServerToml; e
                 <input id="mcp-disabled-tools" className="input mono" value={disabledTools} onChange={(e) => setDisabledTools(e.target.value)} placeholder="none" />
                 <span className="hint">Comma-separated; these are never offered to the model.</span>
               </div>
+            </div>
+            <div className="field">
+              <label htmlFor="mcp-project-files">Project files</label>
+              <input id="mcp-project-files" className="input mono" value={projectFiles} onChange={(e) => setProjectFiles(e.target.value)} placeholder="*.rbxl, default.project.json" autoComplete="off" />
+              <span className="hint">File or folder names (with <code>*</code>) that mark a project as being about this server’s job. A thread in such a folder gets the tools right away.</span>
             </div>
             <div className="field">
               <label htmlFor="mcp-approval">Tool approval</label>
@@ -626,7 +694,7 @@ export function McpSettings() {
   const reloadConfig = async () => {
     const r = await call('config/read', {})
     const user = (r.user.mcp_servers ?? {}) as Record<string, Partial<McpServerToml> | undefined>
-    setCfg(Object.fromEntries(Object.entries(user).map(([k, v]) => [k, normalize(v)])))
+    setCfg(Object.fromEntries(Object.entries(user).map(([k, v]) => [k, normalizeMcpServer(v)])))
     setLazy(r.user.mcp?.lazy_tools ?? 'auto')
     setRatio(r.effective.context?.mcp_tool_budget_ratio ?? 0.15)
   }
@@ -693,14 +761,16 @@ export function McpSettings() {
 
   const mainModel = models.find((m) => m.key === mainKey) ?? models[0]
   const window_ = mainModel?.contextWindow ?? 32768
-  const schemaTokens = useMemo(() => servers.filter((s) => s.state === 'ready').reduce((n, s) => n + s.tools.filter((t) => t.enabled).reduce((m, t) => m + t.schemaTokens, 0), 0), [servers])
+  // on-demand servers cost nothing until a thread's task brings them in
+  const schemaTokens = useMemo(() => servers.filter((s) => s.state === 'ready' && !s.onDemand).reduce((n, s) => n + s.tools.filter((t) => t.enabled).reduce((m, t) => m + t.schemaTokens, 0), 0), [servers])
+  const onDemandTokens = useMemo(() => servers.filter((s) => s.state === 'ready' && s.onDemand).reduce((n, s) => n + s.tools.filter((t) => t.enabled).reduce((m, t) => m + t.schemaTokens, 0), 0), [servers])
   const budget = Math.round(window_ * ratio)
   const lazyActive = lazy === 'always' || (lazy !== 'never' && schemaTokens > budget)
 
   return (
     <div className="int-panel">
       <p className="int-intro">
-        MCP servers give the agent extra tools, resources and prompts. Their tools reach the model as <code>mcp__server__tool</code> and every call goes through your approval settings. Servers start in parallel; a failing server never blocks a thread.
+        MCP servers give the agent extra tools, resources and prompts. Their tools reach the model as <code>mcp__server__tool</code> and every call goes through your approval settings. Servers start in parallel; a failing server never blocks a thread. A server with a purpose (<b>Use for</b>) is offered <b>on demand</b>: its tools stay out of a thread until the task is about that purpose, so a Roblox or IDA server no longer shows up in unrelated work.
       </p>
       <section>
         <SectionHead title="Servers">
@@ -734,6 +804,23 @@ export function McpSettings() {
                     {plugin && (
                       <span className="badge accent" title="Provided by an installed plugin">
                         plugin
+                      </span>
+                    )}
+                    {s.enabled &&
+                      (s.onDemand ? (
+                        <span className="badge" data-testid="mcp-on-demand" title={`Offered only for matching tasks${s.purpose ? `: ${s.purpose}` : ''}.${s.keywords.length ? ` Keywords: ${s.keywords.slice(0, 12).join(', ')}${s.keywords.length > 12 ? '…' : ''}.` : ''}`}>
+                          on demand
+                        </span>
+                      ) : (
+                        s.purpose && (
+                          <span className="badge" title={`Offered in every thread. Purpose: ${s.purpose}`}>
+                            always on
+                          </span>
+                        )
+                      ))}
+                    {s.readOnly && (
+                      <span className="badge" data-testid="mcp-read-only" title="Only tools that read are offered (access = read_only)">
+                        read only
                       </span>
                     )}
                     {s.state === 'ready' && (
@@ -844,7 +931,7 @@ export function McpSettings() {
           <Info size={15} />
           <div className="grow">
             <div>
-              Enabled MCP tool schemas use about <b>{formatTokens(schemaTokens)}</b> tokens. The budget is <b>{Math.round(ratio * 100)}%</b> of the {mainModel ? `${mainModel.displayName} ` : ''}context window ({formatTokens(budget)} of {formatTokens(window_)} tokens).{' '}
+              Tool schemas of the servers offered in every thread use about <b>{formatTokens(schemaTokens)}</b> tokens{onDemandTokens > 0 && <> (on-demand servers add up to {formatTokens(onDemandTokens)} more in the threads that use them)</>}. The budget is <b>{Math.round(ratio * 100)}%</b> of the {mainModel ? `${mainModel.displayName} ` : ''}context window ({formatTokens(budget)} of {formatTokens(window_)} tokens).{' '}
               {lazyActive ? (
                 <>
                   Tools are <b>loaded lazily</b>: the model gets a <code>search_tools</code> tool and activates the MCP tools it needs on demand.

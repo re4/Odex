@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Zap,
 } from 'lucide-react'
 import type { Project, Thread, ThreadSection } from '@shared/index'
@@ -275,9 +276,13 @@ export function Sidebar({ width }: { width: number }) {
   const setUi = useApp((s) => s.setUi)
   const selectThread = useApp((s) => s.selectThread)
   const automationUnread = useApp((s) => s.automationUnread)
+  const selectedKind = useApp((s) => (s.selectedThreadId ? s.threads[s.selectedThreadId]?.thread.kind : undefined))
 
-  const { pinned, byProject, loose, unreadCount } = useMemo(() => {
-    const list = order.map((id) => threadsMap[id]?.thread).filter((t): t is Thread => !!t && !t.archived && !t.ephemeral && t.kind !== 'subagent' && t.kind !== 'side')
+  const { pinned, byProject, loose, unreadCount, assistantCount } = useMemo(() => {
+    const all = order.map((id) => threadsMap[id]?.thread).filter((t): t is Thread => !!t && !t.archived && !t.ephemeral && t.kind !== 'subagent' && t.kind !== 'side')
+    // assistant conversations live on the assistant page (a pinned one still shows under Pinned)
+    const list = all.filter((t) => t.kind !== 'assistant' || t.pinned)
+    const assistantCount = all.filter((t) => t.kind === 'assistant' && (t.unread || t.status === 'waitingApproval')).length
     const pinned = list.filter((t) => t.pinned)
     const byProject = new Map<string, Thread[]>()
     const loose: Thread[] = []
@@ -288,7 +293,7 @@ export function Sidebar({ width }: { width: number }) {
     }
     for (const arr of byProject.values()) arr.sort((a, b) => b.updatedAt - a.updatedAt)
     loose.sort((a, b) => b.updatedAt - a.updatedAt)
-    return { pinned, byProject, loose, unreadCount: list.filter((t) => t.unread || t.status === 'waitingApproval').length }
+    return { pinned, byProject, loose, assistantCount, unreadCount: all.filter((t) => t.unread || t.status === 'waitingApproval').length }
   }, [order, threadsMap])
 
   return (
@@ -300,6 +305,14 @@ export function Sidebar({ width }: { width: number }) {
           title="New thread (Ctrl+N)"
         >
           <MessageSquarePlus size={15} /> New thread
+        </button>
+        <button
+          className={`nav-item ${ui.view === 'assistant' || (ui.view === 'thread' && selectedKind === 'assistant') ? 'active' : ''}`}
+          onClick={() => A.openAssistant()}
+          title="Your personal assistant: tasks, reminders, routines and memory"
+        >
+          <Sparkles size={15} /> Assistant
+          {assistantCount > 0 && <span className="badge accent count">{assistantCount}</span>}
         </button>
         <button className="nav-item" onClick={() => void window.odex.win.quickChat()} title="Quick chat (Ctrl+Alt+N)">
           <Zap size={15} /> Quick chat

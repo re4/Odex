@@ -1,10 +1,100 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, CircleAlert, CircleMinus, Copy, FolderOpen, KeyRound, Plus, RefreshCw, RotateCcw, Stethoscope, Trash2, TriangleAlert, Upload } from 'lucide-react'
-import type { CheckStatus, ComfyStatusResponse, ComfyTemplate, ComfyTemplatesResponse, DoctorReport, ModelInfo, ModelRole, PresetInfo, ProviderInfo } from '@shared/index'
+import { Brain, CheckCircle2, CircleAlert, CircleMinus, Copy, FolderOpen, KeyRound, Plus, RefreshCw, RotateCcw, Stethoscope, Trash2, TriangleAlert, Upload } from 'lucide-react'
+import type { CheckStatus, ComfyStatusResponse, ComfyTemplate, ComfyTemplatesResponse, DoctorReport, ModelInfo, ModelRole, PresetInfo, ProviderInfo, ThinkingControl } from '@shared/index'
 import { useApp } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
-import { Modal, formatTokens } from '@/components/ui'
+import { Modal, Toggle, formatTokens } from '@/components/ui'
+
+/** How a model's thinking can be switched (`[models.<key>] thinking`). */
+const THINKING_CONTROLS: Array<{ value: ThinkingControl; label: string; hint: string }> = [
+  { value: 'auto', label: 'Automatic', hint: 'What the model’s preset says. A model without a preset that Doctor found to reason gets the reasoning_effort field.' },
+  { value: 'enable_thinking', label: 'On/off switch: enable_thinking', hint: 'chat_template_kwargs.enable_thinking, as Qwen3, GLM, Gemma and most hybrid models read it.' },
+  { value: 'thinking', label: 'On/off switch: thinking', hint: 'chat_template_kwargs.thinking, as DeepSeek and Kimi read it.' },
+  { value: 'reasoning_effort', label: 'Levels: reasoning_effort', hint: 'The reasoning_effort request field (none, low, medium, high). vLLM 0.30+ also switches thinking off for “none”.' },
+  { value: 'template_effort', label: 'Levels: reasoning_effort in the chat template', hint: 'chat_template_kwargs.reasoning_effort, for templates that read the level themselves.' },
+  { value: 'always', label: 'Always thinks', hint: 'A thinking-only model. Nothing is sent and there is no mode to choose.' },
+  { value: 'none', label: 'Does not think', hint: 'A non-thinking model. Nothing is sent.' },
+]
+
+function thinkingSummary(m: ModelInfo): string {
+  if (m.thinkingLevels.length) return m.thinkingLevels.map((l) => l.label).join(' / ')
+  return m.thinking === 'always' ? 'Always thinks' : 'No thinking'
+}
+
+/** Thinking modes of one model: how they are switched, the default mode, and whether earlier thinking is sent back. */
+function ThinkingEditor({ modelKey, onClose }: { modelKey: string; onClose: () => void }) {
+  const m = useApp((s) => s.models.find((x) => x.key === modelKey))
+  const [busy, setBusy] = useState(false)
+  if (!m) return null
+  const set = async (p: { control?: ThinkingControl; defaultEffort?: string; keepThinking?: boolean }) => {
+    setBusy(true)
+    try {
+      await call('model/setThinking', { key: m.key, ...p })
+      await useApp.getState().refreshModels()
+    } catch (e) {
+      toast(`Could not save: ${(e as Error).message}`, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const control = THINKING_CONTROLS.find((c) => c.value === m.thinkingControl) ?? THINKING_CONTROLS[0]
+  const defaultLevel = m.thinkingLevels.find((l) => m.defaultEffort != null && l.efforts.includes(m.defaultEffort))
+  return (
+    <Modal
+      title={`Thinking: ${m.displayName}`}
+      onClose={onClose}
+      footer={
+        <button className="btn btn-primary" onClick={onClose}>
+          Done
+        </button>
+      }
+    >
+      <div className="col" style={{ gap: 14 }} data-testid="thinking-editor">
+        <div className="field">
+          <label htmlFor="thinking-control">How thinking is switched</label>
+          <select id="thinking-control" className="select" value={control.value} disabled={busy} onChange={(e) => void set({ control: e.target.value as ThinkingControl })}>
+            {THINKING_CONTROLS.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+          <span className="hint">{control.hint}</span>
+        </div>
+        <div className="field">
+          <label>Modes</label>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }} data-testid="thinking-modes">
+            {m.thinkingLevels.length ? m.thinkingLevels.map((l) => <span key={l.effort} className="badge">{l.label}</span>) : <span className="muted small">{m.thinking === 'always' ? 'Always thinks: there is nothing to choose.' : 'None. Pick a control above if this model can think.'}</span>}
+          </div>
+          <span className="hint">These are the choices in the composer’s Thinking menu (<code>/thinking</code>) for this model.</span>
+        </div>
+        {m.thinkingLevels.length > 0 && (
+          <div className="field">
+            <label htmlFor="thinking-default">Mode for new threads</label>
+            <select id="thinking-default" className="select" value={defaultLevel?.effort ?? ''} disabled={busy} onChange={(e) => void set({ defaultEffort: e.target.value })}>
+              <option value="">Server default</option>
+              {m.thinkingLevels.map((l) => (
+                <option key={l.effort} value={l.effort}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <label className="checkbox small">
+          <Toggle checked={m.keepsThinking} disabled={busy} onChange={(v) => void set({ keepThinking: v })} label="Keep thinking between turns" />
+          <span>
+            Send the model its thinking from earlier turns again (preserved or interleaved thinking). Models such as Qwen4, Kimi-K2 Thinking and MiniMax-M2 expect it; it uses more context.
+          </span>
+        </label>
+        <div className="xs muted">
+          Saved to <code>[models."{m.key}"]</code> in config.toml. For anything else a mode should send (sampling, a thinking budget), edit <code>reasoning_effort_map</code> there.
+        </div>
+      </div>
+    </Modal>
+  )
+}
 
 const ROLES: Array<{ role: ModelRole; label: string; hint: string }> = [
   { role: 'main', label: 'Main', hint: 'The coding agent' },
@@ -623,6 +713,7 @@ export function ModelsSettings() {
     }
   }
 
+  const [thinkingFor, setThinkingFor] = useState<string | null>(null)
   const restoreModel = async (key: string) => {
     await call('config/write', { edits: [{ keyPath: 'hidden_models', value: hiddenModels.filter((k) => k !== key) }] })
     await useApp.getState().refreshModels()
@@ -761,6 +852,7 @@ export function ModelsSettings() {
         </div>
       </section>
 
+      {thinkingFor && <ThinkingEditor modelKey={thinkingFor} onClose={() => setThinkingFor(null)} />}
       <ComfySection status={comfy} onChange={setComfy} templates={templates} reloadTemplates={() => loadTemplates(true)} />
 
       <section>
@@ -777,6 +869,11 @@ export function ModelsSettings() {
                 <td className="xs">{formatTokens(m.contextWindow)} ctx</td>
                 <td className="xs">
                   {[m.capabilities.tools && 'tools', m.capabilities.vision && 'vision', m.capabilities.reasoning && 'reasoning', m.capabilities.parallel_tools && 'parallel'].filter(Boolean).join(' · ')}
+                </td>
+                <td className="xs">
+                  <button className="btn btn-sm btn-ghost" data-testid={`thinking-${m.modelId}`} title="Thinking modes of this model" onClick={() => setThinkingFor(m.key)}>
+                    <Brain size={12} /> {thinkingSummary(m)}
+                  </button>
                 </td>
                 <td className="xs subtle">{m.preset ?? 'generic'}</td>
                 <td className="xs">{m.roles.join(', ')}</td>

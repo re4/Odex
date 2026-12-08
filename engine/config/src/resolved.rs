@@ -88,6 +88,8 @@ pub struct ResolvedModel {
     pub extra_body: Option<Value>,
     pub reasoning_effort_map: BTreeMap<ReasoningEffort, Value>,
     pub default_effort: Option<ReasoningEffort>,
+    /// How thinking is switched when `reasoning_effort_map` is empty (see [`crate::thinking`]).
+    pub thinking: ThinkingControl,
     pub tool_profile: ToolProfile,
     pub reasoning_history: ReasoningHistory,
     pub coordinate_space: CoordinateSpace,
@@ -111,7 +113,28 @@ impl ResolvedModel {
             .or_else(|| presets.match_model(&model_id))
             .or_else(|| presets.generic());
         let base = preset.map(|p| p.settings.clone()).unwrap_or_default();
-        let merged = merge_model(&base, m);
+        let mut merged = merge_model(&base, m);
+        // A thinking control chosen for this model replaces what the preset maps; the model's
+        // own `reasoning_effort_map` entries still win over the control.
+        if let Some(control) = m.thinking.filter(|c| *c != ThinkingControl::Auto) {
+            merged.reasoning_effort_map = m.reasoning_effort_map.clone();
+            merged.thinking = Some(control);
+            if !m.reasoning_effort_map.is_empty() {
+                let mut map: BTreeMap<String, Value> = crate::thinking::control_map(control)
+                    .into_iter()
+                    .map(|(e, v)| (e.as_str().to_string(), v))
+                    .collect();
+                map.extend(m.reasoning_effort_map.clone());
+                merged.reasoning_effort_map = map;
+            }
+            if base.default_reasoning_effort.is_some() && m.default_reasoning_effort.is_none() {
+                // the preset's default may not exist under the new control
+                let kept = crate::thinking::control_map(control);
+                if merged.default_reasoning_effort.is_some_and(|d| !kept.contains_key(&d)) {
+                    merged.default_reasoning_effort = None;
+                }
+            }
+        }
         Self::from_merged(
             key,
             m.provider.clone().unwrap_or_else(|| default_provider.to_string()),
@@ -151,6 +174,10 @@ impl ResolvedModel {
                 effort_map.insert(e, v.clone());
             }
         }
+        let thinking = m.thinking.unwrap_or_default();
+        if effort_map.is_empty() {
+            effort_map = crate::thinking::control_map(thinking);
+        }
         let display_name =
             m.display_name.clone().unwrap_or_else(|| model_id.rsplit('/').next().unwrap_or(&model_id).to_string());
         Self {
@@ -179,6 +206,7 @@ impl ResolvedModel {
             extra_body: m.extra_body.clone(),
             reasoning_effort_map: effort_map,
             default_effort: m.default_reasoning_effort,
+            thinking,
             tool_profile: m.tool_profile.unwrap_or_default(),
             reasoning_history: m.reasoning_history.unwrap_or_default(),
             coordinate_space: m.coordinate_space.unwrap_or_default(),
@@ -188,6 +216,45 @@ impl ResolvedModel {
             tokenizer_path: m.tokenizer_path.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(expand_home),
             preset,
             configured,
+        }
+    }
+}
+
+impl ResolvedModel {
+    /// Effort → request JSON in effect: the model's map, or, for a model that reasons but has
+    /// neither a map nor a chosen control, the `reasoning_effort` request field.
+    pub fn effort_map(&self) -> BTreeMap<ReasoningEffort, Value> {
+        if self.reasoning_effort_map.is_empty() && self.thinking == ThinkingControl::Auto && self.capabilities.reasoning
+        {
+            return crate::thinking::control_map(ThinkingControl::ReasoningEffort);
+        }
+        self.reasoning_effort_map.clone()
+    }
+
+    /// What to merge into a request for `effort` (nothing when the model does not map it).
+    pub fn effort_body(&self, effort: ReasoningEffort) -> Option<Value> {
+        self.effort_map().remove(&effort)
+    }
+
+    /// The thinking modes to offer for this model.
+    pub fn thinking_levels(&self) -> Vec<ThinkingLevel> {
+        crate::thinking::levels(&self.effort_map(), self.default_effort)
+    }
+
+    /// `none`, `always`, `toggle` or `levels`.
+    pub fn thinking_kind(&self) -> &'static str {
+        let reasons = self.capabilities.reasoning && self.thinking != ThinkingControl::None;
+        crate::thinking::kind(&self.thinking_levels(), reasons)
+    }
+
+    /// Does this effort leave thinking on? (`None`: the model's default effort.)
+    pub fn thinks_at(&self, effort: Option<ReasoningEffort>) -> bool {
+        if !self.capabilities.reasoning {
+            return false;
+        }
+        match effort.or(self.default_effort).and_then(|e| self.effort_body(e)) {
+            Some(body) => !crate::thinking::is_off(&body),
+            None => true,
         }
     }
 }
@@ -529,6 +596,58 @@ mod tests {
         assert_eq!(r.key, "gpu:openai/gpt-oss-20b");
         assert!(r.capabilities.reasoning);
         assert!(r.reasoning_effort_map.contains_key(&ReasoningEffort::High));
+    }
+
+    #[test]
+    fn thinking_control_per_model() {
+        let presets = Presets::builtin();
+        // a model no preset knows, which Doctor found to reason: the generic effort control
+        let mut r = ResolvedModel::discovered("gpu", "acme/unknown-reasoner", &presets);
+        assert!(r.thinking_levels().is_empty() && r.thinking_kind() == "none");
+        r.capabilities.reasoning = true;
+        let labels: Vec<String> = r.thinking_levels().into_iter().map(|l| l.label).collect();
+        assert_eq!(labels, ["Off", "Low", "Medium", "High"]);
+        assert_eq!(r.effort_body(ReasoningEffort::None).unwrap()["reasoning_effort"], "none");
+        assert!(
+            r.thinks_at(None) && r.thinks_at(Some(ReasoningEffort::High)) && !r.thinks_at(Some(ReasoningEffort::None))
+        );
+
+        // `thinking = "enable_thinking"` on a model without a preset: an on/off switch
+        let m = ModelToml {
+            model: Some("acme/unknown-reasoner".into()),
+            thinking: Some(ThinkingControl::EnableThinking),
+            ..Default::default()
+        };
+        let r = ResolvedModel::from_toml("x", &m, &presets, "local");
+        assert_eq!(r.thinking_kind(), "toggle");
+        assert_eq!(r.thinking_levels().len(), 2);
+        assert_eq!(
+            r.effort_body(ReasoningEffort::None).unwrap(),
+            serde_json::json!({"chat_template_kwargs": {"enable_thinking": false}})
+        );
+
+        // a chosen control replaces the preset's map; the model's own entries still win
+        let mut m = ModelToml {
+            model: Some("openai/gpt-oss-20b".into()),
+            thinking: Some(ThinkingControl::TemplateEffort),
+            ..Default::default()
+        };
+        m.reasoning_effort_map.insert("high".into(), serde_json::json!({"max_tokens": 9000}));
+        let r = ResolvedModel::from_toml("oss", &m, &presets, "local");
+        assert_eq!(
+            r.effort_body(ReasoningEffort::Low).unwrap(),
+            serde_json::json!({"chat_template_kwargs": {"reasoning_effort": "low"}})
+        );
+        assert_eq!(r.effort_body(ReasoningEffort::High).unwrap(), serde_json::json!({"max_tokens": 9000}));
+
+        // `none` and `always` leave nothing to choose
+        for (c, kind) in [(ThinkingControl::None, "none"), (ThinkingControl::Always, "always")] {
+            let m = ModelToml { model: Some("openai/gpt-oss-20b".into()), thinking: Some(c), ..Default::default() };
+            let r = ResolvedModel::from_toml("oss", &m, &presets, "local");
+            assert!(r.effort_map().is_empty(), "{c:?}");
+            assert_eq!(r.thinking_kind(), kind);
+            assert_eq!(r.default_effort, None, "the preset's default effort does not exist under {c:?}");
+        }
     }
 
     #[test]
