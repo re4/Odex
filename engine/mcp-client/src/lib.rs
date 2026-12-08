@@ -21,6 +21,7 @@ mod naming;
 pub mod oauth;
 mod process;
 mod schema;
+pub mod scope;
 mod sse;
 mod transport;
 mod types;
@@ -31,6 +32,7 @@ pub use manager::McpManager;
 pub use naming::{qualify_tool_name, sanitize_name_part, MAX_TOOL_NAME_LEN};
 pub use oauth::{set_token_sealer, TokenSealer};
 pub use schema::sanitize_schema;
+pub use scope::{Scope, ScopeSource};
 pub use types::{CallToolResult, McpEvent, McpTool};
 pub use validate::validate_arguments;
 

@@ -351,6 +351,25 @@ export function openSettings(panel = 'general'): void {
   useApp.getState().setUi({ view: 'settings', settingsPanel: panel })
 }
 
+/** Show the assistant page, optionally on one of its tabs. */
+export function openAssistant(tab?: import('@/store/app').AssistantTab): void {
+  if (tab) useApp.setState({ assistantTab: tab })
+  useApp.getState().setUi({ view: 'assistant' })
+}
+
+/** Send a message to the assistant: into `threadId` when that is an assistant conversation, else a new one. */
+export async function askAssistant(text: string, threadId?: string | null): Promise<string | null> {
+  const t = text.trim()
+  if (!t) return null
+  const cur = threadId ? useApp.getState().threads[threadId]?.thread : undefined
+  const reuse = cur?.kind === 'assistant' && !cur.archived
+  const id = reuse ? cur.id : await createThread({ kind: 'assistant' })
+  if (!id) return null
+  if (reuse) await useApp.getState().selectThread(id)
+  await sendMessage(id, [{ type: 'text', text: t }])
+  return id
+}
+
 export function openSidePanel(tab: import('@/store/app').SidePanelTab): void {
   useApp.getState().setUi({ sidePanelOpen: true, sidePanelTab: tab })
 }
@@ -453,6 +472,23 @@ export async function rollbackTo(threadId: string, turnId: string, restoreFiles:
 /** Show an image in the lightbox (zoom, save). */
 export function openImage(src: string, name = 'image'): void {
   window.dispatchEvent(new CustomEvent('odex:lightbox', { detail: { src, name } }))
+}
+
+// Slash commands that installed plugins add (`commands/<name>.md`). The engine expands them when a
+// message starts with one; the composer only needs their names for the `/` menu.
+let pluginCommandCache: import('@shared/index').PluginCommandInfo[] | null = null
+window.addEventListener('odex:plugins-changed', () => {
+  pluginCommandCache = null
+})
+
+/** The plugin commands, if they were loaded already. */
+export function cachedPluginCommands(): import('@shared/index').PluginCommandInfo[] | null {
+  return pluginCommandCache
+}
+
+export async function pluginCommands(): Promise<import('@shared/index').PluginCommandInfo[]> {
+  if (!pluginCommandCache) pluginCommandCache = (await call('plugins/commands', {}).catch(() => ({ commands: [] }))).commands
+  return pluginCommandCache
 }
 
 /** Slash commands available in the composer. */
@@ -569,9 +605,78 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     },
   },
   { name: 'context', description: 'Open the context view', run: () => useApp.getState().setUi({ contextViewOpen: true }) },
+  {
+    name: 'assistant',
+    description: 'Open your personal assistant, or ask it something',
+    args: '[message]',
+    run: async (tid, arg) => {
+      if (arg.trim()) await askAssistant(arg, tid)
+      else openAssistant()
+    },
+  },
+  {
+    name: 'remember',
+    description: 'Have the assistant remember something about you',
+    args: '<fact>',
+    run: async (_tid, arg) => {
+      if (!arg.trim()) return openAssistant('memory')
+      try {
+        await call('assistant/memoryAdd', { text: arg.trim() })
+        toast('Remembered.', 'success')
+      } catch (e) {
+        toast(`Could not remember that: ${(e as Error).message}`, 'error')
+      }
+    },
+  },
+  {
+    name: 'forget',
+    description: 'Have the assistant forget what it remembers about something',
+    args: '<what>',
+    run: async (_tid, arg) => {
+      if (!arg.trim()) return openAssistant('memory')
+      try {
+        const r = await call('assistant/forget', { text: arg.trim() })
+        toast(r.removed.length ? `Forgot ${r.removed.length} thing${r.removed.length === 1 ? '' : 's'}: ${r.removed.slice(0, 2).join('; ')}${r.removed.length > 2 ? '…' : ''}` : 'Nothing remembered matched that.')
+      } catch (e) {
+        toast(`Could not forget that: ${(e as Error).message}`, 'error')
+      }
+    },
+  },
+  {
+    name: 'remind',
+    description: 'Set a reminder through the assistant',
+    args: '<when and what, e.g. tomorrow 9am call the dentist>',
+    run: async (tid, arg) => {
+      if (!arg.trim()) return openAssistant('reminders')
+      await askAssistant(`Remind me ${arg.trim()}`, tid)
+    },
+  },
+  {
+    name: 'tasks',
+    description: "Open the assistant's task list, or add a task",
+    args: '[new task]',
+    run: async (_tid, arg) => {
+      if (!arg.trim()) return openAssistant('tasks')
+      try {
+        await call('assistant/taskUpsert', { title: arg.trim(), done: false })
+        toast('Task added.', 'success')
+      } catch (e) {
+        toast(`Could not add the task: ${(e as Error).message}`, 'error')
+      }
+    },
+  },
+  {
+    name: 'briefing',
+    description: 'Ask the assistant for a briefing on today',
+    run: async (tid) => {
+      await askAssistant('Give me my briefing for today: overdue tasks first, then what is due today, today\'s reminders and what is planned. Check connected apps for anything urgent if there are any. Keep it short.', tid)
+    },
+  },
   { name: 'mcp', description: 'Show MCP server status', run: () => openSettings('mcp') },
+  { name: 'plugins', description: 'Browse and install plugins (skills, commands, MCP servers)', run: () => openSettings('plugins') },
   { name: 'model', description: 'Choose the model for this thread', run: () => window.dispatchEvent(new CustomEvent('odex:open-picker', { detail: 'model' })) },
-  { name: 'reasoning', description: 'Choose the reasoning effort', run: () => window.dispatchEvent(new CustomEvent('odex:open-picker', { detail: 'effort' })) },
+  { name: 'thinking', description: 'Choose the thinking mode (off, on, or a level)', run: () => window.dispatchEvent(new CustomEvent('odex:open-picker', { detail: 'effort' })) },
+  { name: 'reasoning', description: 'Choose the thinking mode (same as /thinking)', run: () => window.dispatchEvent(new CustomEvent('odex:open-picker', { detail: 'effort' })) },
   { name: 'permissions', description: 'Choose the permission mode', run: () => window.dispatchEvent(new CustomEvent('odex:open-picker', { detail: 'permission' })) },
   {
     name: 'memories',

@@ -1,30 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import {
-  AppWindow,
-  ArrowUp,
-  Boxes,
-  Brain,
-  ChevronDown,
-  Code2,
-  Cpu,
-  FileText,
-  Folder,
-  FolderGit2,
-  GitBranch,
-  GitBranchPlus,
-  ListChecks,
-  MessageSquare,
-  Monitor,
-  Paperclip,
-  Plug,
-  ScrollText,
-  Shield,
-  Sparkles,
-  Square,
-  SquareSlash,
-  X,
-} from 'lucide-react'
-import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
+import { AppWindow, ArrowUp, Boxes, Brain, ChevronDown, Code2, Cpu, FileText, Folder, FolderGit2, GitBranch, GitBranchPlus, ListChecks, MessageSquare, Monitor, Package, Paperclip, Plug, ScrollText, Shield, Sparkles, Square, SquareSlash, X } from 'lucide-react'
+import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, PluginCommandInfo, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
 import { isRunning, useApp, type Attachment } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
@@ -42,7 +18,18 @@ const PERMISSION_HINT: Record<PermissionMode, string> = {
   auto: 'Edits and runs commands in the workspace sandbox; asks for network and outside access',
   'full-access': 'No sandbox and no approvals. Use with care.',
 }
-const EFFORT_LABEL: Record<ReasoningEffort, string> = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high' }
+/** What each thinking mode trades (keyed by the mode's label). */
+const THINKING_HINT: Record<string, string> = {
+  Off: 'answers directly, fastest',
+  On: 'thinks before answering',
+  Minimal: 'barely any thinking',
+  Low: 'a little thinking',
+  Medium: 'balanced',
+  High: 'thorough',
+  'Extra high': 'deepest, slowest',
+  Max: 'deepest, slowest',
+  Unlimited: 'thinks as long as it needs',
+}
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp)$/i
 /** Absolute Windows (`C:\`, UNC) or POSIX path. */
 const ABS_PATH = /^([a-zA-Z]:[\\/]|\\\\|\/)/
@@ -277,6 +264,10 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
   const modelKey = thread?.model ?? homeModel ?? roles.main ?? models[0]?.key ?? null
   const model = models.find((m) => m.key === modelKey)
   const effort = (thread ? thread.effort : homeEffort) ?? model?.defaultEffort ?? null
+  // thinking modes: the model's efforts, with the ones that send the same request folded together
+  const thinkingLevels = model?.thinkingLevels ?? []
+  const thinkingLevel = thinkingLevels.find((l) => effort != null && l.efforts.includes(effort))
+  const explicitEffort = thread ? thread.effort : homeEffort
   const perm: PermissionMode = thread?.permissionMode ?? homePerm
   const project = projects.find((p) => p.id === (thread ? thread.projectId : ui.newThreadProjectId))
   const ta = useRef<HTMLTextAreaElement>(null)
@@ -363,13 +354,19 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
       setPlanNext(d?.on ?? true)
       ta.current?.focus()
     }
+    // installing or removing a plugin changes the skills on offer
+    const onPluginsChanged = () => {
+      skillCache.current = null
+    }
     window.addEventListener('odex:attach', onAttach)
     window.addEventListener('odex:open-picker', onPicker)
     window.addEventListener('odex:plan-mode', onPlanMode)
+    window.addEventListener('odex:plugins-changed', onPluginsChanged)
     return () => {
       window.removeEventListener('odex:attach', onAttach)
       window.removeEventListener('odex:open-picker', onPicker)
       window.removeEventListener('odex:plan-mode', onPlanMode)
+      window.removeEventListener('odex:plugins-changed', onPluginsChanged)
     }
   }, [threadId, setAttachments, setDraft])
 
@@ -546,11 +543,20 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
         icon: <SquareSlash size={13} />,
         onSelect: () => runSlashFromMenu(c, tokenStart(), tokenEnd()),
       }))
+      // commands of installed plugins: picking one puts `/name ` in the box, and the engine adds its prompt when sent
+      const builtin = new Set(A.SLASH_COMMANDS.map((c) => c.name))
+      const pluginItems = (list: PluginCommandInfo[]): MenuItem[] =>
+        list
+          .filter((c) => !builtin.has(c.name) && c.name.startsWith(q))
+          .slice(0, 12)
+          .map((c) => ({ label: `/${c.name}${c.argumentHint ? ` ${c.argumentHint}` : ''}`, hint: c.description || `From the ${c.plugin} plugin`, icon: <Package size={13} />, onSelect: () => pick(`/${c.name} `) }))
       const cached = skillCache.current?.key === (roots[0] ?? '') ? skillCache.current.list : null
-      showItems(grouped([['Commands', commands], ['Skills', skillItems(cached ?? [])]]))
-      if (!cached)
-        void loadSkills().then((list) => {
-          if (!cancelled && list.length) showItems(grouped([['Commands', commands], ['Skills', skillItems(list)]]))
+      const cachedCommands = A.cachedPluginCommands()
+      const show = (skills: SkillInfo[], plugin: PluginCommandInfo[]) => showItems(grouped([['Commands', commands], ['Plugin commands', pluginItems(plugin)], ['Skills', skillItems(skills)]]))
+      show(cached ?? [], cachedCommands ?? [])
+      if (!cached || !cachedCommands)
+        void Promise.all([loadSkills(), A.pluginCommands()]).then(([skills, plugin]) => {
+          if (!cancelled && (skills.length || plugin.length)) show(skills, plugin)
         })
       return () => {
         cancelled = true
@@ -888,8 +894,8 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
     if (thread) await call('thread/update', { threadId: thread.id, model: key })
     else setHomeModel(key)
   }
-  async function setEffort(e: ReasoningEffort) {
-    if (thread) await call('thread/update', { threadId: thread.id, effort: e })
+  async function setEffort(e: ReasoningEffort | null) {
+    if (thread) await call('thread/update', e ? { threadId: thread.id, effort: e } : { threadId: thread.id, defaultEffort: true })
     else setHomeEffort(e)
   }
   async function setPerm(p: PermissionMode) {
@@ -922,12 +928,20 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
         items.push({ separator: true, label: '' }, { label: 'Models & endpoints…', onSelect: () => A.openSettings('models') })
         return items
       }
-      case 'effort':
-        return (model?.efforts.length ? model.efforts : (['low', 'medium', 'high'] as ReasoningEffort[])).map((e) => ({
-          label: EFFORT_LABEL[e],
-          checked: e === effort,
-          onSelect: () => void setEffort(e),
-        }))
+      case 'effort': {
+        if (!thinkingLevels.length) return [{ label: model?.thinking === 'always' ? 'This model always thinks' : 'This model has no thinking modes', disabled: true }, { separator: true, label: '' }, { label: 'Model settings…', onSelect: () => A.openSettings('models') }]
+        const items: MenuItem[] = [{ label: 'Thinking', header: true }]
+        for (const l of thinkingLevels)
+          items.push({
+            label: l.label,
+            hint: `${THINKING_HINT[l.label] ?? ''}${model?.defaultEffort != null && l.efforts.includes(model.defaultEffort) ? `${THINKING_HINT[l.label] ? ' · ' : ''}default` : ''}` || undefined,
+            checked: l === thinkingLevel,
+            onSelect: () => void setEffort(l.effort),
+          })
+        // only worth offering when it differs from what a mode already gives
+        if (explicitEffort != null) items.push({ separator: true, label: '' }, { label: 'Model default', hint: model?.defaultEffort ? undefined : 'let the server decide', onSelect: () => void setEffort(null) })
+        return items
+      }
       case 'permission':
         return (Object.keys(PERMISSION_LABEL) as PermissionMode[]).map((p) => ({
           label: PERMISSION_LABEL[p],
@@ -976,7 +990,7 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
         return []
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [picker, models, modelKey, effort, perm, projects, ui.newThreadProjectId, ui.newThreadRunMode, model, branches, homeBranch, currentBranch, envs, envId, defaultEnvId])
+  }, [picker, models, modelKey, effort, explicitEffort, perm, projects, ui.newThreadProjectId, ui.newThreadRunMode, model, branches, homeBranch, currentBranch, envs, envId, defaultEnvId])
 
   const canSend = !!draft.trim() || attachments.length > 0
   const chip = (kind: string, icon: React.ReactNode, label: React.ReactNode, title: string) => (
@@ -1099,7 +1113,7 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
           {branchCwd && chip('branch', <GitBranchPlus size={13} />, branchLabel, 'Starting branch for the worktree')}
           {envs.length > 0 && envName && chip('environment', <Boxes size={13} />, envName, 'Environment (setup script and variables)')}
           {chip('model', <Cpu size={13} />, model?.displayName ?? modelKey ?? 'No model', 'Model (Ctrl+Shift+M)')}
-          {model && model.efforts.length > 0 && chip('effort', <Brain size={13} />, EFFORT_LABEL[effort ?? 'medium'], 'Reasoning effort')}
+          {model && thinkingLevels.length > 0 && chip('effort', <Brain size={13} />, thinkingLevel ? (thinkingLevel.off ? 'No thinking' : model.thinking === 'toggle' ? 'Thinking' : `Thinking: ${thinkingLevel.label}`) : 'Thinking: default', 'Thinking mode (/thinking)')}
           {chip('permission', <Shield size={13} />, PERMISSION_LABEL[perm], PERMISSION_HINT[perm])}
           <button className={`chip ${planNext ? 'active' : ''}`} title="Plan first (Shift+Tab)" aria-pressed={planNext} onClick={() => setPlanNext((p) => !p)}>
             <ListChecks size={13} /> Plan

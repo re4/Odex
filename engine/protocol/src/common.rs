@@ -163,6 +163,29 @@ pub enum ToolProfile {
     Minimal,
 }
 
+/// How a model's thinking is switched from the client (`[models.<key>] thinking`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingControl {
+    /// The model's `reasoning_effort_map` (from its preset or config) when it has one. A model
+    /// that reasons but has no map gets the `reasoning_effort` control.
+    #[default]
+    Auto,
+    /// The model does not think; there is nothing to switch.
+    None,
+    /// On/off through `chat_template_kwargs.enable_thinking` (Qwen3, GLM, Gemma…).
+    EnableThinking,
+    /// On/off through `chat_template_kwargs.thinking` (DeepSeek, Kimi).
+    Thinking,
+    /// Levels through the `reasoning_effort` request field (`none` switches thinking off; vLLM
+    /// 0.30+ also sets `enable_thinking` from it).
+    ReasoningEffort,
+    /// Levels through `chat_template_kwargs.reasoning_effort`.
+    TemplateEffort,
+    /// The model always thinks and cannot be told otherwise.
+    Always,
+}
+
 /// How much prior reasoning text is replayed to the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, Default)]
 #[serde(rename_all = "snake_case")]
@@ -210,6 +233,8 @@ pub enum ThreadKind {
     Subagent,
     Automation,
     PrChat,
+    /// A conversation with the personal assistant: its own prompt, workspace and tools.
+    Assistant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, Default)]

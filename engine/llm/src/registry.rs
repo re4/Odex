@@ -393,9 +393,13 @@ impl ModelRegistry {
                 .context_window
                 .or_else(|| this.discovered_len(&m.provider_id, &m.model_id))
                 .unwrap_or(FALLBACK_CONTEXT_WINDOW);
-            let mut efforts: Vec<ReasoningEffort> = m.reasoning_effort_map.keys().copied().collect();
+            let mut efforts: Vec<ReasoningEffort> = m.effort_map().keys().copied().collect();
             efforts.sort();
             ModelInfo {
+                thinking_levels: m.thinking_levels(),
+                thinking: m.thinking_kind().to_string(),
+                thinking_control: m.thinking,
+                keeps_thinking: m.reasoning_history == ReasoningHistory::All,
                 roles: roles_for(&m.key, &m.model_id, &m.provider_id),
                 key: m.key.clone(),
                 provider_id: m.provider_id.clone(),

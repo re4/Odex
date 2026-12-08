@@ -1,0 +1,13 @@
+name = "code-review"
+display_name = "Code Review"
+version = "1.0.0"
+description = "Structured code review and security review of diffs, with findings ordered by severity and backed by concrete failure scenarios. Useful before committing, before opening a pull request or when auditing a risky area."
+author = "Odex"
+license = "MIT"
+category = "Coding"
+keywords = ["code review", "review", "security", "audit", "diff", "bugs"]
+prompts = [
+  "Review my uncommitted changes for bugs",
+  "Review this branch against main before I open a PR",
+  "Do a security review of the upload handler",
+]

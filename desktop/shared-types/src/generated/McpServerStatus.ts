@@ -13,4 +13,24 @@ transport: string, enabled: boolean, state: McpServerState, error?: string | nul
  * Set on the last status of a server that was removed: forget it. A client that already
  * reloaded its list must not add the server back because this arrived afterwards.
  */
-removed: boolean, };
+removed: boolean, 
+/**
+ * What the server is for (from its config, or recognized from its name or command).
+ */
+purpose?: string | null, 
+/**
+ * Words that bring the server's tools into a thread.
+ */
+keywords: Array<string>, 
+/**
+ * The tools are offered only in threads whose task matches the purpose or keywords.
+ */
+onDemand: boolean, 
+/**
+ * Where the purpose came from: `config`, `builtin` (a recognized server) or `none`.
+ */
+scopeSource: string, 
+/**
+ * Only tools that read are offered (`access = "read_only"`).
+ */
+readOnly: boolean, };

@@ -1,0 +1,13 @@
+name = "docs-writer"
+display_name = "Docs Writer"
+version = "1.0.0"
+description = "Writes READMEs, API documentation and changelogs from the actual code, with commands and examples that are verified to work. Useful when documenting a project, a public API or a release."
+author = "Odex"
+license = "MIT"
+category = "Writing"
+keywords = ["documentation", "readme", "api docs", "docstrings", "changelog", "jsdoc", "rustdoc"]
+prompts = [
+  "Write a README for this project",
+  "Add doc comments to the public API in src/client.ts",
+  "Explain how the request pipeline works",
+]

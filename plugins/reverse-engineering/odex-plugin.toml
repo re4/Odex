@@ -1,0 +1,22 @@
+name = "reverse-engineering"
+display_name = "Reverse Engineering"
+version = "1.0.0"
+description = "Static binary triage, IDA Pro analysis through the IDA MCP server and report writing. For defensive analysis, CTFs, interoperability, debugging and authorized vulnerability research."
+author = "Odex"
+license = "MIT"
+category = "Reverse engineering"
+keywords = ["reverse engineering", "ida", "binary analysis", "malware analysis", "ctf", "disassembly"]
+prompts = [
+  "Triage sample.bin without running it and tell me what it is",
+  "Explain what the function at 0x401000 does and rename it in IDA",
+  "Write a report from the analysis notes so far",
+]
+
+[mcp_servers.ida]
+command = "uvx"
+args = ["ida-nexus", "mcp", "--agent=odex"]
+startup_timeout_ms = 120000
+purpose = "Reverse engineering binaries in IDA Pro (disassembly, decompilation, functions, cross-references)"
+keywords = ["ida", "ida pro", "idb", "i64", "disassemble", "disassembly", "decompile", "decompiler", "reverse engineer", "reverse engineering", "reversing", "binary analysis", "malware analysis", "xrefs", "pseudocode"]
+project_files = ["*.idb", "*.i64"]
+activation = "on_demand"

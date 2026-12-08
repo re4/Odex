@@ -197,6 +197,8 @@ pub struct ThreadUpdateParams {
     pub unread: Option<bool>,
     pub model: Option<String>,
     pub effort: Option<ReasoningEffort>,
+    /// Go back to the model's default thinking mode (clears `effort`).
+    pub default_effort: Option<bool>,
     pub permission_mode: Option<PermissionMode>,
     pub memories_enabled: Option<bool>,
     pub project_id: Option<String>,
@@ -317,6 +319,21 @@ pub struct ModelListResponse {
 pub struct ModelRemoveParams {
     /// Model key from `model/list`.
     pub key: String,
+}
+
+/// `model/setThinking`: how a model's thinking is switched (written to its `[models.<key>]`).
+/// Fields left out stay as they are.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelThinkingParams {
+    /// Model key from `model/list`.
+    pub key: String,
+    /// `auto` goes back to the preset (or to what was detected).
+    pub control: Option<ThinkingControl>,
+    /// The mode new threads start in; `""` clears it (the preset's default, else the server's).
+    pub default_effort: Option<String>,
+    /// Send thinking from earlier turns back to the model (`reasoning_history = "all"`).
+    pub keep_thinking: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -1031,6 +1048,34 @@ pub struct PluginResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct PluginCatalogResponse {
+    pub marketplaces: Vec<PluginMarketplace>,
+    pub plugins: Vec<PluginCatalogEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCatalogInstallParams {
+    /// `builtin` or a marketplace id.
+    pub marketplace: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginMarketplaceAddParams {
+    /// Git URL or folder that holds plugins.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCommandsResponse {
+    pub commands: Vec<PluginCommandInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct HooksListParams {
     pub cwd: Option<String>,
 }
@@ -1184,4 +1229,76 @@ pub struct WorktreeListResponse {
 #[serde(rename_all = "camelCase")]
 pub struct InitAgentsMdParams {
     pub thread_id: String,
+}
+
+// ------------------------------------------------------------------ personal assistant
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantTaskUpsertParams {
+    /// Omit to add a task.
+    pub id: Option<String>,
+    pub title: String,
+    pub notes: Option<String>,
+    #[ts(type = "number | null")]
+    pub due: Option<i64>,
+    #[serde(default)]
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantReminderUpsertParams {
+    /// Omit to add a reminder.
+    pub id: Option<String>,
+    pub text: String,
+    #[ts(type = "number")]
+    pub at: i64,
+    pub repeat: Option<String>,
+    /// Dismiss it (it stays in the list as done).
+    #[serde(default)]
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantTextParams {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantForgetResponse {
+    /// What was removed.
+    pub removed: Vec<String>,
+    pub state: AssistantState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantRoutineUpsertParams {
+    /// Omit to add a routine.
+    pub id: Option<String>,
+    pub name: String,
+    /// Cron expression in local time (`0 8 * * *`), or a preset: `morning`, `evening`, `weekly`.
+    pub schedule: String,
+    /// What to do on each run. Empty with a preset uses the preset's prompt.
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AssistantNotifyNotification {
+    /// `reminder` (a reminder fell due) or `message` (the assistant has something to say).
+    pub kind: String,
+    pub title: String,
+    pub message: String,
+    pub thread_id: Option<String>,
 }

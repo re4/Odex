@@ -312,7 +312,8 @@ test('Plugins: install from a folder, review what it adds, trust and enable', as
       '',
       '[mcp_servers.fx]',
       `command = '${NODE}'`,
-      `args = ['${FIXTURE}']`,
+      // one more argument than the server added by hand earlier: the same command line would not be started twice
+      `args = ['${FIXTURE}', '--from-plugin']`,
       '',
       '[[hooks.stop]]',
       'name = "plugin stop hook"',
@@ -326,7 +327,7 @@ test('Plugins: install from a folder, review what it adds, trust and enable', as
   await openPanel(page, 'Plugins')
   await expect(page.getByText('No plugins installed.')).toBeVisible()
   await page.getByLabel('Plugin folder or git URL').fill(dir)
-  await page.getByRole('button', { name: 'Install', exact: true }).click()
+  await page.getByTestId('plugin-install-source').click()
   const dlg = page.getByRole('dialog', { name: 'Review e2e-plugin' })
   await expect(dlg).toBeVisible()
   await expect(dlg.getByRole('region', { name: 'MCP servers' })).toContainText('fx')
@@ -369,4 +370,57 @@ test('Plugins: install from a folder, review what it adds, trust and enable', as
   await expect(card).toBeHidden()
   await expect(page.getByText('No plugins installed.')).toBeVisible()
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+test('Plugins: the built-in directory installs a trusted plugin whose commands reach the composer and the model', async () => {
+  const { page } = L
+  await openPanel(page, 'Plugins')
+  const dir = page.getByTestId('plugin-directory')
+  await expect(dir.getByTestId('catalog-git-workflow')).toContainText('Git Workflow')
+  await expect(dir.locator('.plugin-card')).toHaveCount(7)
+  await page.getByLabel('Search plugins').fill('roblox')
+  await expect(dir.locator('.plugin-card')).toHaveCount(1)
+  await expect(dir.getByTestId('catalog-roblox-studio')).toBeVisible()
+  await page.getByLabel('Search plugins').fill('')
+
+  // what it adds, before installing
+  await dir.getByTestId('catalog-git-workflow').getByRole('button', { name: 'Details' }).click()
+  const details = page.getByTestId('plugin-details')
+  await expect(details).toContainText('/commit')
+  await expect(details).toContainText('commit-messages')
+  await shoot(page, 'plugins-directory-details')
+  await page.keyboard.press('Escape')
+  await expect(details).toBeHidden()
+  await shoot(page, 'plugins-directory')
+
+  await page.getByTestId('install-git-workflow').click()
+  await expect(dir.getByTestId('catalog-git-workflow')).toContainText('Installed')
+  // a plugin that ships with Odex needs no review
+  const card = page.getByTestId('plugin-git-workflow')
+  await expect(card).toContainText('Trusted')
+  await expect(card.getByRole('switch', { name: 'Enable git-workflow' })).toHaveAttribute('aria-checked', 'true')
+  const commands = await page.evaluate(async () => (await (window as any).odex.request('plugins/commands', {})).commands as Array<{ name: string; plugin: string }>)
+  expect(commands.filter((c) => c.plugin === 'git-workflow').map((c) => c.name).sort()).toEqual(['changelog', 'commit', 'git-bisect', 'pr-description'])
+  await openPanel(page, 'Skills')
+  await expect(page.getByRole('group', { name: 'Plugin · git-workflow' })).toContainText('$commit-messages')
+
+  // the composer offers the command, and the model gets its prompt with the arguments filled in
+  await page.evaluate(() => (window as any).__odexStore.getState().selectThread(null))
+  const box = page.getByRole('textbox', { name: 'Message' })
+  await box.fill('/comm')
+  await expect(page.getByRole('listbox', { name: 'Suggestions' }).getByRole('option', { name: /\/commit/ })).toBeVisible()
+  await box.fill('/commit only the staged files')
+  await box.press('Enter')
+  await expect
+    .poll(async () => JSON.stringify(await mock.requests()).includes('plugin=\\"git-workflow\\"'), { timeout: 30_000 })
+    .toBe(true)
+  const sent = JSON.stringify(await mock.requests())
+  expect(sent).toContain('only the staged files')
+  expect(sent).not.toContain('$ARGUMENTS')
+
+  await openPanel(page, 'Plugins')
+  await card.getByRole('button', { name: 'Remove git-workflow' }).click()
+  await page.getByRole('dialog', { name: 'Remove plugin' }).getByRole('button', { name: 'Remove' }).click()
+  await expect(card).toBeHidden()
+  await expect(dir.getByTestId('install-git-workflow')).toBeVisible()
 })

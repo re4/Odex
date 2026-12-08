@@ -1,0 +1,27 @@
+name = "roblox-studio"
+display_name = "Roblox Studio"
+version = "1.0.0"
+description = "Luau scripting guidance and a workflow for building in Roblox Studio through its MCP server or a Rojo project. Useful for writing game scripts, play-testing a place and auditing remotes for exploits."
+author = "Odex"
+license = "MIT"
+category = "Game development"
+keywords = ["roblox", "roblox studio", "luau", "rojo", "game development"]
+prompts = [
+  "Play-test the place and fix the errors in the output",
+  "Audit my RemoteEvents for missing server-side validation",
+  "Add a coin pickup that saves each player's total with DataStoreService",
+]
+
+[mcp_servers.roblox-studio]
+purpose = "Roblox game development in Roblox Studio (Luau scripts, instances, assets, play-testing)"
+keywords = ["roblox", "roblox studio", "luau", "rbxl", "rbxlx", "rojo", "datastore", "remoteevent", "starterplayer", "serverscriptservice", "replicatedstorage"]
+project_files = ["*.rbxl", "*.rbxlx", "default.project.json", "*.project.json"]
+activation = "on_demand"
+platforms = ["windows", "macos"]
+
+[mcp_servers.roblox-studio.windows]
+command = "cmd.exe"
+args = ["/c", "%LOCALAPPDATA%\\Roblox\\mcp.bat"]
+
+[mcp_servers.roblox-studio.macos]
+command = "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"

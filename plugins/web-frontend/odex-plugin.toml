@@ -1,0 +1,13 @@
+name = "web-frontend"
+display_name = "Web Frontend"
+version = "1.0.0"
+description = "React and TypeScript component patterns, accessibility rules and CSS layout guidance for building and fixing web user interfaces. Useful when creating components, auditing accessibility or repairing responsive layouts."
+author = "Odex"
+license = "MIT"
+category = "Web"
+keywords = ["react", "typescript", "css", "accessibility", "a11y", "responsive", "frontend"]
+prompts = [
+  "Build a SearchBox component with debounced suggestions",
+  "Audit the settings page for accessibility problems",
+  "Fix the layout of the dashboard on narrow screens",
+]
