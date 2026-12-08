@@ -86,6 +86,9 @@ pub struct ThreadRt {
     pub arg_failures: Mutex<HashMap<String, u32>>,
     /// MCP tools activated through `search_tools` (lazy loading).
     pub active_mcp_tools: Mutex<HashSet<String>>,
+    /// On-demand MCP servers brought into this thread: by a message or project that matches
+    /// their scope, or by the model through `search_tools`.
+    pub active_mcp_servers: Mutex<HashSet<String>>,
     pub turn_counter: AtomicU32,
     /// Subagent ids spawned by this thread.
     pub children: Mutex<Vec<String>>,
@@ -123,6 +126,7 @@ impl ThreadRt {
             original_task: Mutex::new(None),
             arg_failures: Mutex::new(HashMap::new()),
             active_mcp_tools: Mutex::new(HashSet::new()),
+            active_mcp_servers: Mutex::new(HashSet::new()),
             turn_counter: AtomicU32::new(n),
             children: Mutex::new(vec![]),
             stop_hook_streak: AtomicU32::new(0),

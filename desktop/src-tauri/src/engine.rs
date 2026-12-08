@@ -334,6 +334,16 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Va
                 notify::show(d, if failed { "Turn failed" } else { "Turn complete" }, &name, Some(thread_id));
             }
         }
+        // a reminder fell due, or the assistant has news: always shown, it is what the user asked for
+        "assistant/notify" => {
+            let text = |k: &str| params.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            notify::show(
+                d,
+                &text("title"),
+                &text("message"),
+                params.get("threadId").and_then(Value::as_str).map(String::from),
+            );
+        }
         _ => {}
     }
     Some(json!({ "method": method, "params": params }))

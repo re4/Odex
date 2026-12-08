@@ -4,6 +4,7 @@ import type { ModelCapabilitiesToml } from "./ModelCapabilitiesToml";
 import type { ReasoningEffort } from "./ReasoningEffort";
 import type { ReasoningHistory } from "./ReasoningHistory";
 import type { StructuredOutputMode } from "./StructuredOutputMode";
+import type { ThinkingControl } from "./ThinkingControl";
 import type { ToolProfile } from "./ToolProfile";
 import type { JsonValue } from "./serde_json/JsonValue";
 
@@ -38,7 +39,13 @@ extra_body?: JsonValue | null,
 /**
  * Effort level → JSON merged into the request body for that level.
  */
-reasoning_effort_map: { [key in string]: JsonValue }, default_reasoning_effort?: ReasoningEffort | null, tool_profile?: ToolProfile | null, reasoning_history?: ReasoningHistory | null, coordinate_space?: CoordinateSpace | null, structured_output?: StructuredOutputMode | null, 
+reasoning_effort_map: { [key in string]: JsonValue }, default_reasoning_effort?: ReasoningEffort | null, 
+/**
+ * How this model's thinking is switched: `auto` (default), `none`, `enable_thinking`,
+ * `thinking`, `reasoning_effort`, `template_effort` or `always`. A value other than `auto`
+ * replaces the preset's `reasoning_effort_map`.
+ */
+thinking?: ThinkingControl | null, tool_profile?: ToolProfile | null, reasoning_history?: ReasoningHistory | null, coordinate_space?: CoordinateSpace | null, structured_output?: StructuredOutputMode | null, 
 /**
  * Hint for the client-side fallback tool-call parser (`auto` by default).
  */

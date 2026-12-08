@@ -119,7 +119,7 @@ function wakeableThreads(threads: Record<string, { thread: Thread }>, order: str
     .filter((t): t is Thread => !!t && !t.archived && !t.ephemeral && t.kind !== 'subagent' && t.kind !== 'side')
 }
 
-function useScheduleDescriptions(schedules: string[]): Record<string, ScheduleValidateResponse> {
+export function useScheduleDescriptions(schedules: string[]): Record<string, ScheduleValidateResponse> {
   const [map, setMap] = useState<Record<string, ScheduleValidateResponse>>({})
   const key = [...new Set(schedules)].sort().join('\n')
   useEffect(() => {
@@ -139,7 +139,7 @@ function useScheduleDescriptions(schedules: string[]): Record<string, ScheduleVa
 }
 
 /** Re-render periodically so relative times stay fresh. */
-function useTick(ms: number): number {
+export function useTick(ms: number): number {
   const [n, setN] = useState(0)
   useEffect(() => {
     const t = setInterval(() => setN((x) => x + 1), ms)
@@ -151,7 +151,7 @@ function useTick(ms: number): number {
 // ---------------------------------------------------------------- schedule presets
 
 type Preset = 'hourly' | 'daily' | 'weekdays' | 'weekly' | 'custom'
-interface Sched {
+export interface Sched {
   preset: Preset
   minute: number
   time: string
@@ -167,7 +167,7 @@ const PRESETS: Array<{ id: Preset; label: string }> = [
   { id: 'custom', label: 'Custom' },
 ]
 
-function buildSchedule(s: Sched): string {
+export function buildSchedule(s: Sched): string {
   const [h, m] = s.time.split(':').map((x) => Number(x) || 0)
   switch (s.preset) {
     case 'hourly':
@@ -184,7 +184,7 @@ function buildSchedule(s: Sched): string {
 }
 
 /** Map a stored schedule back onto a preset when it has one of the preset shapes. */
-function parseSched(src: string): Sched {
+export function parseSched(src: string): Sched {
   const base: Sched = { preset: 'custom', minute: 0, time: '09:00', day: 1, custom: src }
   const f = src.trim().split(/\s+/)
   if (f.length !== 5 || f[2] !== '*' || f[3] !== '*' || !/^\d{1,2}$/.test(f[0])) return base
@@ -246,6 +246,82 @@ function SchedulePreview({ schedule, onValid }: { schedule: string; onValid: (va
           </li>
         ))}
       </ol>
+    </div>
+  )
+}
+
+/** Schedule picker (presets or a custom expression) with a preview of the next runs. */
+export function ScheduleField({ sched, onChange, onValid, idPrefix = 'ae' }: { sched: Sched; onChange: (s: Sched) => void; onValid: (valid: boolean) => void; idPrefix?: string }) {
+  const patchSched = (p: Partial<Sched>) => {
+    const next = { ...sched, ...p }
+    // switching to custom starts from the expression the picker produced
+    if (p.preset === 'custom' && sched.preset !== 'custom') next.custom = buildSchedule(sched)
+    onChange(next)
+  }
+  const schedule = buildSchedule(sched)
+  return (
+    <div className="field">
+      <span className="field-label">Schedule</span>
+      <Seg label="Schedule" value={sched.preset} options={PRESETS} onChange={(preset) => patchSched({ preset })} />
+      <div className="row sched-inputs">
+        {sched.preset === 'hourly' && (
+          <>
+            <label htmlFor={`${idPrefix}-minute`} className="small muted">
+              At minute
+            </label>
+            <input
+              id={`${idPrefix}-minute`}
+              className="input"
+              type="number"
+              min={0}
+              max={59}
+              style={{ width: 80 }}
+              value={sched.minute}
+              onChange={(e) => patchSched({ minute: Math.min(59, Math.max(0, Math.floor(Number(e.target.value) || 0))) })}
+            />
+            <span className="small muted">past every hour</span>
+          </>
+        )}
+        {sched.preset === 'weekly' && (
+          <>
+            <label htmlFor={`${idPrefix}-day`} className="small muted">
+              Every
+            </label>
+            <select id={`${idPrefix}-day`} className="select" style={{ width: 140 }} value={sched.day} onChange={(e) => patchSched({ day: Number(e.target.value) })}>
+              {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+                <option key={d} value={d}>
+                  {DAYS[d]}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+        {(sched.preset === 'daily' || sched.preset === 'weekdays' || sched.preset === 'weekly') && (
+          <>
+            <label htmlFor={`${idPrefix}-time`} className="small muted">
+              at
+            </label>
+            <input id={`${idPrefix}-time`} className="input" type="time" style={{ width: 120 }} value={sched.time} onChange={(e) => patchSched({ time: e.target.value || '00:00' })} />
+          </>
+        )}
+        {sched.preset === 'custom' && (
+          <div className="field grow">
+            <label htmlFor={`${idPrefix}-cron`} className="sr-only">
+              Cron expression
+            </label>
+            <input
+              id={`${idPrefix}-cron`}
+              className="input mono"
+              value={sched.custom}
+              placeholder="*/30 9-17 * * 1-5"
+              spellCheck={false}
+              onChange={(e) => patchSched({ custom: e.target.value })}
+            />
+            <span className="hint">Cron (minute hour day month weekday) or a phrase like “every 15m”, “weekdays 9am”, “monthly 1 09:00”.</span>
+          </div>
+        )}
+      </div>
+      <SchedulePreview schedule={schedule} onValid={onValid} />
     </div>
   )
 }
@@ -373,14 +449,6 @@ function AutomationEditor({ initial, onClose, onSaved }: { initial: Automation |
   const targetOk = target === 'project' ? !!project : !!threadId
   const valid = !!prompt.trim() && !!schedule && schedOk && targetOk
 
-  const patchSched = (p: Partial<Sched>) =>
-    setSched((s) => {
-      const next = { ...s, ...p }
-      // switching to custom starts from the expression the picker produced
-      if (p.preset === 'custom' && s.preset !== 'custom') next.custom = buildSchedule(s)
-      return next
-    })
-
   const save = async () => {
     setBusy(true)
     setErr(null)
@@ -454,69 +522,7 @@ function AutomationEditor({ initial, onClose, onSaved }: { initial: Automation |
           <textarea id="ae-prompt" className="textarea" rows={4} value={prompt} placeholder="What should Odex do on each run?" onChange={(e) => setPrompt(e.target.value)} />
         </div>
 
-        <div className="field">
-          <span className="field-label">Schedule</span>
-          <Seg label="Schedule" value={sched.preset} options={PRESETS} onChange={(preset) => patchSched({ preset })} />
-          <div className="row sched-inputs">
-            {sched.preset === 'hourly' && (
-              <>
-                <label htmlFor="ae-minute" className="small muted">
-                  At minute
-                </label>
-                <input
-                  id="ae-minute"
-                  className="input"
-                  type="number"
-                  min={0}
-                  max={59}
-                  style={{ width: 80 }}
-                  value={sched.minute}
-                  onChange={(e) => patchSched({ minute: Math.min(59, Math.max(0, Math.floor(Number(e.target.value) || 0))) })}
-                />
-                <span className="small muted">past every hour</span>
-              </>
-            )}
-            {sched.preset === 'weekly' && (
-              <>
-                <label htmlFor="ae-day" className="small muted">
-                  Every
-                </label>
-                <select id="ae-day" className="select" style={{ width: 140 }} value={sched.day} onChange={(e) => patchSched({ day: Number(e.target.value) })}>
-                  {[1, 2, 3, 4, 5, 6, 0].map((d) => (
-                    <option key={d} value={d}>
-                      {DAYS[d]}
-                    </option>
-                  ))}
-                </select>
-              </>
-            )}
-            {(sched.preset === 'daily' || sched.preset === 'weekdays' || sched.preset === 'weekly') && (
-              <>
-                <label htmlFor="ae-time" className="small muted">
-                  at
-                </label>
-                <input id="ae-time" className="input" type="time" style={{ width: 120 }} value={sched.time} onChange={(e) => patchSched({ time: e.target.value || '00:00' })} />
-              </>
-            )}
-            {sched.preset === 'custom' && (
-              <div className="field grow">
-                <label htmlFor="ae-cron" className="sr-only">
-                  Cron expression
-                </label>
-                <input
-                  id="ae-cron"
-                  className="input mono"
-                  value={sched.custom}
-                  placeholder="*/30 9-17 * * 1-5"
-                  spellCheck={false}
-                  onChange={(e) => patchSched({ custom: e.target.value })}
-                />
-                <span className="hint">Cron (minute hour day month weekday) or a phrase like “every 15m”, “weekdays 9am”, “monthly 1 09:00”.</span>
-              </div>
-            )}
-          </div>
-          <SchedulePreview schedule={schedule} onValid={setSchedOk} />
-        </div>
+        <ScheduleField sched={sched} onChange={setSched} onValid={setSchedOk} />
 
         <div className="field">
           <span className="field-label">Runs in</span>
@@ -720,6 +726,8 @@ function AutomationCard(props: {
   desc?: ScheduleValidateResponse
   lastRun?: AutomationRun
   selected: boolean
+  /** A routine of the personal assistant (it runs in the assistant's workspace). */
+  assistant: boolean
   onSelect: () => void
   onEdit: () => void
   onChanged: () => void
@@ -727,7 +735,7 @@ function AutomationCard(props: {
   const { a, lastRun } = props
   const projects = useApp((s) => s.projects)
   const thread = useApp((s) => (a.threadId ? s.threads[a.threadId]?.thread : undefined))
-  const targetLabel = a.target === 'thread' ? `Wakes “${threadTitle(thread)}”` : (projects.find((p) => p.id === a.projectId)?.name ?? 'No project')
+  const targetLabel = props.assistant ? 'Assistant routine' : a.target === 'thread' ? `Wakes “${threadTitle(thread)}”` : (projects.find((p) => p.id === a.projectId)?.name ?? 'No project')
   const running = lastRun?.status === 'running'
 
   const setEnabled = async (enabled: boolean) => {
@@ -813,7 +821,15 @@ export function AutomationsView() {
   const [runs, setRuns] = useState<AutomationRun[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [editing, setEditing] = useState<Automation | 'new' | null>(null)
+  const [assistantDir, setAssistantDir] = useState<string | null>(null)
   const tick = useTick(30_000)
+
+  useEffect(() => {
+    void call('assistant/state', {})
+      .then((s) => setAssistantDir(s.workspace))
+      .catch(() => {})
+  }, [])
+  const isRoutine = (a: Automation) => !!assistantDir && !a.projectId && a.cwd === assistantDir
 
   const load = useCallback(async () => {
     try {
@@ -879,8 +895,9 @@ export function AutomationsView() {
                 desc={descs[a.schedule]}
                 lastRun={lastRun.get(a.id)}
                 selected={selected === a.id}
+                assistant={isRoutine(a)}
                 onSelect={() => setSelected(selected === a.id ? null : a.id)}
-                onEdit={() => setEditing(a)}
+                onEdit={() => (isRoutine(a) ? A.openAssistant('routines') : setEditing(a))}
                 onChanged={() => void load()}
               />
             ))}

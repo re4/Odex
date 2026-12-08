@@ -154,6 +154,8 @@ mod tests {
             ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "deepseek-v4_1"),
             ("deepseek-ai/DeepSeek-V4-Flash-0731", "deepseek-v4"),
             ("tencent/Hy4-FP8", "hy4"),
+            ("Qwen/Qwen4-35B-A3B-FP8", "qwen4"),
+            ("qwen4-35b-a3b-iq8r", "qwen4"),
         ] {
             assert_eq!(p.match_model(model).unwrap().id, preset, "{model}");
         }
@@ -176,5 +178,39 @@ mod tests {
         let p = Presets::builtin();
         let q = p.get("qwen3-hybrid").unwrap();
         assert!(q.settings.reasoning_effort_map.contains_key("none"));
+    }
+
+    /// The thinking modes each preset family ends up with (efforts that send the same request
+    /// are one mode).
+    #[test]
+    fn thinking_modes_per_preset() {
+        let p = Presets::builtin();
+        let modes = |model: &str| -> (String, Vec<String>) {
+            let r = crate::ResolvedModel::discovered("gpu", model, &p);
+            (r.thinking_kind().to_string(), r.thinking_levels().into_iter().map(|l| l.label).collect())
+        };
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(modes("Qwen/Qwen4-35B-A3B-FP8"), ("levels".into(), s(&["Off", "Low", "High", "Extra high"])));
+        assert_eq!(modes("Qwen/Qwen3.6-35B-A3B"), ("toggle".into(), s(&["Off", "On"])));
+        assert_eq!(modes("zai-org/GLM-5.3"), ("levels".into(), s(&["Low", "High", "Max"])));
+        assert_eq!(modes("Qwen/Qwen3-Coder-30B-A3B-Instruct"), ("none".into(), vec![]));
+        assert_eq!(modes("Qwen/Qwen3-30B-A3B-Thinking-2507"), ("always".into(), vec![]));
+        // Qwen4: thinking off also switches to the vendor's non-thinking sampling
+        let q4 = crate::ResolvedModel::discovered("gpu", "qwen4-35b-a3b-iq8r", &p);
+        let off = q4.effort_body(odex_protocol::ReasoningEffort::None).unwrap();
+        assert_eq!(off["reasoning_effort"], "none");
+        assert_eq!(off["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(off["temperature"], 0.7);
+        assert_eq!(q4.default_effort, Some(odex_protocol::ReasoningEffort::High));
+        assert_eq!(q4.reasoning_history, odex_protocol::ReasoningHistory::All);
+        assert!(q4.thinks_at(None) && !q4.thinks_at(Some(odex_protocol::ReasoningEffort::None)));
+        // every preset's modes are selectable: each mode's effort is one the preset maps
+        for preset in p.all() {
+            let m = odex_protocol::config_types::ModelToml { preset: Some(preset.id.clone()), ..Default::default() };
+            let r = crate::ResolvedModel::from_toml("m", &m, &p, "gpu");
+            for l in r.thinking_levels() {
+                assert!(l.efforts.contains(&l.effort), "{}", preset.id);
+            }
+        }
     }
 }

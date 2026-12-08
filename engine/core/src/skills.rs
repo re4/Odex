@@ -8,29 +8,28 @@ use odex_protocol::*;
 
 use crate::engine::Engine;
 
-/// Parse `---\nname: x\ndescription: y\n---\nbody`.
-pub fn parse_skill_md(text: &str) -> (Option<String>, Option<String>, String) {
+/// Split `---\nkey: value\n---\nbody` into its front matter (one `key: value` per line) and body.
+/// Text without front matter is all body.
+pub fn front_matter(text: &str) -> (std::collections::BTreeMap<String, String>, String) {
     let t = text.trim_start_matches('\u{feff}');
+    let mut map = std::collections::BTreeMap::new();
     if let Some(rest) = t.strip_prefix("---") {
         if let Some(end) = rest.find("\n---") {
-            let fm = &rest[..end];
-            let body = rest[end + 4..].trim_start_matches(['\r', '\n']).to_string();
-            let mut name = None;
-            let mut desc = None;
-            for line in fm.lines() {
+            for line in rest[..end].lines() {
                 if let Some((k, v)) = line.split_once(':') {
-                    let v = v.trim().trim_matches('"').trim_matches('\'').to_string();
-                    match k.trim() {
-                        "name" => name = Some(v),
-                        "description" => desc = Some(v),
-                        _ => {}
-                    }
+                    map.insert(k.trim().to_string(), v.trim().trim_matches('"').trim_matches('\'').to_string());
                 }
             }
-            return (name, desc, body);
+            return (map, rest[end + 4..].trim_start_matches(['\r', '\n']).to_string());
         }
     }
-    (None, None, t.to_string())
+    (map, t.to_string())
+}
+
+/// Parse `---\nname: x\ndescription: y\n---\nbody`.
+pub fn parse_skill_md(text: &str) -> (Option<String>, Option<String>, String) {
+    let (mut fm, body) = front_matter(text);
+    (fm.remove("name"), fm.remove("description"), body)
 }
 
 fn scan(dir: &Path, scope: SkillScope, plugin: Option<&str>, disabled: &[String], out: &mut Vec<SkillInfo>) {
@@ -82,7 +81,10 @@ pub fn list(engine: &Engine, root: Option<&Path>, s: &Settings) -> Vec<SkillInfo
 }
 
 /// Skills compiled into the engine: (folder name, SKILL.md).
-pub const BUILTIN_SKILLS: &[(&str, &str)] = &[("skill-creator", include_str!("builtin_skills/skill-creator/SKILL.md"))];
+pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
+    ("skill-creator", include_str!("builtin_skills/skill-creator/SKILL.md")),
+    ("plugin-creator", include_str!("builtin_skills/plugin-creator/SKILL.md")),
+];
 
 /// Write the built-in skills under `~/.odex/builtin-skills/` (so the agent can
 /// `read_file` them like any other skill) and return that folder. Files are

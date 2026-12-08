@@ -8,6 +8,7 @@
 
 pub mod api;
 pub mod approval;
+pub mod assistant;
 pub mod background;
 pub mod engine;
 pub mod events;

@@ -354,6 +354,20 @@ pub fn notice(
     );
 }
 
+/// Say in the thread which on-demand MCP servers a message brought in, and why.
+fn announce_mcp(engine: &Engine, rt: &ThreadRt, turn_id: &str, loaded: Vec<(String, String)>) {
+    for (server, reason) in loaded {
+        notice(
+            engine,
+            rt,
+            turn_id,
+            NoticeLevel::Info,
+            format!("Loaded the {server} MCP tools: {reason}."),
+            Some("mcpLoaded"),
+        );
+    }
+}
+
 pub fn inputs_text(inputs: &[UserInput]) -> String {
     let mut s = String::new();
     for i in inputs {
@@ -385,7 +399,17 @@ pub async fn build_user_message(engine: &Engine, t: &Thread, inputs: &[UserInput
     let mut images: Vec<(String, String)> = Vec::new(); // (label, data url)
     for inp in inputs {
         match inp {
-            UserInput::Text { text: t2 } => push_text(&mut text, t2),
+            UserInput::Text { text: t2 } => {
+                push_text(&mut text, t2);
+                // `/name arguments` of a plugin: the user's line stays as typed, the command's prompt follows
+                if let Some((plugin, cmd, args)) = crate::plugins::command_for_text(engine, t2) {
+                    let prompt = crate::plugins::expand_command(&cmd, &args);
+                    push_text(
+                        &mut text,
+                        &format!("<command name=\"{}\" plugin=\"{plugin}\">\n{prompt}\n</command>", cmd.name),
+                    );
+                }
+            }
             UserInput::Image { url, name } => {
                 images.push((name.clone().unwrap_or_else(|| "pasted image".into()), url.clone()))
             }
@@ -786,6 +810,7 @@ async fn run_turn(
     }
     rt.arg_failures.lock().unwrap().clear();
     rt.loop_guard.lock().unwrap().reset();
+    announce_mcp(engine, &rt, &turn.id, crate::extensions::activate_mcp_for_input(engine, &rt, &t0, &text, &input));
 
     let mut overflow_retries = 0u32;
     let mut max_tokens_cap: Option<u32> = None;
@@ -804,7 +829,9 @@ async fn run_turn(
             let t = turn_thread(&rt, &opts);
             let vision = engine.main_model(&t).map(|h| h.model.capabilities.vision).unwrap_or(false);
             let msg = build_user_message(engine, &t, &inp, vision).await;
+            let loaded = crate::extensions::activate_mcp_for_input(engine, &rt, &t, &inputs_text(&inp), &inp);
             emit_item(engine, &rt, &turn.id, ThreadItem::UserMessage { id: new_id("item"), content: inp, steer: true });
+            announce_mcp(engine, &rt, &turn.id, loaded);
             let mut ctx = rt.ctx.lock().await;
             let entry = HistoryEntry::new(&turn.id, turn_index, EntryKind::Steer, msg);
             index_entry(engine, &rt, &entry);

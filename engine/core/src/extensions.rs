@@ -12,7 +12,7 @@ use odex_config::Settings;
 use odex_context::ToolMeta;
 use odex_llm::types::{ToolCall, ToolSpec};
 use odex_llm::ModelHandle;
-use odex_mcp_client::{McpEvent, McpManager};
+use odex_mcp_client::{McpEvent, McpManager, Scope};
 use odex_protocol::*;
 
 use crate::approval;
@@ -79,9 +79,22 @@ pub async fn pump_mcp_events(engine: Engine, mut rx: tokio::sync::mpsc::Unbounde
 pub fn mcp_config(engine: &Engine) -> std::collections::BTreeMap<String, config_types::McpServerToml> {
     let mut servers = engine.user_settings().mcp_servers;
     for (name, cfg) in crate::plugins::mcp_servers(engine) {
+        // a server the user already runs from their own config is not started a second time
+        if servers.values().any(|own| own.enabled != Some(false) && same_target(own, &cfg)) {
+            continue;
+        }
         servers.entry(name).or_insert(cfg);
     }
     servers
+}
+
+/// Two entries that start the same server: the same URL, or the same command line.
+fn same_target(a: &config_types::McpServerToml, b: &config_types::McpServerToml) -> bool {
+    match (&a.url, &b.url) {
+        (Some(x), Some(y)) => x.trim_end_matches('/') == y.trim_end_matches('/'),
+        (None, None) => a.command.is_some() && a.command == b.command && a.args == b.args,
+        _ => false,
+    }
 }
 
 pub async fn sync_mcp(engine: &Engine) {
@@ -221,30 +234,87 @@ fn browser_specs(developer: bool) -> Vec<ToolSpec> {
     v
 }
 
-fn mcp_tool_spec(t: &odex_mcp_client::McpTool) -> ToolSpec {
+/// A short form of a server's purpose for tool descriptions (they repeat per tool).
+fn short_purpose(p: &str) -> String {
+    let head = p.split(" (").next().unwrap_or(p).trim();
+    if head.chars().count() > 72 {
+        format!("{}…", head.chars().take(72).collect::<String>())
+    } else {
+        head.to_string()
+    }
+}
+
+fn mcp_tool_spec(t: &odex_mcp_client::McpTool, scope: Option<&Scope>) -> ToolSpec {
     let mut desc = t.description.clone().unwrap_or_default();
     if desc.len() > 1500 {
         desc = format!("{}…", desc.chars().take(1500).collect::<String>());
     }
+    let tag = match scope.and_then(|s| s.purpose.as_deref()) {
+        Some(p) => format!("[MCP {} | only for: {}]", t.server, short_purpose(p)),
+        None => format!("[MCP {}]", t.server),
+    };
     ToolSpec {
         name: t.qualified_name.clone(),
-        description: format!("[MCP {}] {desc}", t.server),
+        description: format!("{tag} {desc}"),
         parameters: t.sanitized_schema.clone(),
     }
 }
 
-/// Should MCP tools be loaded lazily (via `search_tools`)?
-pub fn lazy_mcp(engine: &Engine, s: &Settings, handle: Option<&ModelHandle>) -> bool {
+/// The MCP tools a thread may see.
+pub struct McpView {
+    /// Enabled tools of always-on servers and of on-demand servers loaded into the thread.
+    pub tools: Vec<odex_mcp_client::McpTool>,
+    pub scopes: std::collections::BTreeMap<String, Scope>,
+    /// On-demand servers with tools that are not loaded into the thread (sorted).
+    pub dormant: Vec<String>,
+    /// On-demand servers loaded into the thread (sorted).
+    pub loaded: Vec<String>,
+}
+
+/// Split the MCP tools into what this thread sees and what stays out until its task matches a
+/// server's scope. Without a thread (`rt` is `None`) only always-on servers are visible.
+pub fn mcp_view(engine: &Engine, rt: Option<&ThreadRt>) -> McpView {
+    let scopes = engine.ext.mcp.scopes();
+    let active = rt.map(|r| r.active_mcp_servers.lock().unwrap().clone()).unwrap_or_default();
+    let mut tools = Vec::new();
+    let mut dormant: Vec<String> = Vec::new();
+    let mut loaded: Vec<String> = Vec::new();
+    for t in engine.ext.mcp.tools().into_iter().filter(|t| t.enabled) {
+        let on_demand = scopes.get(&t.server).is_some_and(|s| s.on_demand);
+        if !on_demand {
+            tools.push(t);
+        } else if active.contains(&t.server) {
+            if !loaded.contains(&t.server) {
+                loaded.push(t.server.clone());
+            }
+            tools.push(t);
+        } else if !dormant.contains(&t.server) {
+            dormant.push(t.server.clone());
+        }
+    }
+    dormant.sort();
+    loaded.sort();
+    McpView { tools, scopes, dormant, loaded }
+}
+
+/// Should these MCP tools be loaded lazily (one by one, via `search_tools`)?
+fn lazy_mcp(tools: &[odex_mcp_client::McpTool], s: &Settings, handle: Option<&ModelHandle>) -> bool {
     match s.mcp_lazy_tools.as_str() {
         "always" => true,
         "never" => false,
         _ => {
             let window = handle.map(|h| h.context_window).unwrap_or(32768);
             let est = odex_llm::tokens::TokenEstimator::default();
-            let specs: Vec<ToolSpec> = engine.ext.mcp.tools().iter().filter(|t| t.enabled).map(mcp_tool_spec).collect();
+            let specs: Vec<ToolSpec> = tools.iter().map(|t| mcp_tool_spec(t, None)).collect();
             est.tools(&specs) as f64 > window as f64 * s.context.mcp_tool_budget_ratio
         }
     }
+}
+
+/// Is this thread loading its visible MCP tools lazily (for the context view)?
+pub fn mcp_lazy_for_thread(engine: &Engine, rt: &ThreadRt, s: &Settings, handle: Option<&ModelHandle>) -> bool {
+    let view = mcp_view(engine, Some(rt));
+    !view.tools.is_empty() && lazy_mcp(&view.tools, s, handle)
 }
 
 pub fn extra_tools(
@@ -255,20 +325,22 @@ pub fn extra_tools(
     handle: Option<&ModelHandle>,
 ) -> Vec<ToolSpec> {
     let mut v = Vec::new();
-    let mcp_tools: Vec<odex_mcp_client::McpTool> = engine.ext.mcp.tools().into_iter().filter(|t| t.enabled).collect();
-    if !mcp_tools.is_empty() {
-        if lazy_mcp(engine, s, handle) {
+    let view = mcp_view(engine, Some(rt));
+    if !view.tools.is_empty() || !view.dormant.is_empty() {
+        let lazy = !view.tools.is_empty() && lazy_mcp(&view.tools, s, handle);
+        // `search_tools` is how the model reaches a tool that is not in the request: one of a
+        // server that is not loaded into this thread, or (lazy loading) any tool not used yet
+        if lazy || !view.dormant.is_empty() {
             v.push(odex_tools::specs::search_tools());
-            let active = rt.active_mcp_tools.lock().unwrap().clone();
-            let mut act: Vec<&odex_mcp_client::McpTool> =
-                mcp_tools.iter().filter(|m| active.contains(&m.qualified_name)).collect();
-            act.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
-            v.extend(act.into_iter().map(mcp_tool_spec));
-        } else {
-            let mut all = mcp_tools.clone();
-            all.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
-            v.extend(all.iter().map(mcp_tool_spec));
         }
+        let mut shown: Vec<&odex_mcp_client::McpTool> = if lazy {
+            let active = rt.active_mcp_tools.lock().unwrap().clone();
+            view.tools.iter().filter(|m| active.contains(&m.qualified_name)).collect()
+        } else {
+            view.tools.iter().collect()
+        };
+        shown.sort_by(|a, b| a.qualified_name.cmp(&b.qualified_name));
+        v.extend(shown.into_iter().map(|m| mcp_tool_spec(m, view.scopes.get(&m.server))));
     }
     if s.computer_use.enabled && t.kind != ThreadKind::Subagent {
         v.extend(computer_specs());
@@ -277,6 +349,124 @@ pub fn extra_tools(
         v.extend(browser_specs(s.browser.developer_mode));
     }
     v
+}
+
+/// Load on-demand MCP servers whose scope this turn's input matches: a keyword or the server's
+/// name in the text, one of its resources attached, a telltale file in the working folder. On
+/// the first turn after a thread was loaded from disk, servers it used before come back too.
+/// Returns what was loaded and why (for a notice in the thread).
+pub fn activate_mcp_for_input(
+    engine: &Engine,
+    rt: &ThreadRt,
+    t: &Thread,
+    text: &str,
+    inputs: &[UserInput],
+) -> Vec<(String, String)> {
+    let view = mcp_view(engine, Some(rt));
+    if view.dormant.is_empty() {
+        return vec![];
+    }
+    let used_before: std::collections::HashSet<String> = rt
+        .turns
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|turn| turn.items.iter())
+        .filter_map(|i| match i {
+            ThreadItem::McpToolCall { server, .. } => Some(server.clone()),
+            _ => None,
+        })
+        .collect();
+    let original = rt.original_task.lock().unwrap().clone().unwrap_or_default();
+    let parent_active = t
+        .parent_thread_id
+        .as_deref()
+        .and_then(|id| engine.loaded(id))
+        .map(|p| p.active_mcp_servers.lock().unwrap().clone())
+        .unwrap_or_default();
+    let cwd = std::path::Path::new(&t.cwd);
+    // a plugin's slash command or skill, used in this message, brings the plugin's own servers along
+    let mut by_plugin: Vec<(String, String)> = Vec::new();
+    if let Some((plugin, cmd, _)) = crate::plugins::command_for_text(engine, text) {
+        for server in crate::plugins::server_names(engine, &plugin) {
+            by_plugin.push((server, format!("/{} belongs to its plugin", cmd.name)));
+        }
+    }
+    let mentioned: Vec<&String> = inputs
+        .iter()
+        .filter_map(|i| match i {
+            UserInput::Skill { name } => Some(name),
+            _ => None,
+        })
+        .collect();
+    if !mentioned.is_empty() {
+        let skills = crate::skills::list(engine, Some(&engine.thread_root(t)), &engine.thread_settings(t));
+        for s in skills.iter().filter(|s| mentioned.iter().any(|m| m.eq_ignore_ascii_case(&s.name))) {
+            for server in s.plugin.as_deref().map(|p| crate::plugins::server_names(engine, p)).unwrap_or_default() {
+                by_plugin.push((server, format!("the {} skill belongs to its plugin", s.name)));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for name in &view.dormant {
+        let Some(scope) = view.scopes.get(name) else { continue };
+        let attached = inputs.iter().any(|i| matches!(i, UserInput::McpResource { server, .. } if server == name));
+        let reason = if attached {
+            Some("one of its resources is attached".to_string())
+        } else if let Some((_, why)) = by_plugin.iter().find(|(server, _)| server == name) {
+            Some(why.clone())
+        } else if let Some(k) = odex_mcp_client::scope::text_match(scope, name, text) {
+            Some(format!("the message mentions \u{201c}{k}\u{201d}"))
+        } else if used_before.contains(name) {
+            Some("this thread used it before".to_string())
+        } else if parent_active.contains(name) {
+            Some("the parent thread uses it".to_string())
+        } else if let Some(k) = odex_mcp_client::scope::text_match(scope, name, &original) {
+            Some(format!("the thread's task mentions \u{201c}{k}\u{201d}"))
+        } else {
+            odex_mcp_client::scope::files_match(scope, cwd).map(|f| format!("the project folder has {f}"))
+        };
+        if let Some(r) = reason {
+            out.push((name.clone(), r));
+        }
+    }
+    if !out.is_empty() {
+        let mut active = rt.active_mcp_servers.lock().unwrap();
+        for (name, _) in &out {
+            active.insert(name.clone());
+        }
+    }
+    out
+}
+
+/// The system-prompt section about MCP: the rule that a server's tools are for its own job, what
+/// each scoped server is for and whether it is loaded, then the instructions of the servers
+/// whose tools this thread can see. Sorted by server name so the prefix stays stable.
+pub fn mcp_prompt_block(engine: &Engine, rt: Option<&ThreadRt>) -> String {
+    let view = mcp_view(engine, rt);
+    if view.tools.is_empty() && view.dormant.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "\n# MCP servers\nTools named mcp__<server>__<tool> come from external servers. Each server does one job. \
+         Use a server's tools only when the user's task is about that job. For everything else (reading and editing files, \
+         running commands, answering questions) use the built-in tools, and never call an MCP tool just because it is available.\n",
+    );
+    for (name, scope) in &view.scopes {
+        let Some(purpose) = scope.purpose.as_deref() else { continue };
+        if view.dormant.contains(name) {
+            out.push_str(&format!(
+                "- {name}: {purpose}. Not loaded. Only if the task is about this, call search_tools with the query \"{name}\" to load its tools.\n"
+            ));
+        } else if view.tools.iter().any(|t| &t.server == name) {
+            out.push_str(&format!("- {name}: {purpose}. Loaded; use it for that work only.\n"));
+        }
+    }
+    let visible: std::collections::HashSet<&str> = view.tools.iter().map(|t| t.server.as_str()).collect();
+    let instructions: Vec<(String, String)> =
+        engine.ext.mcp.instructions().into_iter().filter(|(name, _)| visible.contains(name.as_str())).collect();
+    out.push_str(&crate::engine::mcp_instructions_block(instructions));
+    out
 }
 
 pub fn is_read_only_extra(name: &str) -> bool {
@@ -319,7 +509,7 @@ pub async fn run_extra_tool(
 ) -> Option<ToolOutcome> {
     let name = call.name.as_str();
     if name == "search_tools" {
-        return Some(search_tools(engine, rt, call, args, summary));
+        return Some(search_tools(engine, rt, tctx, call, args, summary));
     }
     if name.starts_with("mcp__") {
         return Some(mcp_call(engine, rt, tctx, call, args, summary).await);
@@ -333,31 +523,108 @@ pub async fn run_extra_tool(
     None
 }
 
-fn search_tools(engine: &Engine, rt: &ThreadRt, call: &ToolCall, args: &Value, summary: &str) -> ToolOutcome {
-    let q = args["query"].as_str().unwrap_or("").to_lowercase();
+fn search_tools(
+    engine: &Engine,
+    rt: &ThreadRt,
+    tctx: &TurnCtx,
+    call: &ToolCall,
+    args: &Value,
+    summary: &str,
+) -> ToolOutcome {
+    let q = args["query"].as_str().unwrap_or("").trim().to_lowercase();
     let terms: Vec<&str> = q.split_whitespace().collect();
-    let mut scored: Vec<(usize, odex_mcp_client::McpTool)> = engine
-        .ext
-        .mcp
-        .tools()
-        .into_iter()
-        .filter(|t| t.enabled)
-        .map(|t| {
-            let hay = format!("{} {} {}", t.name, t.server, t.description.clone().unwrap_or_default()).to_lowercase();
-            let score = terms.iter().filter(|w| hay.contains(*w)).count() * 10 + if hay.contains(&q) { 5 } else { 0 };
-            (score, t)
+    let view = mcp_view(engine, Some(rt));
+    let mut text = String::new();
+
+    // 1. servers that are not loaded into this thread: load the ones the query is about
+    let all: Vec<odex_mcp_client::McpTool> = engine.ext.mcp.tools().into_iter().filter(|t| t.enabled).collect();
+    let tool_score = |t: &odex_mcp_client::McpTool| -> usize {
+        let hay = format!("{} {} {}", t.name, t.server, t.description.clone().unwrap_or_default()).to_lowercase();
+        terms.iter().filter(|w| hay.contains(*w)).count() * 10 + if !q.is_empty() && hay.contains(&q) { 5 } else { 0 }
+    };
+    let mut wake: Vec<(usize, String)> = view
+        .dormant
+        .iter()
+        .filter_map(|name| {
+            let scope = view.scopes.get(name)?;
+            let by_scope = odex_mcp_client::scope::query_score(scope, name, &q);
+            // a query that only matches a tool's text must match it well (every word)
+            let by_tool = all
+                .iter()
+                .filter(|t| &t.server == name)
+                .map(&tool_score)
+                .max()
+                .filter(|s| !terms.is_empty() && *s >= terms.len() * 10)
+                .unwrap_or(0);
+            let score = by_scope.max(by_tool);
+            (score > 0).then(|| (score, name.clone()))
         })
-        .filter(|(s, _)| *s > 0)
         .collect();
-    scored.sort_by_key(|x| std::cmp::Reverse(x.0));
-    let top: Vec<odex_mcp_client::McpTool> = scored.into_iter().take(8).map(|(_, t)| t).collect();
-    if top.is_empty() {
-        return outcome(call, summary, format!("No MCP tools match `{q}`."), true);
+    wake.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let woken: Vec<String> = wake.into_iter().map(|(_, n)| n).collect();
+    if !woken.is_empty() {
+        let mut active = rt.active_mcp_servers.lock().unwrap();
+        for n in &woken {
+            active.insert(n.clone());
+        }
     }
-    let mut active = rt.active_mcp_tools.lock().unwrap();
-    let mut text = String::from("These tools are now available (call them directly on your next step):\n");
+    let view = if woken.is_empty() { view } else { mcp_view(engine, Some(rt)) };
+    let lazy = !view.tools.is_empty() && lazy_mcp(&view.tools, &tctx.settings, Some(&tctx.model));
+    for name in &woken {
+        let tools: Vec<&odex_mcp_client::McpTool> = view.tools.iter().filter(|t| &t.server == name).collect();
+        let purpose = view.scopes.get(name).and_then(|s| s.purpose.clone());
+        text.push_str(&format!("Loaded the {name} server ({} tools)", tools.len()));
+        if let Some(p) = purpose {
+            text.push_str(&format!(". It is for: {p}. Use it for that work only"));
+        }
+        text.push_str(".\n");
+        if !lazy {
+            text.push_str("Its tools are callable from your next step:\n");
+            for t in tools.iter().take(40) {
+                text.push_str(&format!(
+                    "- {}: {}\n",
+                    t.qualified_name,
+                    t.description.clone().unwrap_or_default().chars().take(120).collect::<String>().replace('\n', " ")
+                ));
+            }
+            if tools.len() > 40 {
+                text.push_str(&format!("- … and {} more\n", tools.len() - 40));
+            }
+        }
+    }
+    if !woken.is_empty() && !lazy {
+        return outcome(call, summary, text, true);
+    }
+
+    // 2. tools of the servers this thread can see (lazy loading: they become callable one by one)
+    let mut scored: Vec<(usize, &odex_mcp_client::McpTool)> =
+        view.tools.iter().map(|t| (tool_score(t), t)).filter(|(s, _)| *s > 0).collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.qualified_name.cmp(&b.1.qualified_name)));
+    let mut top: Vec<&odex_mcp_client::McpTool> = scored.into_iter().take(8).map(|(_, t)| t).collect();
+    if top.is_empty() && !woken.is_empty() {
+        // the query named the server, not a tool: start with its first tools
+        top = view.tools.iter().filter(|t| woken.contains(&t.server)).take(8).collect();
+    }
+    if top.is_empty() {
+        let mut msg = format!("No MCP tools match `{q}`.");
+        if !view.dormant.is_empty() {
+            msg.push_str(&format!(
+                " Servers that are not loaded: {}. Search for a server's name to load it, and only when the task is about what it is for.",
+                view.dormant.join(", ")
+            ));
+        }
+        return outcome(call, summary, msg, true);
+    }
+    if lazy {
+        let mut active = rt.active_mcp_tools.lock().unwrap();
+        text.push_str("These tools are now available (call them directly on your next step):\n");
+        for t in &top {
+            active.insert(t.qualified_name.clone());
+        }
+    } else {
+        text.push_str("These tools match and are already available:\n");
+    }
     for t in &top {
-        active.insert(t.qualified_name.clone());
         text.push_str(&format!(
             "- {}: {}\n",
             t.qualified_name,

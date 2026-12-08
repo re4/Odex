@@ -5,6 +5,7 @@ pub mod edit;
 pub mod home;
 pub mod presets;
 pub mod resolved;
+pub mod thinking;
 
 use std::path::{Path, PathBuf};
 

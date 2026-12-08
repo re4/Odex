@@ -452,6 +452,11 @@ export function ThreadView() {
         </span>
         {t.kind === 'side' && <span className="badge">side chat</span>}
         {t.kind === 'subagent' && <span className="badge">subagent</span>}
+        {t.kind === 'assistant' && (
+          <button className="badge accent" style={{ cursor: 'pointer' }} title="Back to the assistant page" onClick={() => A.openAssistant()}>
+            assistant
+          </button>
+        )}
         {t.worktree && (
           <span className="badge accent" title={t.worktree.path}>
             <GitBranch size={11} style={{ marginRight: 3 }} /> {t.worktree.branch}

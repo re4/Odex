@@ -244,14 +244,21 @@ impl Engine {
             Some(pid) => Some(self.project(pid)?),
             None => None,
         };
-        let cwd =
-            p.cwd.clone().or_else(|| project.as_ref().map(|pr| pr.primary_folder().to_string())).unwrap_or_else(|| {
-                dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).to_string_lossy().to_string()
-            });
+        let kind = p.kind.unwrap_or_default();
+        // the assistant works in its own folder unless it was sent somewhere else
+        let assistant_home = (kind == ThreadKind::Assistant && project.is_none())
+            .then(|| crate::assistant::workspace(self).to_string_lossy().to_string());
+        let cwd = p
+            .cwd
+            .clone()
+            .or_else(|| project.as_ref().map(|pr| pr.primary_folder().to_string()))
+            .or(assistant_home)
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).to_string_lossy().to_string());
         let settings = self.settings_for(Some(Path::new(&cwd)));
         let id = new_id("th");
         let now = now_ms();
-        let kind = p.kind.unwrap_or_default();
+        // risky steps of the assistant ask first, whatever the default for coding threads is
+        let default_mode = if kind == ThreadKind::Assistant { PermissionMode::Auto } else { settings.permission_mode };
         let thread = Thread {
             id: id.clone(),
             name: p.name.clone(),
@@ -263,7 +270,7 @@ impl Engine {
             branch: None,
             model: p.model.clone(),
             effort: p.effort.or(settings.reasoning_effort),
-            permission_mode: p.permission_mode.unwrap_or(settings.permission_mode),
+            permission_mode: p.permission_mode.unwrap_or(default_mode),
             created_at: now,
             updated_at: now,
             archived: false,
@@ -366,6 +373,9 @@ impl Engine {
             }
         }
         roots.extend(s.sandbox.writable_roots.iter().cloned());
+        if crate::assistant::is_assistant(t) {
+            roots.extend(crate::assistant::profile(self).folders.iter().map(PathBuf::from));
+        }
         roots.push(self.sandbox_temp());
         let mut out: Vec<PathBuf> = Vec::new();
         for r in roots {
@@ -443,7 +453,7 @@ impl Engine {
                 extra.push_str(&format!("- {}: {} ({})\n", sk.name, sk.description, sk.path));
             }
         }
-        extra.push_str(&mcp_instructions_block(self.ext.mcp.instructions()));
+        extra.push_str(&crate::extensions::mcp_prompt_block(self, self.loaded(&t.id).as_deref()));
         match mode {
             TurnMode::Plan => {
                 extra.push('\n');
@@ -456,6 +466,16 @@ impl Engine {
                 extra.push('\n');
             }
             TurnMode::Default => {}
+        }
+        if crate::assistant::is_assistant(t) {
+            // the assistant has its own instructions and memory; coding rules (AGENTS.md) are not for it
+            extra.push_str(&crate::assistant::prompt_context(self));
+            return SystemParts {
+                base: crate::assistant::base_prompt(self),
+                extra,
+                agents_md: Default::default(),
+                memories: String::new(),
+            };
         }
         let base = if small { prompt::BASE_PROMPT_COMPACT } else { prompt::BASE_PROMPT };
         SystemParts { base: base.to_string(), extra, agents_md, memories: crate::skills::memories_block(self, t, s) }
@@ -533,7 +553,7 @@ impl Engine {
             breakdown,
             compactions: ctx.compactions.clone(),
             prunes: ctx.prunes,
-            lazy_tools: false,
+            lazy_tools: crate::extensions::mcp_lazy_for_thread(self, rt, &s, handle.as_ref()),
         }
     }
 

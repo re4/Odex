@@ -67,6 +67,33 @@ max_image_px = 1600
 tool_call_format = "hermes"
 capabilities = { tools = true, vision = true, parallel_tools = true, reasoning = false }
 
+[presets.qwen4]
+display_name = "Qwen4"
+family = "qwen4"
+match = ["*qwen4*"]
+serve = "vllm serve Qwen/Qwen4-35B-A3B-FP8 --trust-remote-code --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4 --max-model-len auto --enable-prefix-caching"
+notes = "Needs vLLM >= 0.36 (nightly wheel, or the vllm/vllm-openai:qwen4 image). Thinking has four modes through reasoning_effort: none (off), low, high (the model's default) and xhigh. Thinking from earlier turns is sent back (preserve_thinking). 1M native context; vision. Sampling is the vendor's thinking profile; with thinking off the non-thinking profile is sent."
+[presets.qwen4.settings]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+min_p = 0.0
+presence_penalty = 0.0
+repetition_penalty = 1.0
+max_output_tokens = 32768
+tool_profile = "extended"
+reasoning_history = "all"
+default_reasoning_effort = "high"
+chat_template_kwargs = { preserve_thinking = true }
+capabilities = { tools = true, vision = true, parallel_tools = true, reasoning = true }
+[presets.qwen4.settings.reasoning_effort_map]
+none = { reasoning_effort = "none", chat_template_kwargs = { enable_thinking = false }, temperature = 0.7, top_p = 0.8, presence_penalty = 1.5 }
+minimal = { reasoning_effort = "low" }
+low = { reasoning_effort = "low" }
+medium = { reasoning_effort = "high" }
+high = { reasoning_effort = "high" }
+xhigh = { reasoning_effort = "xhigh" }
+
 [presets.qwen3_5]
 display_name = "Qwen3.5 / 3.6"
 family = "qwen3"
@@ -110,6 +137,7 @@ tool_profile = "extended"
 reasoning_history = "current_turn"
 tool_call_format = "hermes"
 capabilities = { tools = true, vision = false, parallel_tools = true, reasoning = true }
+thinking = "always"
 
 [presets.qwen3-instruct]
 display_name = "Qwen3 Instruct (2507 / Next)"
@@ -377,6 +405,7 @@ max_output_tokens = 16384
 tool_profile = "extended"
 reasoning_history = "all"
 capabilities = { tools = true, vision = true, parallel_tools = true, reasoning = true }
+thinking = "always"
 
 [presets.kimi-k2-thinking]
 display_name = "Kimi-K2 Thinking / K2.5+"
@@ -392,6 +421,7 @@ tool_profile = "extended"
 reasoning_history = "all"
 tool_call_format = "kimi_k2"
 capabilities = { tools = true, vision = false, parallel_tools = true, reasoning = true }
+thinking = "always"
 
 [presets.kimi-k2]
 display_name = "Kimi-K2 Instruct"
@@ -464,6 +494,7 @@ tool_profile = "extended"
 reasoning_history = "all"
 tool_call_format = "minimax_m2"
 capabilities = { tools = true, vision = false, parallel_tools = true, reasoning = true }
+thinking = "always"
 
 [presets.llama4]
 display_name = "Llama 4"
@@ -543,6 +574,7 @@ tool_profile = "extended"
 reasoning_history = "current_turn"
 tool_call_format = "inkling"
 capabilities = { tools = true, vision = true, parallel_tools = true, reasoning = true }
+thinking = "always"
 
 [presets.gemma-4]
 display_name = "Gemma 4"
