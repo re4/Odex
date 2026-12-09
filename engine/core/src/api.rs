@@ -1149,6 +1149,7 @@ pub fn config_read(engine: &Engine) -> ConfigReadResponse {
         active_profile: c.active_profile.clone(),
         profiles: c.user.profiles.keys().cloned().collect(),
         warnings: c.warnings.clone(),
+        default_system_prompt: crate::prompt::BASE_PROMPT.to_string(),
     }
 }
 

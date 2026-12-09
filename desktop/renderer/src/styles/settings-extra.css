@@ -60,6 +60,13 @@
 .sx-prose {
   min-height: 120px;
 }
+/* a long prompt: code font, but wrapped (its lines are paragraphs) */
+.sx-prompt {
+  font-family: var(--font-code);
+  font-size: calc(var(--font-size) - 1px);
+  line-height: 1.5;
+  min-height: 300px;
+}
 
 /* ---------- callouts */
 .sx-callout {

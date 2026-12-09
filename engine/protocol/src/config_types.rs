@@ -31,6 +31,10 @@ pub struct ConfigToml {
     /// Max bytes of AGENTS.md content injected into the prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_doc_max_bytes: Option<u32>,
+    /// Replaces the built-in base instructions of coding threads. The environment,
+    /// AGENTS.md, `custom_instructions`, skills, MCP and memories are still added after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
     /// Extra instructions appended to every system prompt ("Personalization").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_instructions: Option<String>,
@@ -107,6 +111,8 @@ pub struct ProfileToml {
     pub sandbox_mode: Option<SandboxMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_instructions: Option<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

@@ -29,6 +29,7 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 - Image and 3D generation through ComfyUI: pick API-format workflows for the Image generation and 3D generation roles, and the agent gets `generate_image` / `generate_3d`, saving results into the workspace. See [`[comfyui]`](docs/config.md#comfyui).
 - [Presets](presets/models.toml) for popular coding models, each with the exact `vllm serve` flags it needs.
 - Thinking modes per model: Off / On for models with a switch, Off / Low / … / Extra high for models with levels, chosen in the composer (`/thinking`) and set per model in Settings ([docs/config.md](docs/config.md#thinking-modes)).
+- Your own system prompt: replace the built-in base prompt in Settings → Personalization or with `system_prompt`, per profile or project if you like ([docs/config.md](docs/config.md#system-prompt)).
 - **Doctor:** checks an endpoint for streaming, native and parallel tool calls, reasoning parsing, vision, `/tokenize`, prefix caching and structured output, then suggests the missing server flags.
 - A client-side fallback parser for tool calls that arrive as text (Hermes, Qwen3-Coder XML, GLM, Mistral, DeepSeek and DSML, Kimi, Inkling, Gemma, MiniMax, Olmo, Llama JSON, pythonic), JSON argument repair, retries with backoff, and transparent recovery from context-overflow errors.
 

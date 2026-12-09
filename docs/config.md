@@ -80,7 +80,7 @@ Odex merges settings in this order. A later layer wins key by key, and tables me
 4. The project's `.odex/config.toml`, only when the folder is trusted.
 5. Per-thread choices made in the composer: model, reasoning effort and permission mode.
 
-**Project layer restrictions.** A cloned repository must not be able to redirect your endpoints or loosen your sandbox. So these keys in `.odex/config.toml` are ignored: `model_providers`, `sandbox`, `sandbox_mode`, `approval_policy`, `projects`, `profiles`, `profile`, and `permission_mode = "full-access"`. A project can set everything else, for example `model`, `[models]` entries that point at your existing providers, `[context]`, `[mcp_servers]`, `[hooks]` and `custom_instructions`.
+**Project layer restrictions.** A cloned repository must not be able to redirect your endpoints or loosen your sandbox. So these keys in `.odex/config.toml` are ignored: `model_providers`, `sandbox`, `sandbox_mode`, `approval_policy`, `projects`, `profiles`, `profile`, and `permission_mode = "full-access"`. A project can set everything else, for example `model`, `[models]` entries that point at your existing providers, `[context]`, `[mcp_servers]`, `[hooks]`, `system_prompt` and `custom_instructions`.
 
 **Trust.** When you open a folder for the first time, the app asks whether to trust it. The answer is stored in the user config under `[projects]`. A folder inherits the trust of its closest configured ancestor. An untrusted project ignores its `.odex/` directory entirely: config, hooks, skills, actions and environments. Hooks need their own trust review even in trusted projects (see [`[hooks]`](#hooks)).
 
@@ -97,6 +97,7 @@ Odex merges settings in this order. A later layer wins key by key, and tables me
 | `approval_policy` | `"untrusted"` \| `"on-failure"` \| `"on-request"` \| `"never"` | `"on-request"` | Refines `permission_mode = "auto"`. `untrusted`: ask before any command that isn't a known-safe read. `on-failure`: run everything in the sandbox and ask only to retry a command the sandbox blocked. `on-request`: ask when the agent requests escalation or network access. `never`: never ask; anything needing approval is refused back to the agent. Read-only and full access ignore it. Command rules marked `prompt` still ask (except under `never`, where they are refused). |
 | `reasoning_effort` | `"none"` \| `"minimal"` \| `"low"` \| `"medium"` \| `"high"` \| `"xhigh"` | the model's `default_reasoning_effort` | Default effort for new threads. It only has an effect when the model's `reasoning_effort_map` has an entry for the level. |
 | `project_doc_max_bytes` | integer | `32768` | Cap on the AGENTS.md text injected into the prompt (global file plus project root down to the cwd). Small-window models (≤ 8,192 tokens) are capped further, at about 12% of the window. |
+| `system_prompt` | string | the built-in prompt | Replaces the built-in base instructions of coding threads, at every window size (small windows otherwise get a compact prompt). Odex still adds the environment, AGENTS.md, `custom_instructions`, skills, MCP servers and memories after it. Blank or unset means the built-in prompt. The Assistant keeps its own prompt. See [System prompt](#system-prompt). |
 | `custom_instructions` | string | none | Text appended to every system prompt ("Personalization"). |
 | `default_shell` | string | `powershell` on Windows, `zsh` on macOS, else `bash` | Shell for the agent's `shell` tool: `powershell`, `pwsh`, `cmd`, `bash`, `zsh` or `sh`. |
 | `worktrees_dir` | path | `~/.odex/worktrees` | Root directory for thread worktrees. |
@@ -109,6 +110,26 @@ permission_mode = "auto"
 reasoning_effort = "medium"
 custom_instructions = "Prefer small, reviewable commits. Use pnpm, never npm."
 ```
+
+### System prompt
+
+Every coding thread starts with a base prompt that tells the model how to work with Odex's tools. `system_prompt` replaces it with your own text. Use `custom_instructions` when you only want to add to it.
+
+```toml
+system_prompt = """
+You are a careful pair programmer working in the user's project through tools.
+
+- Read the code before you change it, and run the tests after.
+- Use update_plan for tasks with several steps.
+- Finish with a short summary of what changed and how you checked it.
+"""
+```
+
+- Settings → Personalization → **System prompt** shows the built-in prompt, so you can start from it. **Use built-in** removes your override.
+- Only the base is replaced. The environment, AGENTS.md, custom instructions, the skills list, MCP server notes, memories and the `/plan` and `/review` instructions are still added after it.
+- The built-in prompt explains things your own prompt may still need: `update_plan`, running a blocked command again with `escalated=true`, and `recall` / `read_output` after a compaction.
+- It can be set per profile and in a trusted project's `.odex/config.toml`. A change applies from each thread's next turn.
+- Keep it short for small models: unlike the built-in prompt, it is not swapped for a compact one on windows of 8,192 tokens or less.
 
 ---
 
@@ -571,7 +592,7 @@ Skills live in `~/.odex/skills/<name>/SKILL.md` and in a trusted project's `.ode
 
 A profile overrides a subset of settings. Select it with `profile = "<name>"` or `odex-engine --profile <name>`. These keys are allowed:
 
-`model`, `permission_mode`, `approval_policy`, `sandbox_mode`, `reasoning_effort`, `custom_instructions`, `[profiles.<name>.roles]` and `[profiles.<name>.context]`.
+`model`, `permission_mode`, `approval_policy`, `sandbox_mode`, `reasoning_effort`, `system_prompt`, `custom_instructions`, `[profiles.<name>.roles]` and `[profiles.<name>.context]`.
 
 ```toml
 profile = "laptop"

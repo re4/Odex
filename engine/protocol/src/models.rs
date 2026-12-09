@@ -274,6 +274,8 @@ pub struct ConfigReadResponse {
     pub profiles: Vec<String>,
     /// Parse warnings and unknown keys.
     pub warnings: Vec<String>,
+    /// The built-in base prompt of coding threads, which `system_prompt` replaces.
+    pub default_system_prompt: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

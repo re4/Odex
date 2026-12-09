@@ -42,6 +42,16 @@ run tests or builds to verify. Never revert changes you did not make. Use update
 Earlier conversation may be replaced by a [Context summary]: trust it, and use recall(query) or read_output(ref) for exact details. \
 Finish with a short summary of what changed (file paths) and how you verified it.";
 
+/// The built-in base prompt for a context window: the compact one for small
+/// windows. The `system_prompt` setting replaces either.
+pub fn default_base(small_window: bool) -> &'static str {
+    if small_window {
+        BASE_PROMPT_COMPACT
+    } else {
+        BASE_PROMPT
+    }
+}
+
 /// Planning-mode addendum (`/plan`).
 pub const PLAN_MODE: &str = r###"# Planning mode
 You are in planning mode. Explore the codebase with read-only tools only; do not modify files or run commands that change anything. When you understand the task, reply with a plan in Markdown that starts with a "## Plan" heading and contains numbered, concrete steps (files to change and how, tests to run), followed by "## Questions" if anything needs the user's decision. The user will approve or edit the plan before execution starts."###;
