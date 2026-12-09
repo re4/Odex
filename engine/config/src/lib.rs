@@ -45,6 +45,7 @@ pub fn parse_str(text: &str) -> anyhow::Result<(ConfigToml, Vec<String>)> {
             "sandbox_mode",
             "reasoning_effort",
             "project_doc_max_bytes",
+            "system_prompt",
             "custom_instructions",
             "default_shell",
             "worktrees_dir",
@@ -120,6 +121,7 @@ pub fn apply_profile(cfg: &ConfigToml, profile: Option<&str>) -> ConfigToml {
         approval_policy: p.approval_policy,
         sandbox_mode: p.sandbox_mode,
         reasoning_effort: p.reasoning_effort,
+        system_prompt: p.system_prompt.clone(),
         custom_instructions: p.custom_instructions.clone(),
         roles: p.roles.clone(),
         context: p.context.clone(),
@@ -290,6 +292,35 @@ utility = "u"
         assert_eq!(eff.roles.get("utility").map(|s| s.as_str()), Some("u"));
         let none = apply_profile(&cfg, Some("missing"));
         assert_eq!(none.model.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn system_prompt_layers_and_resolves() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = OdexHome::at(dir.path().join("home"));
+        home.ensure().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(proj.join(".odex")).unwrap();
+        std::fs::write(proj.join(".odex").join("config.toml"), "system_prompt = \"project prompt\"\n").unwrap();
+        std::fs::write(
+            home.config_path(),
+            format!(
+                "system_prompt = \"\"\"\n  user prompt\nline two\n\"\"\"\n[profiles.terse]\nsystem_prompt = \"profile prompt\"\n[profiles.blank]\nsystem_prompt = \"  \"\n[projects.'{}']\ntrust_level = \"trusted\"\n",
+                proj.display()
+            ),
+        )
+        .unwrap();
+        // no warning for the key, and the user's text is trimmed
+        let stack = ConfigStack::load(&home, None).unwrap();
+        assert!(stack.warnings.is_empty(), "{:?}", stack.warnings);
+        assert_eq!(stack.resolve(None).system_prompt.as_deref(), Some("user prompt\nline two"));
+        // a trusted project replaces it; so does the active profile
+        assert_eq!(stack.resolve(Some(&proj)).system_prompt.as_deref(), Some("project prompt"));
+        let terse = ConfigStack::load(&home, Some("terse")).unwrap();
+        assert_eq!(terse.resolve(None).system_prompt.as_deref(), Some("profile prompt"));
+        // a blank value means "use the built-in prompt"
+        let blank = ConfigStack::load(&home, Some("blank")).unwrap();
+        assert_eq!(blank.resolve(None).system_prompt, None);
     }
 
     #[test]

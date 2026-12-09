@@ -16,4 +16,8 @@ effective: ConfigToml, activeProfile?: string | null, profiles: Array<string>,
 /**
  * Parse warnings and unknown keys.
  */
-warnings: Array<string>, };
+warnings: Array<string>, 
+/**
+ * The built-in base prompt of coding threads, which `system_prompt` replaces.
+ */
+defaultSystemPrompt: string, };

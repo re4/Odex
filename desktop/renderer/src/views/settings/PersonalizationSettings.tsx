@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
-import { ExternalLink, FolderOpen, RotateCcw, Save } from 'lucide-react'
+import { ExternalLink, FolderOpen, RotateCcw, Save, Undo2 } from 'lucide-react'
+import type { ConfigEdit, ConfigReadResponse } from '@shared/index'
 import { toast } from '@/lib/rpc'
-import { openSettings } from '@/lib/actions'
+import { confirmDialog, openSettings } from '@/lib/actions'
 import { Row } from '@/views/settings/GeneralSettings'
 import { Callout, NumberField, SaveState, Section, joinPath, readText, useOdexHome, useAutosave, useEngineConfig } from '@/views/settings/ConfigSettings'
 
@@ -27,6 +28,91 @@ function CustomInstructions({ initial, save }: { initial: string; save: (v: stri
         <SaveState state={auto.state} />
       </div>
     </>
+  )
+}
+
+/**
+ * The base prompt of coding threads. Shows the built-in text until the user saves
+ * their own (`system_prompt`); saved explicitly, because threads pick it up on their next turn.
+ */
+function SystemPrompt({ cfg, write }: { cfg: ConfigReadResponse; write: (edits: ConfigEdit[]) => Promise<boolean> }) {
+  const builtin = cfg.defaultSystemPrompt
+  const custom = !!cfg.user.system_prompt?.trim()
+  const [saved, setSaved] = useState(custom ? (cfg.user.system_prompt ?? '') : builtin)
+  const [text, setText] = useState(saved)
+  const [busy, setBusy] = useState(false)
+  const dirty = text !== saved
+  const profile = cfg.activeProfile ? cfg.user.profiles[cfg.activeProfile] : undefined
+
+  const store = async (value: string | null, done: string) => {
+    setBusy(true)
+    const ok = await write([{ keyPath: 'system_prompt', value }])
+    setBusy(false)
+    if (!ok) return
+    setSaved(value ?? builtin)
+    setText(value ?? builtin)
+    toast(done, 'success')
+  }
+  // saving the built-in text (or nothing) means "no override"
+  const save = () => {
+    const own = text.trim() !== '' && text.trim() !== builtin.trim()
+    return store(own ? text : null, own ? 'System prompt saved' : 'Using the built-in system prompt')
+  }
+  const backToBuiltin = async () => {
+    if (!(await confirmDialog('Use the built-in system prompt?', 'This removes your custom system prompt from config.toml.', 'Use built-in', true))) return
+    await store(null, 'Using the built-in system prompt')
+  }
+
+  return (
+    <Section
+      title="System prompt"
+      desc="The base instructions every coding thread starts with. Edit and save to replace the built-in prompt. Odex still adds the environment, AGENTS.md, your custom instructions, skills, MCP servers and memories after it."
+      actions={
+        <>
+          <SaveState state={dirty ? 'dirty' : 'idle'} />
+          <span className={`badge ${custom ? 'accent' : ''}`} role="status" aria-label="System prompt in use">
+            {custom ? 'Custom' : 'Built-in'}
+          </span>
+          <button className="btn btn-sm" disabled={!custom || busy} title="Remove your prompt and go back to the built-in one" onClick={() => void backToBuiltin()}>
+            <Undo2 size={13} /> Use built-in
+          </button>
+          <button className="btn btn-sm" disabled={!dirty || busy} aria-label="Revert system prompt" onClick={() => setText(saved)}>
+            <RotateCcw size={13} /> Revert
+          </button>
+          <button className="btn btn-sm btn-primary" disabled={!dirty || busy} aria-label="Save system prompt" onClick={() => void save()}>
+            <Save size={13} /> Save
+          </button>
+        </>
+      }
+    >
+      {profile?.system_prompt?.trim() && (
+        <div style={{ marginBottom: 8 }}>
+          <Callout kind="warning">
+            The active profile <b>{cfg.activeProfile}</b> sets its own system prompt, which replaces this one while it is active.
+          </Callout>
+        </div>
+      )}
+      <textarea
+        className="textarea sx-prompt"
+        spellCheck={false}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+            e.preventDefault()
+            if (dirty && !busy) void save()
+          }
+        }}
+        aria-label="System prompt"
+      />
+      <div className="row xs subtle" style={{ marginTop: 4 }}>
+        <span className="grow">{text.length.toLocaleString()} characters</span>
+        <span>Applies from each thread&apos;s next turn</span>
+      </div>
+      <p className="sx-desc" style={{ margin: '8px 0 0' }}>
+        The built-in prompt tells the model how to use Odex&apos;s tools (plans, escalated commands, recall after a compaction), so keep the parts your model needs. Small-window models get your prompt as it is, not a compact version. The Assistant has its own prompt.
+      </p>
+    </Section>
   )
 }
 
@@ -134,6 +220,8 @@ export function PersonalizationSettings() {
         )}
         <CustomInstructions initial={cfg.user.custom_instructions ?? ''} save={saveInstructions} />
       </Section>
+
+      <SystemPrompt cfg={cfg} write={write} />
 
       <GlobalAgentsMd />
 

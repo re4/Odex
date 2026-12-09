@@ -390,6 +390,8 @@ pub struct Settings {
     pub permission_mode: PermissionMode,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub project_doc_max_bytes: usize,
+    /// Replacement for the built-in base prompt (trimmed; `None` when unset or blank).
+    pub system_prompt: Option<String>,
     pub custom_instructions: Option<String>,
     pub default_shell: String,
     pub worktrees_dir: PathBuf,
@@ -473,6 +475,7 @@ impl Settings {
             permission_mode,
             reasoning_effort: cfg.reasoning_effort,
             project_doc_max_bytes: cfg.project_doc_max_bytes.unwrap_or(32 * 1024) as usize,
+            system_prompt: cfg.system_prompt.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
             custom_instructions: cfg.custom_instructions.clone().filter(|s| !s.trim().is_empty()),
             default_shell: cfg.default_shell.clone().unwrap_or_else(default_shell),
             worktrees_dir: cfg

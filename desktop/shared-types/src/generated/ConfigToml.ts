@@ -37,6 +37,11 @@ profile?: string | null, permission_mode?: PermissionMode | null, approval_polic
  */
 project_doc_max_bytes?: number | null, 
 /**
+ * Replaces the built-in base instructions of coding threads. The environment,
+ * AGENTS.md, `custom_instructions`, skills, MCP and memories are still added after it.
+ */
+system_prompt?: string | null, 
+/**
  * Extra instructions appended to every system prompt ("Personalization").
  */
 custom_instructions?: string | null, 

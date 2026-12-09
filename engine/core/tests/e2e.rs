@@ -36,6 +36,65 @@ async fn text_turn_streams_and_persists() {
     assert!(usage.totals.input_tokens > 0);
 }
 
+fn set_config(h: &Harness, key: &str, value: serde_json::Value) -> ConfigReadResponse {
+    odex_core::api::config_write(
+        &h.engine,
+        ConfigWriteParams { edits: vec![ConfigEdit { key_path: key.into(), value }], project_path: None },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn system_prompt_setting_replaces_the_base_prompt() {
+    use odex_core::prompt::{BASE_PROMPT, BASE_PROMPT_COMPACT};
+    let h = harness(32768, "").await;
+    h.server.push_all([MockReply::text("one"), MockReply::text("two"), MockReply::text("three")]);
+    let tid = h.thread(PermissionMode::Auto).await;
+    h.run(&tid, "hi").await;
+    let sys = h.server.last_request().unwrap().system_text();
+    assert!(sys.starts_with(BASE_PROMPT), "the built-in prompt is the default: {sys}");
+
+    // the override applies to the next turn of a running thread, and only replaces the base
+    let custom = "You are Marvin, a terse pair programmer.\n\n# Rules\n- Answer in one line.";
+    set_config(&h, "custom_instructions", json!("Use tabs."));
+    let cfg = set_config(&h, "system_prompt", json!(format!("\n{custom}\n\n")));
+    assert_eq!(cfg.default_system_prompt, BASE_PROMPT, "the UI can show what is being replaced");
+    assert_eq!(cfg.effective.system_prompt.as_deref().map(str::trim), Some(custom));
+    let on_disk = std::fs::read_to_string(h.home.path().join("config.toml")).unwrap();
+    assert!(on_disk.contains("# Rules\n- Answer in one line."), "written as a multi-line string: {on_disk}");
+    h.run(&tid, "again").await;
+    let sys = h.server.last_request().unwrap().system_text();
+    assert!(sys.starts_with(&format!("{custom}\n\n")), "{sys}");
+    assert!(!sys.contains("You are Odex"), "{sys}");
+    assert!(sys.contains("# Environment") && sys.contains("# User instructions\nUse tabs."), "{sys}");
+
+    // the assistant keeps its own instructions
+    let assistant = odex_core::api::thread_start(
+        &h.engine,
+        ThreadStartParams { kind: Some(ThreadKind::Assistant), ..Default::default() },
+    )
+    .await
+    .unwrap()
+    .thread;
+    let parts = h.engine.system_parts(&assistant, &h.engine.thread_settings(&assistant), TurnMode::Default);
+    assert!(parts.base.contains("a personal assistant") && !parts.base.contains("Marvin"), "{}", parts.base);
+
+    // removing the key brings the built-in prompt back
+    let cfg = set_config(&h, "system_prompt", serde_json::Value::Null);
+    assert_eq!(cfg.user.system_prompt, None);
+    h.run(&tid, "third").await;
+    assert!(h.server.last_request().unwrap().system_text().starts_with(BASE_PROMPT));
+
+    // small windows: the compact prompt by default, the override when one is set
+    let small = harness(8192, "").await;
+    let tid = small.thread(PermissionMode::Auto).await;
+    let t = small.engine.thread(&tid).unwrap().thread();
+    let base = |h: &Harness| h.engine.system_parts(&t, &h.engine.thread_settings(&t), TurnMode::Default).base;
+    assert_eq!(base(&small), BASE_PROMPT_COMPACT);
+    set_config(&small, "system_prompt", json!(custom));
+    assert_eq!(base(&small), custom);
+}
+
 #[tokio::test]
 async fn tool_loop_writes_file_and_reads_it_back() {
     let h = harness(32768, "").await;

@@ -477,8 +477,12 @@ impl Engine {
                 memories: String::new(),
             };
         }
-        let base = if small { prompt::BASE_PROMPT_COMPACT } else { prompt::BASE_PROMPT };
-        SystemParts { base: base.to_string(), extra, agents_md, memories: crate::skills::memories_block(self, t, s) }
+        // `system_prompt` replaces the built-in base (at every window size); the rest is still added
+        let base = match &s.system_prompt {
+            Some(custom) => custom.clone(),
+            None => prompt::default_base(small).to_string(),
+        };
+        SystemParts { base, extra, agents_md, memories: crate::skills::memories_block(self, t, s) }
     }
 
     pub fn pinned(&self, rt: &ThreadRt, s: &Settings) -> Pinned {

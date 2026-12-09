@@ -80,6 +80,44 @@ test('personalization: custom instructions and the global AGENTS.md are saved', 
   await expect.poll(() => fs.existsSync(path.join(L.home, 'AGENTS.md')) && fs.readFileSync(path.join(L.home, 'AGENTS.md'), 'utf8')).toBe('# Global rules\n\n- Run the tests before finishing.\n')
 })
 
+test('personalization: the system prompt can be replaced and put back', async () => {
+  const { page } = L
+  await openPanel(page, 'Personalization')
+  const section = page.getByRole('region', { name: 'System prompt', exact: true })
+  const box = section.getByRole('textbox', { name: 'System prompt' })
+  const inUse = section.getByLabel('System prompt in use')
+  const save = section.getByRole('button', { name: 'Save system prompt' })
+  // the built-in prompt is shown until the user saves their own
+  const builtin = (await rpc(page, 'config/read')).defaultSystemPrompt as string
+  expect(builtin).toContain('You are Odex')
+  await expect(box).toHaveValue(builtin)
+  await expect(inUse).toHaveText('Built-in')
+  await expect(save).toBeDisabled()
+
+  // nothing is written until Save; Revert drops the edit
+  await box.fill('half an idea')
+  await section.getByRole('button', { name: 'Revert system prompt' }).click()
+  await expect(box).toHaveValue(builtin)
+  expect(configText()).not.toContain('system_prompt')
+
+  const custom = 'You are Marvin, a terse pair programmer.\n\n# Rules\n- Answer in one line.'
+  await box.fill(custom)
+  await save.click()
+  await expect(inUse).toHaveText('Custom')
+  await expect.poll(async () => (await rpc(page, 'config/read')).effective.system_prompt).toBe(custom)
+  expect(configText()).toContain('system_prompt = """')
+
+  // it survives reopening the panel, and "Use built-in" removes it again (what a turn sends is an engine test)
+  await openPanel(page, 'Context')
+  await openPanel(page, 'Personalization')
+  await expect(box).toHaveValue(custom)
+  await section.getByRole('button', { name: 'Use built-in' }).click()
+  await page.getByRole('dialog', { name: 'Use the built-in system prompt?' }).getByRole('button', { name: 'Use built-in' }).click()
+  await expect(inUse).toHaveText('Built-in')
+  await expect(box).toHaveValue(builtin)
+  await expect.poll(configText).not.toContain('system_prompt')
+})
+
 test('permissions: mode, sandbox options and a rules file', async () => {
   const { page } = L
   await openPanel(page, 'Permissions & sandbox')
