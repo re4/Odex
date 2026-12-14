@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { FolderPlus, MessageSquare, Sparkles } from 'lucide-react'
-import { useApp } from '@/store/app'
+import { useApp, useRemovedServed } from '@/store/app'
 import { call } from '@/lib/rpc'
 import { Composer } from '@/views/Composer'
+import { RemovedModelsBanner } from '@/views/RemovedModelsBanner'
 import { relativeTime } from '@/components/ui'
 import * as A from '@/lib/actions'
 
@@ -55,6 +56,8 @@ export function HomeView() {
   const threads = useApp((s) => s.threads)
   const order = useApp((s) => s.threadOrder)
   const models = useApp((s) => s.models)
+  const providers = useApp((s) => s.providers)
+  const removed = useRemovedServed()
   const engineReady = useApp((s) => s.engine.state === 'ready')
   const project = projects.find((p) => p.id === projectId)
   const starters = useStarterPrompts(project ? project.id : null, engineReady && models.length > 0)
@@ -66,11 +69,21 @@ export function HomeView() {
   return (
     <div className="home">
       <h1>{project ? `What should we build in ${project.name}?` : 'What should we work on?'}</h1>
-      {models.length === 0 && (
+      {models.length === 0 && providers.length === 0 && (
         <div className="banner info" style={{ borderRadius: 'var(--radius)', width: 'min(760px, 100%)' }}>
           <span className="grow">No model endpoint is set up yet.</span>
           <button className="btn btn-sm btn-primary" onClick={() => useApp.getState().setUi({ onboardingOpen: true })}>
             Set up
+          </button>
+        </div>
+      )}
+      {/* an endpoint is set up, so "set up an endpoint" would be wrong: say what is in the way */}
+      {models.length === 0 && providers.length > 0 && removed.length > 0 && <RemovedModelsBanner />}
+      {models.length === 0 && providers.length > 0 && removed.length === 0 && providers.every((p) => p.health !== 'unknown') && (
+        <div className="banner info" style={{ borderRadius: 'var(--radius)', width: 'min(760px, 100%)' }} role="status">
+          <span className="grow">None of your endpoints is serving a model right now.</span>
+          <button className="btn btn-sm" onClick={() => A.openSettings('models')}>
+            Models & endpoints
           </button>
         </div>
       )}

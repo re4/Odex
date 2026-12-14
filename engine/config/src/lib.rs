@@ -35,48 +35,51 @@ pub fn parse_str(text: &str) -> anyhow::Result<(ConfigToml, Vec<String>)> {
     let cfg: ConfigToml = toml::from_str(text)?;
     let mut warnings = Vec::new();
     if let Ok(raw) = text.parse::<toml::Table>() {
-        let known = serde_json::to_value(ConfigToml::default()).ok();
-        let _ = known;
-        const KNOWN: &[&str] = &[
-            "model",
-            "profile",
-            "permission_mode",
-            "approval_policy",
-            "sandbox_mode",
-            "reasoning_effort",
-            "project_doc_max_bytes",
-            "system_prompt",
-            "custom_instructions",
-            "default_shell",
-            "worktrees_dir",
-            "worktrees",
-            "review_instructions",
-            "git",
-            "roles",
-            "model_providers",
-            "models",
-            "context",
-            "sandbox",
-            "mcp_servers",
-            "mcp",
-            "hooks",
-            "computer_use",
-            "browser",
-            "memories",
-            "notifications",
-            "automatic_review",
-            "skills",
-            "features",
-            "profiles",
-            "projects",
-        ];
+        let known = struct_fields::<ConfigToml>();
         for k in raw.keys() {
-            if !KNOWN.contains(&k.as_str()) {
+            if !known.contains(&k.as_str()) {
                 warnings.push(format!("unknown config key `{k}` (ignored)"));
             }
         }
     }
     Ok((cfg, warnings))
+}
+
+/// The field names serde accepts for a struct. `ConfigToml`'s keys come from here, so a new
+/// field is never reported as an unknown key.
+fn struct_fields<'de, T: serde::Deserialize<'de>>() -> &'static [&'static str] {
+    use serde::de::{value::Error, Error as _, Visitor};
+
+    /// A deserializer with no data: it only notes the field list a struct asks for.
+    struct Probe<'a>(&'a mut &'static [&'static str]);
+
+    impl<'de> serde::Deserializer<'de> for Probe<'_> {
+        type Error = Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
+            Err(Error::custom("not a struct"))
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Error> {
+            *self.0 = fields;
+            Err(Error::custom("fields noted"))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+            option unit unit_struct newtype_struct seq tuple tuple_struct map enum identifier
+            ignored_any
+        }
+    }
+
+    let mut fields: &'static [&'static str] = &[];
+    let _ = T::deserialize(Probe(&mut fields));
+    fields
 }
 
 /// Deep-merge `overlay` onto `base` (overlay wins; maps merge recursively).
@@ -266,6 +269,36 @@ compact_at = 0.8
         assert_eq!(cfg.models["qwen"].temperature, Some(0.5));
         assert_eq!(cfg.context.as_ref().unwrap().compact_at, Some(0.8));
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn every_config_key_is_known() {
+        // the key list comes from the struct itself
+        let fields = struct_fields::<ConfigToml>();
+        for key in ["model", "system_prompt", "hidden_models", "comfyui", "projects"] {
+            assert!(fields.contains(&key), "{key} missing from {fields:?}");
+        }
+        // these two used to be reported as unknown although they work
+        let (cfg, warnings) = parse_str(
+            r#"
+hidden_models = ["gpu1:old-model"]
+typo_key = true
+[comfyui]
+url = "http://127.0.0.1:8188"
+[not_a_section]
+x = 1
+"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.hidden_models, vec!["gpu1:old-model".to_string()]);
+        assert_eq!(cfg.comfyui.unwrap().url.as_deref(), Some("http://127.0.0.1:8188"));
+        assert_eq!(
+            warnings,
+            vec![
+                "unknown config key `not_a_section` (ignored)".to_string(),
+                "unknown config key `typo_key` (ignored)".to_string()
+            ]
+        );
     }
 
     #[test]

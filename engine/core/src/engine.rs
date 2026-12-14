@@ -119,9 +119,12 @@ impl Engine {
         self.emitter.read().unwrap().clone()
     }
 
-    pub fn set_secrets(&self, secrets: BTreeMap<String, String>) {
-        self.registry.set_secrets(secrets.clone());
+    /// Replace the in-memory secrets. Returns whether an endpoint's API key changed: the last
+    /// probe of that endpoint is then out of date (see [`Engine::refresh_providers_soon`]).
+    pub fn set_secrets(&self, secrets: BTreeMap<String, String>) -> bool {
+        let changed = self.registry.set_secrets(secrets.clone());
         *self.secrets.write().unwrap() = secrets;
+        changed
     }
 
     /// Reload config from disk (after edits) and push it to the registry.
@@ -395,10 +398,22 @@ impl Engine {
     /// Main model for a thread (thread override → role → first discovered).
     pub fn main_model(&self, t: &Thread) -> EResult<ModelHandle> {
         self.registry.resolve_role(ModelRole::Main, t.model.as_deref()).ok_or_else(|| {
-            EngineError::new(
-                jsonrpc::error_codes::MODEL_UNAVAILABLE,
-                "No model is available. Add a vLLM endpoint in Settings → Models & Endpoints (or set [model_providers] in ~/.odex/config.toml) and make sure it is running.",
-            )
+            // An endpoint that serves only models taken off the list is not a missing endpoint:
+            // say which models, and where they are restored.
+            let removed: Vec<String> = self.registry.hidden_served().into_iter().map(|(_, id)| id).collect();
+            let message = if removed.is_empty() {
+                "No model is available. Add a vLLM endpoint in Settings → Models & Endpoints (or set [model_providers] in ~/.odex/config.toml) and make sure it is running.".to_string()
+            } else {
+                format!(
+                    "No model is available: {} removed from the model list. Restore {} in Settings → Models & Endpoints, under Removed models.",
+                    match removed.as_slice() {
+                        [one] => format!("{one}, the only model your endpoints serve, was"),
+                        many => format!("the models your endpoints serve ({}) were", many.join(", ")),
+                    },
+                    if removed.len() == 1 { "it" } else { "one" },
+                )
+            };
+            EngineError::new(jsonrpc::error_codes::MODEL_UNAVAILABLE, message)
         })
     }
 

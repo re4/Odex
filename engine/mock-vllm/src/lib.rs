@@ -403,7 +403,11 @@ fn max_len(st: &MockState) -> u32 {
         .unwrap_or_else(|| st.cfg.models.first().map(|m| m.max_model_len).unwrap_or(32768))
 }
 
-async fn models(State(st): State<MockState>) -> Json<Value> {
+async fn models(State(st): State<MockState>, headers: axum::http::HeaderMap) -> Response {
+    // `vllm serve --api-key` guards every /v1 route, the model list included
+    if let Some(refused) = unauthorized(&st, &headers) {
+        return refused;
+    }
     let ml = max_len(&st);
     let data: Vec<Value> = st
         .cfg
@@ -415,7 +419,7 @@ async fn models(State(st): State<MockState>) -> Json<Value> {
                    "max_model_len": if i == 0 { ml } else { m.max_model_len }})
         })
         .collect();
-    Json(json!({"object": "list", "data": data}))
+    Json(json!({"object": "list", "data": data})).into_response()
 }
 
 async fn version(State(st): State<MockState>) -> Json<Value> {
@@ -478,17 +482,21 @@ fn vllm_error(status: StatusCode, msg: &str) -> Response {
     (status, Json(body)).into_response()
 }
 
+/// The answer to a request that lacks the configured API key.
+fn unauthorized(st: &MockState, headers: &axum::http::HeaderMap) -> Option<Response> {
+    let key = st.cfg.api_key.as_ref()?;
+    let ok = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v == format!("Bearer {key}"))
+        .unwrap_or(false);
+    (!ok).then(|| (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response())
+}
+
 /// Checks every model endpoint makes first: the API key, then that the model is served.
 fn refuse(st: &MockState, headers: &axum::http::HeaderMap, body: &Value) -> Option<Response> {
-    if let Some(key) = &st.cfg.api_key {
-        let ok = headers
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v == format!("Bearer {key}"))
-            .unwrap_or(false);
-        if !ok {
-            return Some((StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response());
-        }
+    if let Some(refused) = unauthorized(st, headers) {
+        return Some(refused);
     }
     let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("").to_string();
     if !st.cfg.models.iter().any(|m| m.id == model) {

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,10 @@ pub struct ModelsCache {
     /// provider id → model id → cached facts
     #[serde(default)]
     pub providers: BTreeMap<String, BTreeMap<String, CachedModel>>,
+    /// provider id → the base URL those facts were learned from. An id that now names another
+    /// server starts over: what the old server could do says nothing about the new one.
+    #[serde(default)]
+    pub base_urls: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -41,6 +46,8 @@ struct ProviderState {
     version: Option<String>,
     models: Vec<DiscoveredModel>,
     error: Option<String>,
+    /// The probe that found this (see [`ModelRegistry::refresh`]).
+    probe: u64,
 }
 
 /// A resolved model ready to call.
@@ -65,6 +72,8 @@ pub struct ModelRegistry {
     cache: RwLock<ModelsCache>,
     cache_path: Option<PathBuf>,
     secrets: RwLock<BTreeMap<String, String>>,
+    /// Probes started so far: each `refresh` takes the next number.
+    probes: AtomicU64,
     estimators: Mutex<HashMap<String, TokenEstimator>>,
     /// Tokenizers loaded for `tokenizer_path`, by path. An error is a file that failed to load:
     /// it is reported once and not tried again until the settings change.
@@ -90,6 +99,7 @@ impl ModelRegistry {
             cache: RwLock::new(cache),
             cache_path,
             secrets: RwLock::new(BTreeMap::new()),
+            probes: AtomicU64::new(0),
             estimators: Mutex::new(HashMap::new()),
             tokenizers: Mutex::new(HashMap::new()),
         };
@@ -112,12 +122,15 @@ impl ModelRegistry {
         self.tokenizers.lock().unwrap().retain(|_, t| t.is_ok());
     }
 
-    pub fn set_secrets(&self, secrets: BTreeMap<String, String>) {
+    /// Replace the secrets. Returns whether an endpoint's API key changed: what the last probe
+    /// found with the old key (an "unauthorized", say) is then out of date, so `refresh` again.
+    pub fn set_secrets(&self, secrets: BTreeMap<String, String>) -> bool {
         *self.secrets.write().unwrap() = secrets;
-        self.apply_secrets();
+        self.apply_secrets()
     }
 
-    pub fn set_secret(&self, key: &str, value: Option<String>) {
+    /// Set or clear one secret. Returns whether an endpoint's API key changed (see `set_secrets`).
+    pub fn set_secret(&self, key: &str, value: Option<String>) -> bool {
         {
             let mut s = self.secrets.write().unwrap();
             match value {
@@ -129,18 +142,20 @@ impl ModelRegistry {
                 }
             }
         }
-        self.apply_secrets();
+        self.apply_secrets()
     }
 
-    fn apply_secrets(&self) {
+    fn apply_secrets(&self) -> bool {
         let secrets = self.secrets.read().unwrap();
+        let mut changed = false;
         for (id, c) in self.clients.read().unwrap().iter() {
-            if let Some(k) = secrets.get(&secret_key_for_provider(id)) {
-                c.set_api_key(Some(k.clone()));
-            } else {
-                c.set_api_key(c.provider.api_key.clone());
-            }
+            let key = match secrets.get(&secret_key_for_provider(id)) {
+                Some(k) => Some(k.clone()),
+                None => c.provider.api_key.clone(),
+            };
+            changed |= c.set_api_key(key);
         }
+        changed
     }
 
     fn rebuild_clients(&self) {
@@ -153,10 +168,49 @@ impl ModelRegistry {
             let c = keep.unwrap_or_else(|| Arc::new(LlmClient::new(p.clone(), None)));
             next.insert(id.clone(), c);
         }
+        // An endpoint that was removed, switched off or pointed at another server: what its last
+        // probe found (its health, the models it listed) is true of nothing any more.
+        let gone: Vec<String> = clients
+            .iter()
+            .filter(|(id, old)| match next.get(*id) {
+                Some(new) => !new.provider.enabled || new.provider.base_url != old.provider.base_url,
+                None => true,
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        let urls: BTreeMap<String, String> =
+            next.iter().map(|(id, c)| (id.clone(), c.provider.base_url.clone())).collect();
         *clients = next;
         drop(clients);
         drop(settings);
+        if !gone.is_empty() {
+            self.state.write().unwrap().retain(|id, _| !gone.contains(id));
+            // ratios measured on those servers; the others are seeded again from the cache
+            self.estimators.lock().unwrap().clear();
+        }
+        self.reconcile_cache(&urls);
         self.apply_secrets();
+    }
+
+    /// Keep the cache to the endpoints that exist, each as it is now. Entries of a removed
+    /// endpoint go, and so do entries learned from another base URL: an id reused for a different
+    /// server would otherwise inherit that server's context sizes and Doctor findings.
+    fn reconcile_cache(&self, urls: &BTreeMap<String, String>) {
+        let mut cache = self.cache.write().unwrap();
+        let entries = cache.providers.len();
+        cache.providers.retain(|id, _| urls.contains_key(id));
+        for (id, url) in urls {
+            // no URL on record: a cache from before they were recorded, taken as this endpoint's
+            if cache.base_urls.get(id).is_some_and(|known| known != url) {
+                cache.providers.remove(id);
+            }
+        }
+        let changed = cache.providers.len() != entries || cache.base_urls != *urls;
+        cache.base_urls = urls.clone();
+        drop(cache);
+        if changed {
+            self.save_cache();
+        }
     }
 
     pub fn client(&self, provider_id: &str) -> Option<Arc<LlmClient>> {
@@ -168,23 +222,36 @@ impl ModelRegistry {
     }
 
     /// Probe every enabled endpoint in parallel (`/v1/models`, `/health`, `/version`).
+    ///
+    /// Probes overlap (startup, a settings change, the Refresh button) and an answer only says
+    /// what was true of the endpoint and key it was asked with. So an answer is dropped when the
+    /// endpoint was removed or redefined or its key changed while it was on its way (whoever
+    /// changed that probes again), and when a probe started later has already answered.
     pub async fn refresh(&self) {
-        let clients: Vec<(String, Arc<LlmClient>)> = self
+        let probe = self.probes.fetch_add(1, Ordering::SeqCst) + 1;
+        let clients: Vec<(String, Arc<LlmClient>, u64)> = self
             .clients
             .read()
             .unwrap()
             .iter()
             .filter(|(_, c)| c.provider.enabled)
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| (k.clone(), v.clone(), v.key_generation()))
             .collect();
-        let futs = clients.into_iter().map(|(id, c)| async move {
+        let futs = clients.into_iter().map(|(id, c, key)| async move {
             let p = discovery::probe(&c).await;
-            (id, p)
+            (id, c, key, p)
         });
         let results = futures::future::join_all(futs).await;
+        let current = self.clients.read().unwrap().clone();
         let mut state = self.state.write().unwrap();
         let mut cache = self.cache.write().unwrap();
-        for (id, p) in results {
+        for (id, client, key, p) in results {
+            let asked_as_it_is_now =
+                current.get(&id).is_some_and(|c| Arc::ptr_eq(c, &client)) && client.key_generation() == key;
+            let newer_answer_known = state.get(&id).is_some_and(|s| s.probe > probe);
+            if !asked_as_it_is_now || newer_answer_known {
+                continue;
+            }
             let health = if !p.reachable {
                 EndpointHealth::Unreachable
             } else if p.error.is_some() || p.healthy == Some(false) {
@@ -203,7 +270,7 @@ impl ModelRegistry {
             }
             state.insert(
                 id,
-                ProviderState { health: Some(health), version: p.version, models: p.models, error: p.error },
+                ProviderState { health: Some(health), version: p.version, models: p.models, error: p.error, probe },
             );
         }
         drop(state);
@@ -351,19 +418,26 @@ impl ModelRegistry {
         self.default_main().and_then(|k| self.resolve(&k))
     }
 
-    /// Configured main model, else the first discovered chat model.
+    /// The model used when nothing else names one: the `main` role, else the first configured
+    /// model, else the first discovered chat model. A name that resolves to nothing (its endpoint
+    /// was removed, say) is passed over, so one stale name does not leave Odex without a model.
     pub fn default_main(&self) -> Option<String> {
-        let settings = self.settings.read().unwrap();
-        if let Some(k) = settings.roles.get(&ModelRole::Main) {
-            return Some(k.clone());
+        let (role, configured, hidden) = {
+            let settings = self.settings.read().unwrap();
+            (
+                settings.roles.get(&ModelRole::Main).cloned(),
+                settings.models.keys().cloned().collect::<Vec<_>>(),
+                settings.hidden_models.clone(),
+            )
+        };
+        if let Some(k) = role.into_iter().chain(configured).find(|k| self.resolve(k).is_some()) {
+            return Some(k);
         }
-        if let Some((k, _)) = settings.models.iter().next() {
-            return Some(k.clone());
-        }
-        let hidden = settings.hidden_models.clone();
-        drop(settings);
         let st = self.state.read().unwrap();
         for (p, s) in st.iter() {
+            if !self.clients.read().unwrap().contains_key(p) {
+                continue;
+            }
             if let Some(m) = s
                 .models
                 .iter()
@@ -373,6 +447,21 @@ impl ModelRegistry {
             }
         }
         None
+    }
+
+    /// Models an endpoint serves right now that `hidden_models` keeps out of the list, as
+    /// `(endpoint id, model id)`. When nothing else is left to run on, these are what to offer.
+    pub fn hidden_served(&self) -> Vec<(String, String)> {
+        let settings = self.settings.read().unwrap().clone();
+        let st = self.state.read().unwrap();
+        let clients = self.clients.read().unwrap();
+        st.iter()
+            .filter(|(p, _)| clients.contains_key(*p))
+            .flat_map(|(p, s)| s.models.iter().map(move |m| (p.clone(), m.id.clone())))
+            .filter(|(p, id)| settings.hidden_models.contains(&format!("{p}:{id}")))
+            // a `[models]` entry lists its model whatever `hidden_models` says
+            .filter(|(p, id)| !settings.models.values().any(|m| &m.provider_id == p && &m.model_id == id))
+            .collect()
     }
 
     pub fn list(&self) -> Vec<ModelInfo> {

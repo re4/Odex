@@ -50,7 +50,7 @@ Set `ODEX_HOME` (or pass `odex-engine --home <dir>`) to use a directory other th
 | `~/.odex/plugins/` | Installed local plugins (`<id>/odex-plugin.toml`) and their registry `plugins.json`. |
 | `~/.odex/rules/*.toml` | Exec-policy rules: command prefixes marked `allow`, `prompt` or `forbid`. |
 | `~/.odex/memories/` | Approved and proposed memories: `global.json` and `MEMORIES.md`, plus one file per project under `projects/`. |
-| `~/.odex/models_cache.json` | Discovered models, Doctor results and calibrated chars-per-token ratios. |
+| `~/.odex/models_cache.json` | Discovered models, Doctor results and calibrated chars-per-token ratios, per endpoint. An endpoint's entries are dropped when it is removed or its `base_url` changes: they describe the server it pointed at before. |
 | `~/.odex/comfyui/*.json` | ComfyUI workflows for image and 3D generation (see [`[comfyui]`](#comfyui)). |
 | `~/.odex/trusted_hooks.json` | Hashes of hooks you approved in the trust review. |
 | `~/.odex/mcp_tokens.json` | OAuth tokens for MCP HTTP servers (written by the engine). |
@@ -102,7 +102,7 @@ Odex merges settings in this order. A later layer wins key by key, and tables me
 | `default_shell` | string | `powershell` on Windows, `zsh` on macOS, else `bash` | Shell for the agent's `shell` tool: `powershell`, `pwsh`, `cmd`, `bash`, `zsh` or `sh`. |
 | `worktrees_dir` | path | `~/.odex/worktrees` | Root directory for thread worktrees. |
 | `review_instructions` | string | none | Standing guidelines appended to every review the agent runs (`/review`, "Ask agent to review"). Settings → Code review. The reviewer model is `roles.reviewer`. |
-| `hidden_models` | array of `provider:served-model-id` | `[]` | Discovered models left out of the model list, the pickers and bare-id lookup. The trash button in Settings → Models & Endpoints adds to it (and deletes a model's `[models]` entry and any role pointing at it); "Removed models" there restores one. A `[models.<key>]` entry for the same model still shows. |
+| `hidden_models` | array of `provider:served-model-id` | `[]` | Discovered models left out of the model list, the pickers and bare-id lookup. The trash button in Settings → Models & Endpoints adds to it (and deletes a model's `[models]` entry and any role pointing at it); "Removed models" there restores one. A `[models.<key>]` entry for the same model still shows. When every model the endpoints serve is on this list there is nothing to run on: the home screen, the model picker and that settings page then name the removed models and restore one in a click. An entry whose endpoint is not configured hides nothing, is not listed as removed, is dropped the next time Odex writes this key, and does not carry over to an endpoint added under that id. |
 
 ```toml
 model = "coder"
@@ -136,6 +136,8 @@ You are a careful pair programmer working in the user's project through tools.
 ## `[model_providers.<id>]`
 
 One Chat Completions endpoint, usually a vLLM server. You can configure several and use them at the same time, for example a coder model on one GPU box and a vision model on another. When none are configured, Odex uses a provider called `local` at `$ODEX_BASE_URL` (or `odex-engine --base-url`), else `http://localhost:8000/v1`. In that case onboarding runs in the app.
+
+Removing an endpoint in Settings → Models & Endpoints also removes what names it: its stored API key, `[models]` entries with that `provider`, its `hidden_models`, and `roles` (or `model`) that point at one of its models. A role that names a model no endpoint lists (after editing this file by hand, say) is shown as unavailable there. A `main` role that resolves to nothing, because its endpoint is gone, is passed over: the first configured or discovered model stands in, and that is the model the composer shows for a new thread. A thread that names such a model runs on that default too, and says so above its composer.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -630,7 +632,7 @@ Use a TOML literal string (single quotes) for Windows paths so you don't have to
 
 Prefer one of these to `api_key` in plain text:
 
-1. **The desktop app's encrypted store.** Keys you enter in Settings → Models & Endpoints, and the GitHub token for PRs, are encrypted by the operating system (DPAPI on Windows, the Keychain on macOS, libsecret on Linux) and saved in `~/.odex/secrets.json`. When the engine starts, the desktop decrypts them and passes them in the `initialize` request; a key saved later is pushed to the running engine with `secrets/set`, so it applies without a restart. The engine keeps them in memory only and never writes them to disk or logs. A stored key (`provider:<id>:api_key`) takes precedence over `api_key` and `api_key_env`. On Linux without a keyring, the app refuses to store keys in plain text; use `api_key_env` instead.
+1. **The desktop app's encrypted store.** Keys you enter in Settings → Models & Endpoints, and the GitHub token for PRs, are encrypted by the operating system (DPAPI on Windows, the Keychain on macOS, libsecret on Linux) and saved in `~/.odex/secrets.json`. When the engine starts, the desktop decrypts them and hands them over before the endpoints are first probed (a client that talks to `odex-engine app-server` passes them in the `initialize` request, and the engine probes its endpoints again if that changes a key); a key saved later is pushed to the running engine with `secrets/set`, so it applies without a restart. The engine keeps them in memory only and never writes them to disk or logs. A stored key (`provider:<id>:api_key`) takes precedence over `api_key` and `api_key_env`. On Linux without a keyring, the app refuses to store keys in plain text; use `api_key_env` instead.
 2. **`api_key_env`.** The engine reads the variable when it loads the config. This is the right choice for `odex-engine exec`, CI and the smoke suite.
 
 MCP OAuth tokens are stored by the engine itself, in `~/.odex/mcp_tokens.json` (D-022). The desktop app on Windows encrypts that file with DPAPI as well; the headless engine, and the app on macOS and Linux, write it as plain JSON that only your user can read.

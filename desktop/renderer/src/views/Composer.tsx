@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AppWindow, ArrowUp, Boxes, Brain, ChevronDown, Code2, Cpu, FileText, Folder, FolderGit2, GitBranch, GitBranchPlus, ListChecks, MessageSquare, Monitor, Package, Paperclip, Plug, ScrollText, Shield, Sparkles, Square, SquareSlash, X } from 'lucide-react'
 import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, PluginCommandInfo, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
-import { isRunning, useApp, type Attachment } from '@/store/app'
+import { isRunning, useApp, useRemovedServed, type Attachment } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
 import { bindings, canon } from '@/lib/shortcuts'
@@ -220,7 +220,9 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
   const ts = useApp((s) => (threadId ? s.threads[threadId] : undefined))
   const settings = useApp((s) => s.settings)
   const models = useApp((s) => s.models)
-  const roles = useApp((s) => s.roles)
+  const defaultModel = useApp((s) => s.defaultModel)
+  const hasEndpoints = useApp((s) => s.providers.length > 0)
+  const removedModels = useRemovedServed()
   const projects = useApp((s) => s.projects)
   const ui = useApp((s) => s.ui)
   const setUi = useApp((s) => s.setUi)
@@ -261,7 +263,11 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
 
   const thread = ts?.thread
   const running = isRunning(thread)
-  const modelKey = thread?.model ?? homeModel ?? roles.main ?? models[0]?.key ?? null
+  // A new thread runs on the model picked here while the list still has it, else on the engine's
+  // default: the `main` role when it names a usable model. A role or pick that names a model
+  // which is gone is not shown as the selection.
+  const homeKey = homeModel && models.some((m) => m.key === homeModel) ? homeModel : null
+  const modelKey = thread?.model ?? homeKey ?? defaultModel ?? null
   const model = models.find((m) => m.key === modelKey)
   const effort = (thread ? thread.effort : homeEffort) ?? model?.defaultEffort ?? null
   // thinking modes: the model's efforts, with the ones that send the same request folded together
@@ -741,7 +747,7 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
       const r = await call('thread/start', {
         projectId: ui.newThreadProjectId ?? undefined,
         runMode: homeRunMode,
-        model: homeModel ?? undefined,
+        model: homeKey ?? undefined,
         effort: homeEffort ?? undefined,
         permissionMode: homePerm,
         baseBranch: homeRunMode === 'worktree' ? (homeBranch ?? undefined) : undefined,
@@ -789,7 +795,7 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
       const command = text.slice(1).trim()
       const id =
         threadId ??
-        (await A.createThread({ projectId: ui.newThreadProjectId, runMode: 'local', model: homeModel ?? undefined, effort: homeEffort ?? undefined, permissionMode: homePerm }))
+        (await A.createThread({ projectId: ui.newThreadProjectId, runMode: 'local', model: homeKey ?? undefined, effort: homeEffort ?? undefined, permissionMode: homePerm }))
       if (!id) return
       setDraft('')
       setMention(null)
@@ -894,6 +900,15 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
     if (thread) await call('thread/update', { threadId: thread.id, model: key })
     else setHomeModel(key)
   }
+  /** Put a removed model back in the list and use it here. */
+  async function restoreAndUse(key: string) {
+    try {
+      await useApp.getState().restoreModel(key)
+      await setModel(key)
+    } catch (e) {
+      toast(`Could not restore the model: ${(e as Error).message}`, 'error')
+    }
+  }
   async function setEffort(e: ReasoningEffort | null) {
     if (thread) await call('thread/update', e ? { threadId: thread.id, effort: e } : { threadId: thread.id, defaultEffort: true })
     else setHomeEffort(e)
@@ -924,7 +939,13 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
               onSelect: () => void setModel(m.key),
             })
         }
-        if (!items.length) items.push({ label: 'No models: add an endpoint', onSelect: () => A.openSettings('models') })
+        if (!items.length) {
+          if (removedModels.length) {
+            // endpoints serve models, but every one was taken off the list: offer them back
+            items.push({ label: 'Removed from the model list', header: true })
+            for (const r of removedModels) items.push({ label: `Restore ${r.modelId}`, hint: r.providerName, onSelect: () => void restoreAndUse(r.key) })
+          } else items.push({ label: hasEndpoints ? 'No models: no endpoint is serving one' : 'No models: add an endpoint', onSelect: () => A.openSettings('models') })
+        }
         items.push({ separator: true, label: '' }, { label: 'Models & endpoints…', onSelect: () => A.openSettings('models') })
         return items
       }
@@ -990,7 +1011,7 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
         return []
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [picker, models, modelKey, effort, explicitEffort, perm, projects, ui.newThreadProjectId, ui.newThreadRunMode, model, branches, homeBranch, currentBranch, envs, envId, defaultEnvId])
+  }, [picker, models, modelKey, removedModels, hasEndpoints, effort, explicitEffort, perm, projects, ui.newThreadProjectId, ui.newThreadRunMode, model, branches, homeBranch, currentBranch, envs, envId, defaultEnvId])
 
   const canSend = !!draft.trim() || attachments.length > 0
   const chip = (kind: string, icon: React.ReactNode, label: React.ReactNode, title: string) => (
