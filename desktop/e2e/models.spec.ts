@@ -332,3 +332,173 @@ test('ComfyUI templates: the ones the server can run, picked in one step', async
     m.stop()
   }
 })
+
+test('an endpoint that needs an API key is still connected after a restart', async () => {
+  const m = await startMock([{ when: {}, reply: { kind: 'text', text: 'OK' } }], { apiKey: 'sk-e2e-endpoint' })
+  let l = await launch({ mockUrl: m.url })
+  try {
+    let { page } = l
+    await engineReady(page)
+    await openPanel(page, 'Models & Endpoints')
+    // no key yet: the endpoint says so
+    await expect(page.getByText(/^unauthorized/)).toBeVisible()
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('API key').fill('sk-e2e-endpoint')
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByLabel('healthy')).toBeVisible()
+    await expect(page.getByText(/^unauthorized/)).toHaveCount(0)
+    // encrypted in secrets.json, never in config.toml
+    expect(fs.readFileSync(path.join(l.home, 'config.toml'), 'utf8')).not.toContain('sk-e2e-endpoint')
+    const secrets = fs.readFileSync(path.join(l.home, 'secrets.json'), 'utf8')
+    expect(secrets).toContain('provider:mock:api_key')
+    expect(secrets).not.toContain('sk-e2e-endpoint')
+
+    const connected = async () => {
+      // what the page shows on its own: no Refresh, no re-entering the key
+      await expect(page.getByLabel('healthy')).toBeVisible()
+      await expect(page.getByText(/^unauthorized/)).toHaveCount(0)
+      const [endpoint] = (await rpc(page, 'provider/list')).providers
+      expect(endpoint).toMatchObject({ id: 'mock', health: 'healthy', error: null, hasApiKey: true })
+      expect((await rpc(page, 'model/list')).models.map((x: any) => x.key)).toEqual(['mock:mock-coder'])
+    }
+
+    // the engine alone (Settings → restart, or after a crash)
+    await page.evaluate(() => (window as any).odex.restartEngine())
+    await engineReady(page)
+    await connected()
+
+    // the whole app: quit, start again on the same profile
+    await l.close({ keep: true })
+    l = await launch({ reuse: l })
+    page = l.page
+    await engineReady(page)
+    await openPanel(page, 'Models & Endpoints')
+    await connected()
+    await page.screenshot({ path: path.join(SHOTS, 'endpoint-key-after-restart.png') })
+    // and it answers: the key goes out with the chat request too
+    await expect.poll(async () => (await rpc(page, 'doctor/run', { providerId: 'mock', model: null, quick: true })).reports[0]?.checks.find((c: any) => c.id === 'streaming')?.status).toBe('pass')
+  } finally {
+    await l.close()
+    m.stop()
+  }
+})
+
+test('removing an endpoint removes its models, roles and settings right away', async () => {
+  const other = await startMock([{ when: {}, reply: { kind: 'text', text: 'OK' } }], { models: ['other-model'] })
+  const { page } = L
+  try {
+    await rpc(page, 'provider/upsert', { id: 'second', provider: { name: 'Second', base_url: `${other.url}/v1`, headers: {}, query_params: {}, enabled: true }, apiKey: null })
+    await rpc(page, 'config/write', { edits: [{ keyPath: 'roles.utility', value: 'second:other-model' }, { keyPath: 'hidden_models', value: ['second:gone-model'] }] })
+    await openPanel(page, 'Models & Endpoints')
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(page.locator('tr', { hasText: 'second:other-model' })).toBeVisible()
+    await expect(page.getByLabel('Utility model')).toHaveValue('second:other-model')
+
+    await page.getByRole('button', { name: 'Remove Second', exact: true }).click()
+    const confirm = page.getByRole('dialog')
+    await expect(confirm).toContainText('the roles assigned to its models go with it')
+    await confirm.getByRole('button', { name: 'Remove', exact: true }).click()
+    // gone from the list and the role, without restarting
+    await expect(page.locator('tr', { hasText: 'second:other-model' })).toHaveCount(0)
+    await expect(page.getByLabel('Utility model')).toHaveValue('')
+    await expect(page.getByLabel('Utility model').locator('option', { hasText: 'other-model' })).toHaveCount(0)
+    expect((await rpc(page, 'model/list')).models.map((x: any) => x.providerId)).not.toContain('second')
+    await expect.poll(configText).not.toMatch(/second/)
+
+    // a role that names a model no endpoint offers is shown as that, not as unset
+    await rpc(page, 'config/write', { edits: [{ keyPath: 'roles.utility', value: 'mock:not-served' }] })
+    await page.getByRole('button', { name: 'Refresh' }).click()
+    await expect(page.getByLabel('Utility model')).toHaveValue('mock:not-served')
+    await expect(page.getByLabel('Utility model').locator('option:checked')).toHaveText('mock:not-served (unavailable)')
+    await page.getByLabel('Utility model').selectOption('')
+    await expect.poll(configText).not.toMatch(/not-served/)
+  } finally {
+    other.stop()
+  }
+})
+
+// What a version that left a removed endpoint's settings behind hands over: the endpoint is healthy,
+// its only model is on the removed list, and the roles name an endpoint that is gone. The app used
+// to answer "No models: add an endpoint" and show the gone model as the selection.
+test('the only model is on the removed list: the app says so and restores it where it is missed', async () => {
+  const m = await startMock([{ when: {}, reply: { kind: 'text', text: 'Hello from the restored model.' } }])
+  const l = await launch({
+    config: [
+      'permission_mode = "auto"',
+      'hidden_models = ["mock:mock-coder", "gone:old-model"]',
+      '',
+      '[roles]',
+      'main = "gone:old-model"',
+      'utility = "gone:old-model"',
+      '',
+      '[model_providers.mock]',
+      'name = "Mock vLLM"',
+      `base_url = "${m.url}/v1"`,
+      '',
+      '[features]',
+      'follow_up_suggestions = false',
+      '',
+    ].join('\n'),
+  })
+  const config = () => fs.readFileSync(path.join(l.home, 'config.toml'), 'utf8')
+  try {
+    const { page } = l
+    await engineReady(page)
+
+    // Settings: the endpoint is fine, the list is empty, and the page says why
+    await openPanel(page, 'Models & Endpoints')
+    await expect(page.getByLabel('healthy')).toBeVisible()
+    await expect(page.getByText('Your endpoints serve one model, mock-coder, and it was removed from this list.')).toBeVisible()
+    await expect(page.getByText('No models discovered.')).toHaveCount(0)
+    await expect(page.getByText('· removed from the list')).toBeVisible()
+    // the entry of the endpoint that is gone is not something to restore
+    await expect(page.getByText('Removed models (1)')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Restore mock:mock-coder' })).toBeVisible()
+    await expect(page.getByLabel('Main model').locator('option:checked')).toHaveText('gone:old-model (unavailable)')
+    await page.screenshot({ path: path.join(SHOTS, 'only-model-removed-settings.png'), fullPage: true })
+    await page.getByRole('button', { name: 'Back to app' }).click()
+
+    // Home: not "set up an endpoint", and the model of the endpoint that is gone is not the selection
+    const notice = page.getByRole('status', { name: 'No model' })
+    await expect(notice).toContainText('mock-coder, the only model Mock vLLM serves, was removed from the model list')
+    await expect(page.getByText('No model endpoint is set up yet.')).toHaveCount(0)
+    const chip = page.locator('[data-chip="model"]')
+    await expect(chip).toHaveText('No model')
+    await chip.click()
+    const menu = page.getByRole('menu')
+    await expect(menu.getByText('No models: add an endpoint')).toHaveCount(0)
+    await page.screenshot({ path: path.join(SHOTS, 'only-model-removed-picker.png') })
+    await menu.getByRole('menuitem', { name: /Restore mock-coder/ }).click()
+
+    // back in the list and selected, the stale entries gone from config.toml with that write
+    await expect(chip).toHaveText('mock-coder')
+    await expect(notice).toHaveCount(0)
+    await expect.poll(config).not.toMatch(/hidden_models = \[[^\]]/)
+    expect((await rpc(page, 'model/list')).defaultModel).toBe('mock:mock-coder')
+    const box = page.getByRole('textbox', { name: 'Message' })
+    await box.fill('hello')
+    await box.press('Enter')
+    await expect(page.getByText('Hello from the restored model.')).toBeVisible()
+    // the thread runs on it: no "model unavailable" notice about the stale Main role
+    await expect(page.getByText(/is unavailable/)).toHaveCount(0)
+  } finally {
+    await l.close()
+    m.stop()
+  }
+})
+
+// A thread that names a model whose endpoint was removed runs on the default model. The thread says
+// so (the engine's warning once it has checked, the composer's own notice before that) and offers it.
+test('a thread whose model is gone says what it runs on instead', async () => {
+  const { page } = L
+  await page.getByRole('button', { name: 'Back to app' }).click().catch(() => {})
+  const started = await rpc(page, 'thread/start', { model: 'gone:old-model' })
+  await page.evaluate((id) => (window as any).__odexStore.getState().selectThread(id), started.thread.id)
+  const warning = page.locator('.banner', { hasText: 'gone:old-model' })
+  await expect(warning).toContainText(/falls back to mock-coder|run on mock-coder instead/)
+  await warning.getByRole('button', { name: 'Use mock-coder' }).click()
+  await expect(warning).toHaveCount(0)
+  await expect(page.locator('[data-chip="model"]')).toHaveText('mock-coder')
+})

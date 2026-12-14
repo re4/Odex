@@ -1,6 +1,6 @@
 //! HTTP client for one OpenAI-compatible endpoint (vLLM).
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ pub struct LlmClient {
     sem: Arc<Semaphore>,
     pub stats: Arc<EndpointStats>,
     api_key: RwLock<Option<String>>,
+    /// Counts changes of the key, so an answer can be matched to the key it was asked with.
+    key_generation: AtomicU64,
 }
 
 enum Attempt {
@@ -54,11 +56,25 @@ impl LlmClient {
             http,
             stats: Arc::new(EndpointStats::default()),
             api_key: RwLock::new(key),
+            key_generation: AtomicU64::new(0),
         }
     }
 
-    pub fn set_api_key(&self, key: Option<String>) {
-        *self.api_key.write().unwrap() = key.filter(|k| !k.is_empty());
+    /// Use `key` from now on. Returns whether that is a different key than before.
+    pub fn set_api_key(&self, key: Option<String>) -> bool {
+        let key = key.filter(|k| !k.is_empty());
+        let mut current = self.api_key.write().unwrap();
+        if *current == key {
+            return false;
+        }
+        *current = key;
+        self.key_generation.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    /// Changes every time the key does (see [`Self::set_api_key`]).
+    pub fn key_generation(&self) -> u64 {
+        self.key_generation.load(Ordering::SeqCst)
     }
 
     pub fn has_api_key(&self) -> bool {

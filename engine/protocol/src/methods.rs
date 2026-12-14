@@ -310,8 +310,13 @@ pub struct PlanDecisionParams {
 pub struct ModelListResponse {
     pub models: Vec<ModelInfo>,
     pub roles: BTreeMap<String, String>,
-    /// Discovered models the user removed (`hidden_models`), restorable.
+    /// Discovered models the user removed (`hidden_models`), restorable. Only those of endpoints
+    /// that are configured: an entry left behind by a removed endpoint hides nothing.
     pub hidden: Vec<String>,
+    /// Key of the model a thread runs on when it names none (or names one that is gone): the
+    /// `main` role when that is a usable model, else the first usable one. `None` when there is
+    /// nothing to run on.
+    pub default_model: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

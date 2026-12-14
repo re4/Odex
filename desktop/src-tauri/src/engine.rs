@@ -6,7 +6,7 @@
 //! values, and "restart" rebuilds the engine (dropping its runtime stops every
 //! task and child it owns, like killing the old process did).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -147,26 +147,31 @@ impl EngineHost {
         self.set_state(&d, "starting");
         let caps = Arc::new(RwLock::new(ClientCapabilities::default()));
         let sink = Arc::new(DesktopSink { caps: caps.clone(), tx: self.notifications.clone() });
-        let built = tokio::task::spawn_blocking(move || -> anyhow::Result<Running> {
+        let built = tokio::task::spawn_blocking(move || -> anyhow::Result<(Running, BTreeMap<String, String>)> {
             let runtime =
                 tokio::runtime::Builder::new_multi_thread().enable_all().thread_name(THREAD_PREFIX).build()?;
             let engine = Engine::new(EngineOptions { home: odex_config::OdexHome::resolve(), profile: None })?;
             engine.set_sink(sink);
+            // The saved keys go in before the background work starts: that work begins by probing
+            // the endpoints, and a probe sent without its key comes back "unauthorized".
+            let secrets = secrets::all();
+            engine.set_secrets(secrets.clone());
             let background = {
                 let _enter = runtime.enter();
                 engine.start_background(true)
             };
-            Ok(Running {
+            let running = Running {
                 engine,
                 handle: runtime.handle().clone(),
                 runtime: Mutex::new(Some(runtime)),
                 caps,
                 background,
-            })
+            };
+            Ok((running, secrets))
         })
         .await;
-        let running = match built {
-            Ok(Ok(r)) => Arc::new(r),
+        let (running, secrets) = match built {
+            Ok(Ok((r, secrets))) => (Arc::new(r), secrets),
             Ok(Err(e)) => return self.fail(&d, format!("{e:#}")),
             Err(e) => return self.fail(&d, e.to_string()),
         };
@@ -184,7 +189,7 @@ impl EngineHost {
                         "elicitation": true,
                         "secrets": true,
                     },
-                    "secrets": secrets::all(),
+                    "secrets": secrets,
                 }),
             )
             .await;

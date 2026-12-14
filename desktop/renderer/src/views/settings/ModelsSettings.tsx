@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Brain, CheckCircle2, CircleAlert, CircleMinus, Copy, FolderOpen, KeyRound, Plus, RefreshCw, RotateCcw, Stethoscope, Trash2, TriangleAlert, Upload } from 'lucide-react'
 import type { CheckStatus, ComfyStatusResponse, ComfyTemplate, ComfyTemplatesResponse, DoctorReport, ModelInfo, ModelRole, PresetInfo, ProviderInfo, ThinkingControl } from '@shared/index'
-import { useApp } from '@/store/app'
+import { useApp, useRemovedServed } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
 import { Modal, Toggle, formatTokens } from '@/components/ui'
@@ -599,15 +599,18 @@ export function ModelsSettings() {
       .then((r) => setPresets(r.presets))
       .catch(() => {})
     let loadedAt = 0
-    const loadComfy = () => {
+    const load = () => {
       loadedAt = Date.now()
       void call('comfyui/status', {})
         .then(setComfy)
         .catch(() => {})
+      // the endpoints too: what is shown here is what the last probe found, and a server that was
+      // down then (or had no key yet) has changed since
+      void useApp.getState().refreshModels(true).catch(() => {})
     }
-    loadComfy()
-    // back from ComfyUI (say, after saving a workflow or adding a model): look again, at most every 10 s
-    const onFocus = () => Date.now() - loadedAt > 10_000 && loadComfy()
+    load()
+    // back from ComfyUI or a server's console (say, after saving a workflow or loading a model): look again, at most every 10 s
+    const onFocus = () => Date.now() - loadedAt > 10_000 && load()
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [])
@@ -701,6 +704,7 @@ export function ModelsSettings() {
       configured ? 'Its [models] entry is deleted from config.toml.' : '',
       m.available ? `${m.providerId} still serves it; you can restore it under Removed models.` : '',
       m.roles.length ? `Roles using it (${m.roles.join(', ')}) go back to their default.` : '',
+      models.length === 1 ? 'It is the only model in the list: Odex has nothing to run on until you restore it or add another.' : '',
     ]
       .filter(Boolean)
       .join(' ')
@@ -714,10 +718,13 @@ export function ModelsSettings() {
   }
 
   const [thinkingFor, setThinkingFor] = useState<string | null>(null)
-  const restoreModel = async (key: string) => {
-    await call('config/write', { edits: [{ keyPath: 'hidden_models', value: hiddenModels.filter((k) => k !== key) }] })
-    await useApp.getState().refreshModels()
-  }
+  const restoreModel = (key: string) =>
+    useApp
+      .getState()
+      .restoreModel(key)
+      .catch((e: Error) => toast(`Could not restore ${key}: ${e.message}`, 'error'))
+  // removed models an endpoint serves right now: with an empty list, these are why it is empty
+  const removedServed = useRemovedServed()
 
   return (
     <div className="col" style={{ gap: 18 }}>
@@ -762,7 +769,7 @@ export function ModelsSettings() {
                   className="icon-btn sm"
                   aria-label={`Remove ${p.name}`}
                   onClick={async () => {
-                    if (await A.confirmDialog('Remove endpoint', `Remove ${p.name}? Threads using its models will need another model.`, 'Remove', true)) {
+                    if (await A.confirmDialog('Remove endpoint', `Remove ${p.name}? Its API key, its model settings and the roles assigned to its models go with it. Threads using its models fall back to the default model.`, 'Remove', true)) {
                       await call('provider/remove', { id: p.id })
                       await useApp.getState().refreshModels()
                     }
@@ -778,6 +785,14 @@ export function ModelsSettings() {
                     <span key={m.id} className="mono" style={{ marginRight: 12 }}>
                       {m.id}
                       {m.maxModelLen ? ` (${formatTokens(m.maxModelLen)})` : ''}
+                      {removedServed.some((r) => r.key === `${p.id}:${m.id}`) && (
+                        <>
+                          {' · removed from the list '}
+                          <button className="btn btn-sm btn-ghost" style={{ padding: '0 6px' }} aria-label={`Restore ${m.id}`} onClick={() => void restoreModel(`${p.id}:${m.id}`)}>
+                            <RotateCcw size={11} /> Restore
+                          </button>
+                        </>
+                      )}
                     </span>
                   ))}
                 </div>
@@ -790,22 +805,28 @@ export function ModelsSettings() {
       <section>
         <h3 style={{ margin: '0 0 8px' }}>Roles</h3>
         <div className="col" style={{ gap: 8 }}>
-          {ROLES.map((r) => (
-            <div key={r.role} className="row">
-              <div style={{ width: 200 }}>
-                <div>{r.label}</div>
-                <div className="xs subtle">{r.hint}</div>
+          {ROLES.map((r) => {
+            // a role can name a model by its key, its served id or `endpoint:id`: the engine says which model that is
+            const current = models.find((m) => m.roles.includes(r.role))?.key ?? roles[r.role] ?? ''
+            return (
+              <div key={r.role} className="row">
+                <div style={{ width: 200 }}>
+                  <div>{r.label}</div>
+                  <div className="xs subtle">{r.hint}</div>
+                </div>
+                <select className="select" style={{ maxWidth: 380 }} value={current} onChange={(e) => void setRole(r.role, e.target.value)} aria-label={`${r.label} model`}>
+                  <option value="">{r.role === 'main' ? '(none)' : 'Same as main'}</option>
+                  {/* set, but no endpoint offers it right now: say so instead of showing the role as unset */}
+                  {current && !models.some((m) => m.key === current) && <option value={current}>{current} (unavailable)</option>}
+                  {models.map((m) => (
+                    <option key={m.key} value={m.key}>
+                      {m.displayName}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <select className="select" style={{ maxWidth: 380 }} value={roles[r.role] ?? ''} onChange={(e) => void setRole(r.role, e.target.value)} aria-label={`${r.label} model`}>
-                <option value="">{r.role === 'main' ? '(none)' : 'Same as main'}</option>
-                {models.map((m) => (
-                  <option key={m.key} value={m.key}>
-                    {m.displayName}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ))}
+            )
+          })}
           {GENERATION.map((g) => {
             const current = comfy?.[g.field] ?? ''
             const usable = comfy?.workflows.filter((w) => !w.error) ?? []
@@ -857,7 +878,16 @@ export function ModelsSettings() {
 
       <section>
         <h3 style={{ margin: '0 0 8px' }}>Models</h3>
-        {models.length === 0 && <div className="muted small">No models discovered.</div>}
+        {models.length === 0 &&
+          (removedServed.length > 0 ? (
+            <div className="banner info small" role="status" style={{ borderRadius: 'var(--radius)', marginBottom: 8 }}>
+              <span className="grow">
+                {removedServed.length === 1 ? `Your endpoints serve one model, ${removedServed[0].modelId}, and it was removed from this list.` : `Your endpoints serve ${removedServed.length} models, and all of them were removed from this list.`} Odex has nothing to run on until you restore one.
+              </span>
+            </div>
+          ) : (
+            <div className="muted small">No models discovered.</div>
+          ))}
         <table className="small" style={{ borderCollapse: 'collapse', width: '100%' }}>
           <tbody>
             {models.map((m) => (
@@ -893,11 +923,12 @@ export function ModelsSettings() {
           </tbody>
         </table>
         {hiddenModels.length > 0 && (
-          <details style={{ marginTop: 8 }}>
+          <details style={{ marginTop: 8 }} open={models.length === 0 && removedServed.length > 0 ? true : undefined}>
             <summary className="small">Removed models ({hiddenModels.length})</summary>
             {hiddenModels.map((k) => (
               <div key={k} className="row small" style={{ padding: '4px 0' }}>
                 <span className="mono xs ellipsis grow">{k}</span>
+                {!removedServed.some((r) => r.key === k) && <span className="xs subtle">not served right now</span>}
                 <button className="btn btn-sm btn-ghost" aria-label={`Restore ${k}`} onClick={() => void restoreModel(k)}>
                   <RotateCcw size={12} /> Restore
                 </button>
