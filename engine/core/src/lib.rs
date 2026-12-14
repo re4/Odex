@@ -45,15 +45,7 @@ impl Engine {
             let e = self.clone();
             tokio::spawn(async move { extensions::pump_mcp_events(e, rx).await });
         }
-        let e = self.clone();
-        tokio::spawn(async move {
-            e.registry.refresh().await;
-            model_watch::check_all(&e);
-            e.emitter().raw(
-                odex_protocol::notification::PROVIDERS_UPDATED,
-                &odex_protocol::ProvidersNotification { providers: e.registry.providers() },
-            );
-        });
+        self.refresh_providers_soon();
         let e = self.clone();
         tokio::spawn(async move { extensions::sync_mcp(&e).await });
         if scheduler {
@@ -66,5 +58,25 @@ impl Engine {
             tokio::spawn(async move { pr_watch::watch(e, s).await });
         }
         shutdown
+    }
+
+    /// Probe the endpoints, re-check the threads' models against what they serve now, and tell
+    /// the client.
+    pub async fn refresh_providers(&self) {
+        self.registry.refresh().await;
+        model_watch::check_all(self);
+        self.emitter().raw(
+            odex_protocol::notification::PROVIDERS_UPDATED,
+            &odex_protocol::ProvidersNotification { providers: self.registry.providers() },
+        );
+    }
+
+    /// [`Self::refresh_providers`] in the background, for a change that makes the last probe out
+    /// of date (an endpoint's API key arrived or changed). Does nothing outside a Tokio runtime.
+    pub fn refresh_providers_soon(&self) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let e = self.clone();
+            runtime.spawn(async move { e.refresh_providers().await });
+        }
     }
 }

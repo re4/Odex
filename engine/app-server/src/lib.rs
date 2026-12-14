@@ -111,7 +111,11 @@ pub async fn dispatch_with(
         m::INITIALIZE => {
             let ip: InitializeParams = params(p)?;
             *caps.write().unwrap() = ip.capabilities.clone();
-            engine.set_secrets(ip.secrets.clone());
+            // The engine probes its endpoints as soon as it starts, before a client can hand it
+            // the keys: an endpoint that needs one answered that probe with "unauthorized".
+            if engine.set_secrets(ip.secrets.clone()) {
+                engine.refresh_providers_soon();
+            }
             let settings = engine.user_settings();
             ok(InitializeResponse {
                 protocol_version: PROTOCOL_VERSION.into(),

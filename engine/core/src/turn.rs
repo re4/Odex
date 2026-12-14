@@ -738,7 +738,13 @@ async fn run_turn(
     }
 
     // User message
-    let main = engine.main_model(&t0);
+    let mut main = engine.main_model(&t0);
+    if main.is_err() {
+        // Nothing to run on, as far as the last probe knows. That may be old: a server that was
+        // down when Odex started lists no models until it is asked again. So ask once more.
+        engine.refresh_providers().await;
+        main = engine.main_model(&t0);
+    }
     let vision = main.as_ref().map(|h| h.model.capabilities.vision).unwrap_or(false);
     let mut user_msg = build_user_message(engine, &t0, &input, vision).await;
     // what the editor shows, for a message the user typed (`/ide-context`)

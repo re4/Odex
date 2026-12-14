@@ -2,11 +2,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AlertTriangle, ChevronDown, ChevronUp, ExternalLink, GitBranch, MoreHorizontal, Pause, Pencil, Pin, Play, Target, X } from 'lucide-react'
 import type { Goal, ThreadItem } from '@shared/index'
-import { threadItems, useApp } from '@/store/app'
+import { threadItems, useApp, useRemovedServed } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import { ItemView } from '@/views/items'
 import { ApprovalCard } from '@/views/ApprovalCard'
 import { Composer } from '@/views/Composer'
+import { RemovedModelsBanner } from '@/views/RemovedModelsBanner'
 import { ProjectActions } from '@/views/ProjectActions'
 import { openReview } from '@/panels/gitShared'
 import { PrBadge } from '@/panels/PrBadge'
@@ -146,6 +147,8 @@ function ModelWarning({ threadId }: { threadId: string }) {
   const models = useApp((s) => s.models)
   const roles = useApp((s) => s.roles)
   const providers = useApp((s) => s.providers)
+  const defaultModel = useApp((s) => s.defaultModel)
+  const removed = useRemovedServed()
   const [dismissed, setDismissed] = useState<number | null>(null)
   if (!thread) return null
   const w = thread.modelWarning
@@ -174,17 +177,28 @@ function ModelWarning({ threadId }: { threadId: string }) {
       </div>
     )
   }
-  const key = thread.model ?? roles.main ?? null
-  if (!key || providers.length === 0) return null
-  const m = models.find((x) => x.key === key || x.modelId === key)
-  const prov = providers.find((p) => p.id === (m?.providerId ?? key.split(':')[0]))
+  if (providers.length === 0) return null
+  // The thread's own model; without one it runs on the default. A model that names nothing (its
+  // endpoint was removed) is passed over by the engine, which then runs the default as well.
+  const key = thread.model ?? defaultModel ?? roles.main ?? null
+  const m = key ? models.find((x) => x.key === key || x.modelId === key) : undefined
+  const prov = key ? providers.find((p) => p.id === (m?.providerId ?? key.split(':')[0])) : undefined
   if (m?.available && prov?.health !== 'unreachable') return null
+  const fallback = !prov && defaultModel && defaultModel !== key ? models.find((x) => x.key === defaultModel && x.available) : undefined
+  // nothing to run on, though an endpoint serves models that were taken off the list
+  if (!fallback && !defaultModel && removed.length) return <RemovedModelsBanner threadId={threadId} />
+  if (!key) return null
   const why = !prov ? 'its endpoint is not configured' : prov.health === 'unreachable' ? `${prov.name} is unreachable` : 'the endpoint does not serve it'
   return (
     <div className="banner info" style={{ borderRadius: 'var(--radius)', marginBottom: 8 }} role="status">
       <span className="grow small">
-        Model <b>{m?.displayName ?? key}</b> is unavailable: {why}.
+        Model <b>{m?.displayName ?? key}</b> is unavailable: {why}.{fallback && <> Messages here run on <b>{fallback.displayName}</b> instead.</>}
       </span>
+      {fallback && (
+        <button className="btn btn-sm" onClick={() => void call('thread/update', { threadId, model: fallback.key }).catch((e: Error) => toast(e.message, 'error'))}>
+          Use {fallback.displayName}
+        </button>
+      )}
       <button className="btn btn-sm" onClick={switchModel}>
         Switch model
       </button>

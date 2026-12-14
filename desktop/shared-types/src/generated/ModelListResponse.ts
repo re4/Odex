@@ -3,6 +3,13 @@ import type { ModelInfo } from "./ModelInfo";
 
 export type ModelListResponse = { models: Array<ModelInfo>, roles: { [key in string]: string }, 
 /**
- * Discovered models the user removed (`hidden_models`), restorable.
+ * Discovered models the user removed (`hidden_models`), restorable. Only those of endpoints
+ * that are configured: an entry left behind by a removed endpoint hides nothing.
  */
-hidden: Array<string>, };
+hidden: Array<string>, 
+/**
+ * Key of the model a thread runs on when it names none (or names one that is gone): the
+ * `main` role when that is a usable model, else the first usable one. `None` when there is
+ * nothing to run on.
+ */
+defaultModel?: string | null, };

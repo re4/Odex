@@ -45,12 +45,13 @@ export interface Mock {
 }
 
 /** Start `odex-mock-vllm` on a free port with a rule policy (plus a mock ComfyUI with `comfy`). */
-export async function startMock(rules: MockRule[], opts: { maxModelLen?: number; models?: string[]; comfy?: boolean; comfyApiKey?: string; comfyNoSaved?: boolean } = {}): Promise<Mock> {
+export async function startMock(rules: MockRule[], opts: { maxModelLen?: number; models?: string[]; apiKey?: string; comfy?: boolean; comfyApiKey?: string; comfyNoSaved?: boolean } = {}): Promise<Mock> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'odex-mock-'))
   const rulesPath = path.join(dir, 'rules.json')
   fs.writeFileSync(rulesPath, JSON.stringify({ rules }))
   const args = ['--port', '0', '--rules', rulesPath, '--max-model-len', String(opts.maxModelLen ?? 32768), '--delay-ms', '1']
   for (const m of opts.models ?? ['mock-coder']) args.push('--model', m)
+  if (opts.apiKey) args.push('--api-key', opts.apiKey)
   if (opts.comfy) args.push('--comfy-port', '0')
   if (opts.comfyApiKey) args.push('--comfy-api-key', opts.comfyApiKey)
   if (opts.comfyNoSaved) args.push('--comfy-no-saved')
@@ -93,7 +94,8 @@ export interface Launched {
   page: Page
   home: string
   project: string
-  close(): Promise<void>
+  /** Quit the app. `keep` leaves its home and profile on disk, to start it again with `launch({ reuse })`. */
+  close(opts?: { keep?: boolean }): Promise<void>
 }
 
 function freePort(): Promise<number> {
@@ -126,51 +128,58 @@ export async function closeWindow(page: Page): Promise<void> {
   await closed
 }
 
-/** Launch the built app with an isolated ~/.odex and profile. */
+/**
+ * Launch the built app with an isolated ~/.odex and profile. `reuse` starts it again on the home
+ * and profile of an app closed with `close({ keep: true })`: the user restarting Odex. `config` is
+ * a whole config.toml to start on, for a state the app has to cope with rather than produce.
+ */
 export async function launch(
-  opts: { mockUrl?: string; onboarded?: boolean; theme?: 'light' | 'dark'; git?: boolean; settings?: Record<string, unknown>; env?: Record<string, string> } = {},
+  opts: { mockUrl?: string; config?: string; onboarded?: boolean; theme?: 'light' | 'dark'; git?: boolean; settings?: Record<string, unknown>; env?: Record<string, string>; reuse?: Launched } = {},
 ): Promise<Launched> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'odex-e2e-'))
+  const root = opts.reuse ? path.dirname(opts.reuse.home) : fs.mkdtempSync(path.join(os.tmpdir(), 'odex-e2e-'))
   const home = path.join(root, 'home')
   const project = path.join(root, 'project')
-  fs.mkdirSync(home, { recursive: true })
-  fs.mkdirSync(project, { recursive: true })
-  fs.writeFileSync(path.join(project, 'README.md'), '# Demo project\n\nA tiny project for Odex tests.\n')
-  fs.writeFileSync(path.join(project, 'main.py'), 'def add(a, b):\n    return a + b\n\nprint(add(2, 3))\n')
-  if (opts.git !== false) {
-    try {
-      execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: project })
-      execFileSync('git', ['-c', 'user.email=e2e@odex.test', '-c', 'user.name=e2e', 'add', '.'], { cwd: project })
-      execFileSync('git', ['-c', 'user.email=e2e@odex.test', '-c', 'user.name=e2e', 'commit', '-q', '-m', 'init'], { cwd: project })
-    } catch {
-      /* git missing: tests that need it will fail loudly */
+  if (!opts.reuse) {
+    fs.mkdirSync(home, { recursive: true })
+    fs.mkdirSync(project, { recursive: true })
+    fs.writeFileSync(path.join(project, 'README.md'), '# Demo project\n\nA tiny project for Odex tests.\n')
+    fs.writeFileSync(path.join(project, 'main.py'), 'def add(a, b):\n    return a + b\n\nprint(add(2, 3))\n')
+    if (opts.git !== false) {
+      try {
+        execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: project })
+        execFileSync('git', ['-c', 'user.email=e2e@odex.test', '-c', 'user.name=e2e', 'add', '.'], { cwd: project })
+        execFileSync('git', ['-c', 'user.email=e2e@odex.test', '-c', 'user.name=e2e', 'commit', '-q', '-m', 'init'], { cwd: project })
+      } catch {
+        /* git missing: tests that need it will fail loudly */
+      }
     }
-  }
-  if (opts.mockUrl) {
+    if (opts.config != null) fs.writeFileSync(path.join(home, 'config.toml'), opts.config)
+    else if (opts.mockUrl) {
+      fs.writeFileSync(
+        path.join(home, 'config.toml'),
+        [
+          'permission_mode = "auto"',
+          '',
+          '[model_providers.mock]',
+          'name = "Mock vLLM"',
+          `base_url = "${opts.mockUrl}/v1"`,
+          '',
+          '[roles]',
+          'main = "mock:mock-coder"',
+          '',
+          '[features]',
+          'follow_up_suggestions = false',
+          '',
+        ].join('\n'),
+      )
+    }
     fs.writeFileSync(
-      path.join(home, 'config.toml'),
-      [
-        'permission_mode = "auto"',
-        '',
-        '[model_providers.mock]',
-        'name = "Mock vLLM"',
-        `base_url = "${opts.mockUrl}/v1"`,
-        '',
-        '[roles]',
-        'main = "mock:mock-coder"',
-        '',
-        '[features]',
-        'follow_up_suggestions = false',
-        '',
-      ].join('\n'),
+      path.join(home, 'desktop.json'),
+      JSON.stringify({ onboarded: opts.onboarded ?? true, theme: opts.theme ?? 'light', notifyTurnComplete: 'never', notifyApprovals: false, keepAwake: false, keepRunningInTray: false, reducedMotion: 'on', ...opts.settings }),
     )
+    // the window opens at the size the tests (and the visual baselines) are written for
+    fs.writeFileSync(path.join(home, 'window-state.json'), JSON.stringify({ width: 1280, height: 820 }))
   }
-  fs.writeFileSync(
-    path.join(home, 'desktop.json'),
-    JSON.stringify({ onboarded: opts.onboarded ?? true, theme: opts.theme ?? 'light', notifyTurnComplete: 'never', notifyApprovals: false, keepAwake: false, keepRunningInTray: false, reducedMotion: 'on', ...opts.settings }),
-  )
-  // the window opens at the size the tests (and the visual baselines) are written for
-  fs.writeFileSync(path.join(home, 'window-state.json'), JSON.stringify({ width: 1280, height: 820 }))
   const port = await freePort()
   const proc = spawn(appBinary(), [], {
     env: {
@@ -237,13 +246,14 @@ export async function launch(
     page: main,
     home,
     project,
-    close: async () => {
+    close: async ({ keep = false } = {}) => {
       const gone = new Promise<void>((r) => (exited !== undefined ? r() : proc.once('exit', () => r())))
       // quit like the user would, so the engine stops cleanly; kill only if that hangs
       await main.evaluate(() => void (window as any).odex.app.quit()).catch(() => {})
       await Promise.race([gone, new Promise((r) => setTimeout(r, 8000))])
       if (exited === undefined) kill()
       await attachedBrowser.close().catch(() => {})
+      if (keep) return
       try {
         fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
       } catch {
