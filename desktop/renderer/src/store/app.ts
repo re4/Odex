@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { create } from 'zustand'
 import type {
   AutomationRun,
@@ -105,6 +106,8 @@ interface AppState {
   roles: Record<string, string | undefined>
   /** Discovered models removed from the list (`hidden_models`). */
   hiddenModels: string[]
+  /** The model a thread runs on when it names none, or names one that is gone (the engine's pick). */
+  defaultModel: string | null
   providers: ProviderInfo[]
   mcp: McpServerStatus[]
   serverRequests: ServerRequest[]
@@ -133,6 +136,8 @@ interface AppState {
   refreshThreads: () => Promise<void>
   refreshProjects: () => Promise<void>
   refreshModels: (refresh?: boolean) => Promise<void>
+  /** Put a removed model back in the list. */
+  restoreModel: (key: string) => Promise<void>
   selectThread: (id: string | null) => Promise<void>
   loadThread: (id: string) => Promise<void>
   patchThread: (id: string, patch: Partial<ThreadState>) => void
@@ -259,6 +264,7 @@ export const useApp = create<AppState>((set, get) => ({
   models: [],
   roles: {},
   hiddenModels: [],
+  defaultModel: null,
   providers: [],
   mcp: [],
   serverRequests: [],
@@ -313,7 +319,12 @@ export const useApp = create<AppState>((set, get) => ({
 
   refreshModels: async (refresh = false) => {
     const [m, p] = await Promise.all([call('model/list', {}), call('provider/list', { refresh })])
-    set({ models: m.models, roles: m.roles, hiddenModels: m.hidden, providers: p.providers })
+    set({ models: m.models, roles: m.roles, hiddenModels: m.hidden, defaultModel: m.defaultModel ?? null, providers: p.providers })
+  },
+
+  restoreModel: async (key) => {
+    await call('config/write', { edits: [{ keyPath: 'hidden_models', value: get().hiddenModels.filter((k) => k !== key) }] })
+    await get().refreshModels()
   },
 
   selectThread: async (id) => {
@@ -480,7 +491,7 @@ export const useApp = create<AppState>((set, get) => ({
         break
       case 'providers/updated':
         set({ providers: p.providers })
-        void call('model/list', {}).then((m) => set({ models: m.models, roles: m.roles, hiddenModels: m.hidden })).catch(() => {})
+        void call('model/list', {}).then((m) => set({ models: m.models, roles: m.roles, hiddenModels: m.hidden, defaultModel: m.defaultModel ?? null })).catch(() => {})
         break
       case 'projects/changed':
         set({ projects: p.projects })
@@ -533,6 +544,32 @@ export function selectedThread(): ThreadState | undefined {
 
 export function isRunning(t: Thread | undefined): boolean {
   return !!t && (t.status === 'running' || t.status === 'waitingApproval' || t.status === 'reconnecting' || t.status === 'compacting')
+}
+
+/** A model an endpoint serves that was removed from the model list (`hidden_models`). */
+export interface RemovedModel {
+  key: string
+  providerId: string
+  providerName: string
+  modelId: string
+}
+
+/** The removed models that can be put back right now: an endpoint serves them and the list lacks them. */
+export function removedServed(providers: ProviderInfo[], hidden: string[], models: ModelInfo[]): RemovedModel[] {
+  const out: RemovedModel[] = []
+  for (const p of providers)
+    for (const m of p.models) {
+      const key = `${p.id}:${m.id}`
+      if (hidden.includes(key) && !models.some((x) => x.providerId === p.id && x.modelId === m.id)) out.push({ key, providerId: p.id, providerName: p.name, modelId: m.id })
+    }
+  return out
+}
+
+export function useRemovedServed(): RemovedModel[] {
+  const providers = useApp((s) => s.providers)
+  const hidden = useApp((s) => s.hiddenModels)
+  const models = useApp((s) => s.models)
+  return useMemo(() => removedServed(providers, hidden, models), [providers, hidden, models])
 }
 
 // Exposed for end-to-end tests and debugging from devtools.

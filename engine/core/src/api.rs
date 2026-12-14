@@ -760,8 +760,23 @@ pub fn model_list(engine: &Engine) -> ModelListResponse {
     ModelListResponse {
         models: engine.registry.list(),
         roles: s.roles.iter().map(|(k, v)| (k.as_str().to_string(), v.clone())).collect(),
-        hidden: engine.config.read().unwrap().user.hidden_models.clone(),
+        hidden: live_hidden(&engine.config.read().unwrap().user),
+        // as the key the list gives that model: a role may name it by its served id instead
+        default_model: engine
+            .registry
+            .default_main()
+            .and_then(|k| engine.registry.resolve(&k))
+            .map(|h| h.model.key.clone()),
     }
+}
+
+/// The `hidden_models` entries of endpoints that are configured. An entry whose endpoint is gone
+/// (one removed by a version that left these behind) hides nothing now, and would hide a model
+/// nobody removed if an endpoint were added under that id again. Whatever writes `hidden_models`
+/// writes this, so those entries go.
+fn live_hidden(user: &odex_protocol::config_types::ConfigToml) -> Vec<String> {
+    let names_endpoint = |h: &String| user.model_providers.keys().any(|p| h.starts_with(&format!("{p}:")));
+    user.hidden_models.iter().filter(|h| names_endpoint(h)).cloned().collect()
 }
 
 /// Remove a model from the list: drop its `[models]` entry, hide it if an
@@ -782,7 +797,7 @@ pub fn model_remove(engine: &Engine, p: ModelRemoveParams) -> EResult<ModelListR
         edits.push(ConfigEdit { key_path: format!("models.{}", quote_key(&m.key)), value: Value::Null });
     }
     if m.available || !configured {
-        let mut hidden = user.hidden_models.clone();
+        let mut hidden = live_hidden(&user);
         if !hidden.contains(&served) {
             hidden.push(served.clone());
         }
@@ -866,40 +881,84 @@ pub async fn provider_upsert(engine: &Engine, p: ProviderUpsertParams) -> EResul
         prov.api_key = None;
     }
     let value = serde_json::to_value(&prov).map_err(|e| bad(e.to_string()))?;
-    config_write(
-        engine,
-        ConfigWriteParams {
-            edits: vec![ConfigEdit { key_path: format!("model_providers.{}", p.id), value }],
-            project_path: None,
-        },
-    )?;
-    if let Some(k) = p.api_key {
-        let key = odex_llm::registry::secret_key_for_provider(&p.id);
-        engine.registry.set_secret(&key, Some(k.clone()));
-        engine.secrets.write().unwrap().insert(key.clone(), k.clone());
-        let _ =
-            engine.emitter().request(server_request::SECRETS_STORE, &SecretsStoreParams { key, value: Some(k) }).await;
+    // The key goes in first: writing the config starts a probe of the endpoint, and a probe
+    // that leaves without the key comes back "unauthorized".
+    let key = odex_llm::registry::secret_key_for_provider(&p.id);
+    let previous = engine.secrets.read().unwrap().get(&key).cloned();
+    if let Some(k) = &p.api_key {
+        remember_secret(engine, &key, Some(k.clone()));
     }
-    engine.registry.refresh().await;
-    crate::model_watch::check_all(engine);
-    let list = ProviderListResponse { providers: engine.registry.providers() };
-    engine.emitter().raw(notification::PROVIDERS_UPDATED, &ProvidersNotification { providers: list.providers.clone() });
-    Ok(list)
+    let mut edits = vec![ConfigEdit { key_path: format!("model_providers.{}", p.id), value }];
+    // A new endpoint starts clean: it does not inherit the models someone removed from an earlier
+    // endpoint that had this id.
+    let user = engine.config.read().unwrap().user.clone();
+    if !user.model_providers.contains_key(&p.id) {
+        let hidden = live_hidden(&user);
+        if hidden != user.hidden_models {
+            edits.push(ConfigEdit { key_path: "hidden_models".into(), value: json!(hidden) });
+        }
+    }
+    let written = config_write(engine, ConfigWriteParams { edits, project_path: None });
+    if let Err(e) = written {
+        if p.api_key.is_some() {
+            remember_secret(engine, &key, previous);
+        }
+        return Err(e);
+    }
+    // The client keeps the key (encrypted) for the next start. One that does not store secrets
+    // leaves it to this run; one that does and fails must say so, or the key is silently gone
+    // after a restart.
+    let mut not_stored = None;
+    if let Some(k) = p.api_key {
+        let params = SecretsStoreParams { key, value: Some(k) };
+        if let Err(e) = engine.emitter().request(server_request::SECRETS_STORE, &params).await {
+            if engine.emitter().sink().capabilities().secrets {
+                not_stored = Some(e);
+            }
+        }
+    }
+    engine.refresh_providers().await;
+    if let Some(e) = not_stored {
+        return Err(EngineError::new(
+            jsonrpc::error_codes::INTERNAL_ERROR,
+            format!(
+                "The endpoint was saved, but its API key could not be stored and will be gone when Odex restarts: {e:#}"
+            ),
+        ));
+    }
+    Ok(ProviderListResponse { providers: engine.registry.providers() })
 }
 
+/// Remove an endpoint and everything that names it: its key, its `[models]` entries, its hidden
+/// models, and roles or the default model that point at one of its models. Left behind, those
+/// would resolve to nothing, or come back to life when another endpoint is added under the id.
 pub async fn provider_remove(engine: &Engine, p: ProviderIdParams) -> EResult<ProviderListResponse> {
-    config_write(
-        engine,
-        ConfigWriteParams {
-            edits: vec![ConfigEdit { key_path: format!("model_providers.{}", p.id), value: Value::Null }],
-            project_path: None,
-        },
-    )?;
+    let user = engine.config.read().unwrap().user.clone();
+    let served = format!("{}:", p.id);
+    let own: Vec<&String> =
+        user.models.iter().filter(|(_, m)| m.provider.as_deref() == Some(p.id.as_str())).map(|(k, _)| k).collect();
+    let points_here = |v: &str| v.starts_with(&served) || own.iter().any(|k| k.as_str() == v);
+    let mut edits = vec![ConfigEdit { key_path: format!("model_providers.{}", p.id), value: Value::Null }];
+    for k in &own {
+        edits.push(ConfigEdit { key_path: format!("models.{}", quote_key(k)), value: Value::Null });
+    }
+    let hidden: Vec<String> = live_hidden(&user).into_iter().filter(|h| !h.starts_with(&served)).collect();
+    if hidden != user.hidden_models {
+        edits.push(ConfigEdit { key_path: "hidden_models".into(), value: json!(hidden) });
+    }
+    for (role, v) in &user.roles {
+        if points_here(v) {
+            edits.push(ConfigEdit { key_path: format!("roles.{}", quote_key(role)), value: Value::Null });
+        }
+    }
+    if user.model.as_deref().is_some_and(points_here) {
+        edits.push(ConfigEdit { key_path: "model".into(), value: Value::Null });
+    }
+    config_write(engine, ConfigWriteParams { edits, project_path: None })?;
     let key = odex_llm::registry::secret_key_for_provider(&p.id);
-    engine.registry.set_secret(&key, None);
+    remember_secret(engine, &key, None);
     let _ = engine.emitter().request(server_request::SECRETS_STORE, &SecretsStoreParams { key, value: None }).await;
-    engine.registry.refresh().await;
-    crate::model_watch::check_all(engine);
+    engine.refresh_providers().await;
     Ok(ProviderListResponse { providers: engine.registry.providers() })
 }
 
@@ -1177,10 +1236,7 @@ pub fn config_write(engine: &Engine, p: ConfigWriteParams) -> EResult<ConfigRead
             crate::extensions::sync_mcp(&e2).await;
         }
         if touches_providers {
-            e2.registry.refresh().await;
-            crate::model_watch::check_all(&e2);
-            e2.emitter()
-                .raw(notification::PROVIDERS_UPDATED, &ProvidersNotification { providers: e2.registry.providers() });
+            e2.refresh_providers().await;
         }
     });
     Ok(config_read(engine))
@@ -1965,18 +2021,28 @@ pub async fn pr_check_log(engine: &Engine, p: PrCheckLogParams) -> EResult<PrChe
     Ok(PrCheckLogResponse { text, truncated })
 }
 
-/// Update one in-memory secret (the desktop stored it encrypted); applies without a restart.
-pub fn secrets_set(engine: &Engine, p: SecretsStoreParams) -> EmptyResponse {
-    let value = p.value.filter(|v| !v.is_empty());
-    engine.registry.set_secret(&p.key, value.clone());
+/// Keep a secret in memory, or forget it (`None` or empty). Returns whether that changed an
+/// endpoint's API key.
+fn remember_secret(engine: &Engine, key: &str, value: Option<String>) -> bool {
+    let value = value.filter(|v| !v.is_empty());
+    let changed = engine.registry.set_secret(key, value.clone());
     let mut s = engine.secrets.write().unwrap();
     match value {
         Some(v) => {
-            s.insert(p.key, v);
+            s.insert(key.to_string(), v);
         }
         None => {
-            s.remove(&p.key);
+            s.remove(key);
         }
+    }
+    changed
+}
+
+/// Update one in-memory secret (the desktop stored it encrypted); applies without a restart.
+pub fn secrets_set(engine: &Engine, p: SecretsStoreParams) -> EmptyResponse {
+    if remember_secret(engine, &p.key, p.value) {
+        // an endpoint's key: what the last probe found with the old one no longer holds
+        engine.refresh_providers_soon();
     }
     EmptyResponse {}
 }
