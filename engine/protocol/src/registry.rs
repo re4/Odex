@@ -91,6 +91,9 @@ requests!(CLIENT_REQUESTS, method {
     PROVIDER_REMOVE = "provider/remove": ProviderIdParams => ProviderListResponse,
     PROVIDER_TEST = "provider/test": ProviderTestParams => ProviderTestResult,
     DOCTOR_RUN = "doctor/run": DoctorRunParams => DoctorRunResponse,
+    SWARM_START = "swarm/start": SwarmStartParams => SwarmBoard,
+    SWARM_READ = "swarm/read": ThreadIdParams => SwarmReadResponse,
+    SWARM_CONTROL = "swarm/control": SwarmControlParams => SwarmBoard,
     PRESET_PREVIEW = "preset/preview": PresetPreviewParams => PresetPreviewResponse,
     WORKSPACE_FILE = "workspace/file": WorkspaceFileParams => WorkspaceFileResponse,
     THREAD_HANDOFF = "thread/handoff": ThreadTransferParams => ThreadResponse,
@@ -210,6 +213,7 @@ requests!(CLIENT_REQUESTS, method {
 });
 
 notifications!(SERVER_NOTIFICATIONS, notification {
+    SWARM_UPDATED = "swarm/updated": SwarmBoard,
     THREAD_STARTED = "thread/started": ThreadNotification,
     THREAD_UPDATED = "thread/updated": ThreadNotification,
     THREAD_DELETED = "thread/deleted": ThreadIdNotification,

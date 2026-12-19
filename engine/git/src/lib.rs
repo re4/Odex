@@ -11,6 +11,7 @@
 //! Timestamps (`GitCommitInfo::timestamp`, PR timeline/comment times) are Unix milliseconds.
 
 mod cmd;
+mod combine;
 mod diff;
 mod error;
 pub mod pr;

@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { create } from 'zustand'
 import type {
   AutomationRun,
+  SwarmBoard,
   PermissionMode,
   ReasoningEffort,
   ContextStatus,
@@ -41,6 +42,7 @@ export interface Attachment {
 export type ThreadTurn = Turn & { items: ThreadItem[] }
 
 export interface ThreadState {
+  swarm?: SwarmBoard | null
   thread: Thread
   loaded: boolean
   loading: boolean
@@ -65,7 +67,7 @@ export interface ServerRequest {
   params: any
 }
 
-export type SidePanelTab = 'review' | 'plan' | 'sources' | 'files' | 'browser' | 'git' | 'terminal'
+export type SidePanelTab = 'review' | 'plan' | 'swarm' | 'sources' | 'files' | 'browser' | 'git' | 'terminal'
 export type MainView = 'thread' | 'home' | 'assistant' | 'activity' | 'automations' | 'search' | 'settings'
 export type AssistantTab = 'today' | 'tasks' | 'reminders' | 'routines' | 'activity' | 'memory' | 'connectors'
 
@@ -75,6 +77,8 @@ export interface UiState {
   sidebarWidth: number
   sidePanelOpen: boolean
   sidePanelTab: SidePanelTab
+  // Composer submission can start a team only after an explicit selection in this chat.
+  swarmSetup?: { threadId: string | null; fresh?: boolean } | null
   sidePanelWidth: number
   bottomOpen: boolean
   bottomHeight: number
@@ -309,12 +313,13 @@ export const useApp = create<AppState>((set, get) => ({
   setUi: (patch) => {
     const prev = get().ui
     const ui = { ...prev, ...patch }
+    if (!ui.sidePanelOpen || ui.sidePanelTab !== 'swarm' || ui.swarmSetup?.threadId !== get().selectedThreadId) ui.swarmSetup = null
     if (ui.newThreadProjectId !== prev.newThreadProjectId) get().patchHome({ branch: null, environment: null })
     else if (ui.newThreadRunMode !== prev.newThreadRunMode) get().patchHome({ branch: null })
     set({ ui })
     if (IS_POPOUT || IS_QUICKCHAT || ui.popout) return
     try {
-      const { view: _v, paletteOpen: _p, contextViewOpen: _c, onboardingOpen: _o, popout: _w, ...persist } = ui
+      const { view: _v, paletteOpen: _p, contextViewOpen: _c, onboardingOpen: _o, popout: _w, swarmSetup: _swarm, ...persist } = ui
       localStorage.setItem('odex.ui', JSON.stringify(persist))
     } catch {}
   },
@@ -412,6 +417,9 @@ export const useApp = create<AppState>((set, get) => ({
     const s = get()
     const th = (id: string) => s.threads[id]
     switch (method) {
+      case 'swarm/updated':
+        s.patchThread(p.threadId, { swarm: p })
+        break
       case 'thread/started':
       case 'thread/updated': {
         const t = p.thread as Thread

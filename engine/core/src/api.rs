@@ -233,8 +233,11 @@ pub async fn thread_unarchive(engine: &Engine, p: ThreadIdParams) -> EResult<Thr
 pub async fn thread_delete(engine: &Engine, p: ThreadIdParams) -> EResult<EmptyResponse> {
     if let Some(rt) = engine.loaded(&p.thread_id) {
         turn::interrupt(&rt);
+        engine.swarms.forget(&rt);
         let _ = std::fs::remove_file(&rt.rollout_path);
         let _ = std::fs::remove_dir_all(rt.outputs.dir());
+    } else if let Ok(Some((_, Some(path)))) = engine.store.get_thread(&p.thread_id) {
+        let _ = std::fs::remove_file(PathBuf::from(path).with_extension("swarm.json"));
     }
     engine.threads.lock().unwrap().remove(&p.thread_id);
     engine.store.delete_thread(&p.thread_id).map_err(EngineError::from)?;
@@ -274,6 +277,15 @@ pub async fn thread_update(engine: &Engine, p: ThreadUpdateParams) -> EResult<Th
     let model_changed = p.model.is_some();
     // a section belongs to one project: the one the thread is in after this update
     let before = rt.thread();
+    if (model_changed
+        || p.permission_mode.is_some()
+        || p.project_id.is_some()
+        || p.cwd.is_some()
+        || p.run_mode.is_some())
+        && engine.swarms.controls_workspace(&before)
+    {
+        return Err(bad("Wait for the swarm to finish before changing its model, permissions or workspace."));
+    }
     let project_after = match &p.project_id {
         Some(pid) => Some(pid.clone()).filter(|x| !x.is_empty()),
         None => before.project_id.clone(),

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowLeftRight,
   ClipboardCheck,
@@ -8,6 +8,7 @@ import {
   Globe,
   GitBranch,
   ListChecks,
+  Network,
   Maximize2,
   Minimize2,
   Plus,
@@ -18,6 +19,7 @@ import { useApp, type SidePanelTab } from '@/store/app'
 import { Menu, type MenuItem } from '@/components/ui'
 import { openFileInPanel } from '@/views/items'
 import { ReviewPanel } from '@/panels/ReviewPanel'
+import { SwarmPanel } from '@/panels/SwarmPanel'
 import { PlanPanel } from '@/panels/PlanPanel'
 import { SourcesPanel } from '@/panels/SourcesPanel'
 import { FilesPanel } from '@/panels/FilesPanel'
@@ -31,6 +33,7 @@ const TABS: Array<{ id: SidePanelTab; label: string; icon: React.ReactNode }> = 
   { id: 'plan', label: 'Plan', icon: <ListChecks size={13} /> },
   { id: 'sources', label: 'Sources', icon: <FileText size={13} /> },
   { id: 'files', label: 'Files', icon: <FolderTree size={13} /> },
+  { id: 'swarm', label: 'Swarm', icon: <Network size={13} /> },
   { id: 'git', label: 'Git', icon: <GitBranch size={13} /> },
   { id: 'browser', label: 'Browser', icon: <Globe size={13} /> },
   { id: 'terminal', label: 'Terminal', icon: <SquareTerminal size={13} /> },
@@ -69,6 +72,10 @@ export function SidePanel({ width, full }: { width?: number; full?: boolean }) {
   const ordered = orderedTabs(ui.sidePanelOrder)
   const tabs = ordered.filter((t) => t.id !== 'terminal' || terminalRight || ui.sidePanelTab === 'terminal')
   const tab = ui.sidePanelTab
+  const activeTab = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    activeTab.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [tab, width, full])
 
   const move = (from: SidePanelTab, to: SidePanelTab) => {
     if (from === to) return
@@ -127,9 +134,13 @@ export function SidePanel({ width, full }: { width?: number; full?: boolean }) {
             <button
               key={t.id}
               role="tab"
+              ref={tab === t.id ? activeTab : undefined}
               aria-selected={tab === t.id}
               className={`tab ${dragOver === t.id ? 'sp-drop' : ''}`}
-              onClick={() => setUi({ sidePanelTab: t.id })}
+              onClick={() => setUi({
+                sidePanelTab: t.id,
+                swarmSetup: t.id === 'swarm' ? { threadId: useApp.getState().selectedThreadId } : null,
+              })}
               draggable
               onDragStart={(e) => {
                 dragging.current = t.id
@@ -192,6 +203,7 @@ export function SidePanel({ width, full }: { width?: number; full?: boolean }) {
       <div className="panel-body" style={{ position: 'relative', display: 'flex', flexDirection: 'column' }}>
         {tab === 'review' && <ReviewPanel />}
         {tab === 'plan' && <PlanPanel />}
+        {tab === 'swarm' && <SwarmPanel />}
         {tab === 'sources' && <SourcesPanel />}
         {tab === 'files' && <FilesPanel />}
         {tab === 'git' && <GitPanel />}

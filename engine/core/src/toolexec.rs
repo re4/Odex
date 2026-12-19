@@ -22,6 +22,7 @@ use crate::thread::ThreadRt;
 use crate::turn::complete_item;
 
 pub struct TurnCtx {
+    pub swarm: Option<crate::swarm::Participant>,
     pub turn_id: String,
     pub turn_index: u32,
     pub cancel: CancellationToken,
@@ -80,7 +81,10 @@ pub fn tool_specs(
     }
     tools.extend(crate::extensions::extra_tools(engine, rt, t, s, handle));
     tools.extend(generation_specs(s));
-    if matches!(mode, TurnMode::Plan | TurnMode::Review) {
+    let read_only_worker = t.kind == ThreadKind::Subagent
+        && t.permission_mode == PermissionMode::ReadOnly
+        && engine.swarms.controls_workspace(t);
+    if read_only_worker || matches!(mode, TurnMode::Plan | TurnMode::Review) {
         tools.retain(|tool| {
             READ_ONLY_TOOLS.contains(&tool.name.as_str()) || crate::extensions::is_read_only_extra(&tool.name)
         });
@@ -306,6 +310,10 @@ async fn dispatch(o: &Out<'_>) -> ToolOutcome {
         "read_output" => read_output(o),
         "recall" => recall(o),
         "read_terminal" => read_terminal(o).await,
+        "swarm_board" | "swarm_message" | "swarm_delegate" => match &tctx.swarm {
+            Some(member) => member.tool(engine, call, &o.args),
+            None => o.err("No active swarm"),
+        },
         "spawn_agent" => crate::subagents::spawn_tool(engine, rt, tctx, call, &o.args).await,
         "wait_agents" => crate::subagents::wait_tool(engine, rt, tctx, call, &o.args).await,
         other => match crate::extensions::run_extra_tool(engine, rt, tctx, call, &o.args, &o.summary).await {
@@ -409,6 +417,9 @@ async fn approve_exec(
     let s = &o.tctx.settings;
     let t = o.rt.thread();
     let eval = o.engine.exec_policy_eval(&t, command, shell_kind(s));
+    if o.tctx.swarm.is_some() && t.permission_mode == PermissionMode::ReadOnly && !eval.known_safe {
+        return Err(o.err("This worker can only run read-only commands."));
+    }
     let argv_list = eval.commands.clone().unwrap_or_default();
     // persisted "Always allow" rules count like a session approval (Auto mode only)
     let session_allows = o.rt.session_allow.lock().unwrap().allows_command(&argv_list)
@@ -819,6 +830,15 @@ async fn approve_writes(
     let t = o.rt.thread();
     if o.tctx.mode != TurnMode::Default {
         return Err(o.err("this turn is read-only (planning/review mode); describe the change instead of making it"));
+    }
+    if o.tctx.swarm.is_some() {
+        let Some(wt) = &t.worktree else {
+            return Err(o.err("This worker has no editing worktree."));
+        };
+        let root = [PathBuf::from(&wt.path)];
+        if paths.iter().any(|p| !approval::within_roots(p, &root)) {
+            return Err(o.err("Swarm file edits must stay inside the assigned worktree."));
+        }
     }
     let roots = o.engine.writable_roots(&t, &o.tctx.settings);
     let outside: Vec<String> =
