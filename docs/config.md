@@ -262,6 +262,8 @@ xhigh = { reasoning_effort = "xhigh" }
 
 The built-in **`qwen4`** preset (any served name containing `qwen4`) sets all of this for Qwen4: the four modes above, `high` as the default, `preserve_thinking`, vision, and the sampling the model card gives for thinking and non-thinking use. Serve it with `--tool-call-parser qwen4 --reasoning-parser qwen4` (vLLM 0.36 or later).
 
+The built-in **`muse-glimmer-1_5`** preset (a served name containing `glimmer-1.5` or `glimmer_1_5`) covers Muse Glimmer 1.5, whose thinking cannot be switched off. Its modes are **Low / Medium / High / Extra high**, with `xhigh` as the default, as on the model card. Each mode sends its level as the `reasoning_effort` request field and as `chat_template_kwargs.reasoning_effort`. `none` and `minimal` send `low`: the model's chat template raises an error for any value outside those four. Serve it with `--tool-call-parser muse_glimmer --reasoning-parser muse_glimmer`.
+
 ## `[roles]`
 
 Maps each role to a model key. Every role falls back to `main`, and `main` falls back to the first discovered chat model.
