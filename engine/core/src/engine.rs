@@ -65,6 +65,7 @@ pub struct EngineInner {
     pub secrets: RwLock<BTreeMap<String, String>>,
     pub kill_switch: AtomicBool,
     pub subagents: crate::subagents::SubagentHub,
+    pub swarms: crate::swarm::Hub,
     pub file_indexes: Mutex<HashMap<String, odex_file_search::FileIndex>>,
     pub ext: crate::extensions::Extensions,
     pub mcp_rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<odex_mcp_client::McpEvent>>>,
@@ -107,6 +108,7 @@ impl Engine {
             secrets: RwLock::new(BTreeMap::new()),
             kill_switch: AtomicBool::new(false),
             subagents: Default::default(),
+            swarms: Default::default(),
             file_indexes: Mutex::new(HashMap::new()),
         })))
     }
@@ -366,6 +368,13 @@ impl Engine {
 
     /// Folders the sandbox lets the agent write.
     pub fn writable_roots(&self, t: &Thread, s: &Settings) -> Vec<PathBuf> {
+        if t.kind == ThreadKind::Subagent && self.swarms.controls_workspace(t) {
+            let mut roots = vec![self.sandbox_temp()];
+            if let Some(wt) = &t.worktree {
+                roots.push(PathBuf::from(&wt.path));
+            }
+            return roots;
+        }
         let mut roots = vec![PathBuf::from(&t.cwd)];
         if let Some(wt) = &t.worktree {
             roots.push(PathBuf::from(&wt.path));

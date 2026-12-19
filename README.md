@@ -17,8 +17,9 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 - IDE context: include your editor's active file, selection and open files with each message ([docs/ide-context.md](docs/ide-context.md)).
 - **Local** and **Worktree** run modes. Worktree mode gives each thread its own git worktree, with setup scripts and hand-off back to your branch.
 - Composer with model, thinking-mode and permission pickers, `@` mentions, a `/` command menu, attachments, and queueing or steering while a turn runs.
-- Slash commands: `/plan`, `/goal`, `/compact`, `/review`, `/init`, `/status`, `/mcp`, `/plugins`, `/model`, `/thinking`, `/memories`, `/approve`, `/skills`, `/fork`, `/side`, `/ide-context`, and more.
+- Slash commands include `/plan`, `/swarm`, `/goal`, `/compact`, `/review`, `/init`, `/status`, `/mcp`, `/plugins`, `/model`, `/thinking`, `/memories`, `/approve`, `/skills`, `/fork`, `/side`, `/ide-context`, and more.
 - Subagents with live activity, identicons and diff stats.
+- [Swarm Mode](docs/swarm.md) lets a lead divide a task among workers, coordinate on a shared board and summarize their findings. Give each worker its own model and optionally an isolated Git worktree.
 - A review pane with stage, unstage and revert per file or hunk, plus inline comments sent back to the agent. Commit with an AI-written message, push, open PRs, and use the PR panel and PR Chat.
 - Per-turn undo snapshots, an integrated terminal, project run actions, a command palette, file search and `odex://` deep links.
 

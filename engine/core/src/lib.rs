@@ -27,6 +27,7 @@ pub mod starters;
 pub mod store;
 pub mod subagents;
 pub mod summarizer;
+pub mod swarm;
 pub mod thread;
 pub mod toolexec;
 mod transfer;

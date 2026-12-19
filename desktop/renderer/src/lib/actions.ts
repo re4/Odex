@@ -60,7 +60,7 @@ export async function createThread(opts: NewThreadOpts = {}): Promise<string | n
 }
 
 /** Messages and commands must honor the same Home selections. */
-export async function createHomeThread(): Promise<string | null> {
+export async function createHomeThread(preserveDraft = false): Promise<string | null> {
   const { ui, home, projects, models, resetHome } = useApp.getState()
   const project = projects.find((p) => p.id === ui.newThreadProjectId)
   const runMode = project?.isGit ? ui.newThreadRunMode : 'local'
@@ -75,7 +75,7 @@ export async function createHomeThread(): Promise<string | null> {
     effort: home.effort ?? undefined,
     permissionMode: home.permission,
   })
-  if (id && useApp.getState().home === home) resetHome()
+  if (id && !preserveDraft && useApp.getState().home === home) resetHome()
   return id
 }
 
@@ -564,6 +564,19 @@ export interface SlashCommand {
 }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
+  {
+    name: 'swarm',
+    description: 'Open a team of parallel agents',
+    run: async (tid, arg) => {
+      const s = useApp.getState()
+      const current = tid ? s.threads[tid]?.draft : s.home.text
+      const text = arg || current?.replace(/^\/swarm\b\s*/, '') || ''
+      if (tid) s.patchThread(tid, { draft: text })
+      else s.patchHome({ text })
+      s.setUi({ sidePanelOpen: true, sidePanelTab: 'swarm', sidePanelLayout: 'split', swarmSetup: { threadId: tid, fresh: !!text.trim() } })
+      return false
+    },
+  },
   {
     name: 'plan',
     description: 'Plan first: explore read-only and propose a plan for approval',

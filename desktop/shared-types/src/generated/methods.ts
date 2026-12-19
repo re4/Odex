@@ -147,6 +147,10 @@ import type { SkillsListParams } from "./SkillsListParams";
 import type { SkillsListResponse } from "./SkillsListResponse";
 import type { SourcesNotification } from "./SourcesNotification";
 import type { SuggestPromptsResponse } from "./SuggestPromptsResponse";
+import type { SwarmBoard } from "./SwarmBoard";
+import type { SwarmControlParams } from "./SwarmControlParams";
+import type { SwarmReadResponse } from "./SwarmReadResponse";
+import type { SwarmStartParams } from "./SwarmStartParams";
 import type { TerminalReadParams } from "./TerminalReadParams";
 import type { TerminalReadResponse } from "./TerminalReadResponse";
 import type { ThreadArchiveParams } from "./ThreadArchiveParams";
@@ -221,6 +225,9 @@ export interface ClientRequestMap {
   "provider/remove": { params: ProviderIdParams; result: ProviderListResponse };
   "provider/test": { params: ProviderTestParams; result: ProviderTestResult };
   "doctor/run": { params: DoctorRunParams; result: DoctorRunResponse };
+  "swarm/start": { params: SwarmStartParams; result: SwarmBoard };
+  "swarm/read": { params: ThreadIdParams; result: SwarmReadResponse };
+  "swarm/control": { params: SwarmControlParams; result: SwarmBoard };
   "preset/preview": { params: PresetPreviewParams; result: PresetPreviewResponse };
   "workspace/file": { params: WorkspaceFileParams; result: WorkspaceFileResponse };
   "thread/handoff": { params: ThreadTransferParams; result: ThreadResponse };
@@ -329,6 +336,7 @@ export interface ClientRequestMap {
 }
 
 export interface ServerNotificationMap {
+  "swarm/updated": SwarmBoard;
   "thread/started": ThreadNotification;
   "thread/updated": ThreadNotification;
   "thread/deleted": ThreadIdNotification;

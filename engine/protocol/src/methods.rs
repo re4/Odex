@@ -428,6 +428,84 @@ pub struct PresetPreviewResponse {
     pub warnings: Vec<String>,
 }
 
+/// The user controls role, model and edit permission. The planner may only fill in task text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmRole {
+    pub role: String,
+    #[serde(default)]
+    pub task: String,
+    pub model: Option<String>,
+    #[serde(default)]
+    pub write: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmStartParams {
+    pub thread_id: String,
+    pub objective: String,
+    pub workers: Vec<SwarmRole>,
+    pub concurrency: u32,
+    #[serde(default)]
+    pub allow_delegation: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmJob {
+    pub id: String,
+    pub parent: String,
+    pub assignment: SwarmRole,
+    pub status: String,
+    pub thread_id: Option<String>,
+    pub branch: Option<String>,
+    pub report: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmMessage {
+    pub from: String,
+    pub to: String,
+    pub text: String,
+    #[ts(type = "number")]
+    pub sent_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmBoard {
+    pub id: String,
+    pub thread_id: String,
+    pub objective: String,
+    pub leader_model: String,
+    pub phase: String,
+    pub concurrency: u32,
+    pub allow_delegation: bool,
+    pub jobs: Vec<SwarmJob>,
+    pub messages: Vec<SwarmMessage>,
+    pub integration: Option<String>,
+    #[ts(type = "number")]
+    pub started_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmReadResponse {
+    pub board: Option<SwarmBoard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SwarmControlParams {
+    pub thread_id: String,
+    pub run_id: String,
+    pub action: String,
+    pub target: Option<String>,
+    pub text: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFileParams {

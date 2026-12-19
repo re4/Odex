@@ -21,6 +21,7 @@ use crate::toolexec::{self, TurnCtx};
 /// Per-turn overrides from `turn/start`.
 #[derive(Debug, Clone, Default)]
 pub struct TurnOpts {
+    pub swarm: Option<crate::swarm::Participant>,
     pub mode: TurnMode,
     /// Model for this turn only (the thread's own model is left alone).
     pub model: Option<String>,
@@ -177,8 +178,9 @@ fn launch(engine: &Engine, rt: Arc<ThreadRt>, claim: Claim, input: Vec<UserInput
     tokio::spawn(async move {
         // a new worktree's environment setup script finishes before the agent starts
         crate::worktrees::wait_for_setup(&e, &rt, &cancel).await;
+        let swarm = opts.swarm.clone();
         let finished = run_turn(&e, rt.clone(), t2, input, opts, cancel, steer_rx).await;
-        after_turn(&e, rt, finished).await;
+        after_turn(&e, rt, finished, swarm).await;
     });
     turn
 }
@@ -818,6 +820,15 @@ async fn run_turn(
     rt.loop_guard.lock().unwrap().reset();
     announce_mcp(engine, &rt, &turn.id, crate::extensions::activate_mcp_for_input(engine, &rt, &t0, &text, &input));
 
+    let mut inbox_cursor = 0;
+    if let Some(lead) = opts.swarm.as_ref().filter(|m| m.is_lead()) {
+        if main.is_ok() && !cancel.is_cancelled() {
+            let result = lead.coordinate(engine, &rt, &turn.id, &cancel).await;
+            if !cancel.is_cancelled() {
+                push_nudge(engine, &rt, &turn.id, turn_index, &result).await;
+            }
+        }
+    }
     let mut overflow_retries = 0u32;
     let mut max_tokens_cap: Option<u32> = None;
     let mut empty_responses = 0u32;
@@ -855,8 +866,14 @@ async fn run_turn(
                 break;
             }
         };
-        let tools: Vec<ToolSpec> =
+        let mut tools: Vec<ToolSpec> =
             toolexec::tool_specs(engine, &rt, &t, &s, Some(&handle), handle.model.tool_profile, mode);
+        if let Some(member) = &opts.swarm {
+            member.tools(&mut tools);
+            if let Some(messages) = member.inbox(&mut inbox_cursor, false) {
+                push_nudge(engine, &rt, &turn.id, turn_index, &messages).await;
+            }
+        }
         let system = engine.system_parts(&t, &s, mode);
         let pinned = engine.pinned(&rt, &s);
         let est = engine.registry.estimator(&handle.model.key);
@@ -1058,6 +1075,10 @@ async fn run_turn(
                 }
                 LoopVerdict::Ok => {}
             }
+            if let Some(messages) = opts.swarm.as_ref().and_then(|m| m.inbox(&mut inbox_cursor, true)) {
+                push_nudge(engine, &rt, &turn.id, turn_index, &messages).await;
+                continue;
+            }
             final_text = content;
             break;
         }
@@ -1104,6 +1125,7 @@ async fn run_turn(
             }
         }
         let tctx = TurnCtx {
+            swarm: opts.swarm.clone(),
             turn_id: turn.id.clone(),
             turn_index,
             cancel: cancel.clone(),
@@ -1260,7 +1282,7 @@ fn index_entry(engine: &Engine, rt: &ThreadRt, e: &HistoryEntry) {
     engine.store.index_recall(&rt.id, &e.id, e.turn_index, &label, &text);
 }
 
-async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished) {
+async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished, swarm: Option<crate::swarm::Participant>) {
     let turn = f.turn.clone();
     // The turn is over but keeps the thread, marked as finishing, until `hand_over` below has
     // decided what follows. Letting go first would let a message that arrives during the work
@@ -1297,6 +1319,9 @@ async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished) {
         engine.emitter().diff_updated(&rt.id, Some(&turn.id), stats);
     }
     engine.subagents.finished(&rt.id, &f.final_text, turn.status);
+    if let Some(member) = swarm {
+        member.finish(engine, &rt, &turn, &f.final_text);
+    }
 
     let completed = turn.status == TurnStatus::Completed;
     let synthetic = || TurnOpts { synthetic: true, ..Default::default() };

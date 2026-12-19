@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AppWindow, ArrowUp, Atom, Boxes, ChartNoAxesColumnIncreasing, ChevronDown, Code2, FileText, Folder, GitBranch, ListChecks, MessageSquare, Monitor, Package, Plug, Plus, ScrollText, ShieldCheck, Sparkles, Square, SquareSlash, X } from 'lucide-react'
+import { AppWindow, ArrowUp, Atom, Boxes, ChartNoAxesColumnIncreasing, ChevronDown, Code2, FileText, Folder, GitBranch, ListChecks, MessageSquare, Monitor, Network, Package, Plug, Plus, ScrollText, ShieldCheck, Sparkles, Square, SquareSlash, X } from 'lucide-react'
 import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, PluginCommandInfo, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
 import { isRemote } from '@/lib/remote'
 import { isRunning, useApp, useRemovedServed, type Attachment } from '@/store/app'
@@ -236,9 +236,10 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   const [threadPlan, setThreadPlan] = useState(false)
   const planNext = threadId ? threadPlan : home.plan
   const setPlanNext = useCallback((value: boolean) => {
+    if (value && useApp.getState().ui.swarmSetup?.threadId === threadId) setUi({ swarmSetup: null })
     if (threadId) setThreadPlan(value)
     else patchHome({ plan: value })
-  }, [threadId, patchHome])
+  }, [threadId, patchHome, setUi])
   const setHomeBranch = useCallback((branch: string | null) => patchHome({ branch }), [patchHome])
   const setHomeEnv = useCallback((environment: string) => patchHome({ environment }), [patchHome])
   const draft = threadId ? (ts?.draft ?? '') : home.text
@@ -265,6 +266,14 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
 
   const thread = ts?.thread
   const running = isRunning(thread)
+  const swarmOpen = ui.sidePanelOpen && ui.sidePanelTab === 'swarm'
+  const swarmEligible = !thread || thread.kind === 'normal' || thread.kind === 'side'
+  const swarmSetup = swarmOpen && swarmEligible && !running && ui.swarmSetup?.threadId === threadId
+    && (!ts?.swarm || ui.swarmSetup.fresh)
+  const swarmActive = swarmOpen && (!!ts?.swarm || swarmSetup)
+  useEffect(() => {
+    if (swarmSetup && planNext) setPlanNext(false)
+  }, [swarmSetup, planNext, setPlanNext])
   // A new thread runs on the model picked here while the list still has it, else on the engine's
   // default: the `main` role when it names a usable model. A role or pick that names a model
   // which is gone is not shown as the selection.
@@ -798,6 +807,10 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
         return
       }
     }
+    if (swarmSetup && !forcePlan) {
+      window.dispatchEvent(new CustomEvent('odex:swarm-submit'))
+      return
+    }
     // `!cmd` runs a user shell command in the thread (unsandboxed, shown in the thread)
     if (text.startsWith('!') && text.length > 1 && !attachments.length && !forcePlan) {
       const command = text.slice(1).trim()
@@ -1166,6 +1179,15 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
           <button className={`chip ${planNext ? 'active' : ''}`} title="Plan first (Shift+Tab)" aria-pressed={planNext} onClick={() => setPlanNext(!planNext)}>
             <ListChecks size={13} /> Plan
           </button>
+          {swarmEligible && (
+            <button className={`chip swarm-chip ${swarmActive ? 'active' : ''}`} aria-label="Swarm mode" title="Swarm mode · coordinate a team" aria-pressed={swarmActive}
+              onClick={() => setUi({
+                sidePanelOpen: !swarmActive, sidePanelTab: 'swarm', sidePanelLayout: 'split',
+                swarmSetup: swarmActive ? null : { threadId },
+              })}>
+              <Network size={14} /><span>Swarm</span>
+            </button>
+          )}
           <span className="spacer" />
           {threadId && <ContextRing threadId={threadId} />}
           {running && !canSend ? (
@@ -1173,7 +1195,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
               <Square size={12} fill="currentColor" />
             </button>
           ) : (
-            <button className="send-btn" aria-label="Send" title={running ? (settings?.followUpBehavior === 'steer' ? 'Steer (Enter) · Queue (Ctrl+Shift+Enter)' : 'Queue (Enter) · Steer (Ctrl+Shift+Enter)') : 'Send (Enter)'} disabled={!canSend} onClick={() => void submit()}>
+            <button className="send-btn" aria-label={swarmSetup ? 'Start swarm from composer' : 'Send'} title={swarmSetup ? 'Start swarm' : running ? (settings?.followUpBehavior === 'steer' ? 'Steer (Enter) · Queue (Ctrl+Shift+Enter)' : 'Queue (Enter) · Steer (Ctrl+Shift+Enter)') : 'Send (Enter)'} disabled={!canSend} onClick={() => void submit()}>
               <ArrowUp size={18} />
             </button>
           )}
