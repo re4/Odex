@@ -8,7 +8,7 @@ import {
   Clock,
   FolderPlus,
   GitBranch,
-  MessageSquarePlus,
+  SquarePen,
   MoreHorizontal,
   Pin,
   Plus,
@@ -21,7 +21,8 @@ import type { Project, Thread, ThreadSection } from '@shared/index'
 import { useApp } from '@/store/app'
 import * as A from '@/lib/actions'
 import { call, toast } from '@/lib/rpc'
-import { Menu, MenuItem, relativeTime } from '@/components/ui'
+import { Menu, MenuItem, ProjectFolder, relativeTime } from '@/components/ui'
+import { displayKeys } from '@/lib/shortcuts'
 import { ProjectEditor } from '@/views/ProjectEditor'
 import { canMoveToWorktree, openMoveToWorktree } from '@/views/MoveToWorktree'
 import { PrBadge } from '@/panels/PrBadge'
@@ -168,13 +169,14 @@ function SectionGroup({ p, section, index, threads, selected }: { p: Project; se
   )
 }
 
-function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[]; selected: string | null }) {
+function ProjectSection({ p, index, threads, selected }: { p: Project; index: number; threads: Thread[]; selected: string | null }) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [showAll, setShowAll] = useState(false)
   const [editing, setEditing] = useState(false)
   const setUi = useApp((s) => s.setUi)
   const selectThread = useApp((s) => s.selectThread)
   const collapsed = p.collapsed
+  const toggleProject = () => void call('project/update', { id: p.id, collapsed: !collapsed })
   // threads filed under a section that still exists; the rest stay in the plain list
   const { loose, bySection } = useMemo(() => {
     const known = new Set(p.sections.map((s) => s.id))
@@ -217,13 +219,19 @@ function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[
     <div className="sidebar-section" data-project={p.name}>
       <div
         className="sidebar-section-header"
-        onClick={() => void call('project/update', { id: p.id, collapsed: !collapsed })}
+        onClick={toggleProject}
+        onKeyDown={(e) => {
+          if (e.currentTarget === e.target && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault()
+            toggleProject()
+          }
+        }}
         role="button"
         aria-expanded={!collapsed}
         tabIndex={0}
       >
-        {collapsed ? <ChevronRight size={13} className="subtle" /> : <ChevronDown size={13} className="subtle" />}
-        <span className="ellipsis small" style={{ fontWeight: 600 }} title={p.folders.join('\n')}>
+        <ProjectFolder index={index} />
+        <span className="ellipsis project-name" title={p.folders.join('\n')}>
           {p.name}
         </span>
         {p.worktree && (
@@ -236,6 +244,9 @@ function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[
             untrusted
           </span>
         )}
+        <span className="project-chevron subtle">
+          {collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+        </span>
         <span className="actions">
           <button className="icon-btn sm" aria-label={`New thread in ${p.name}`} title="New thread" onClick={(e) => (e.stopPropagation(), newThread())}>
             <Plus size={13} />
@@ -246,7 +257,7 @@ function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[
         </span>
       </div>
       {!collapsed && (
-        <div>
+        <div className="project-threads">
           {visible.map((t) => (
             <ThreadRow key={t.id} t={t} active={t.id === selected} />
           ))}
@@ -258,12 +269,32 @@ function ProjectSection({ p, threads, selected }: { p: Project; threads: Thread[
           {p.sections.map((section, i) => (
             <SectionGroup key={section.id} p={p} section={section} index={i} threads={bySection.get(section.id) ?? []} selected={selected} />
           ))}
-          {threads.length === 0 && p.sections.length === 0 && <div className="xs subtle" style={{ padding: '2px 10px 4px 28px' }}>No threads yet</div>}
+          {threads.length === 0 && p.sections.length === 0 && <div className="xs subtle" style={{ padding: '5px 10px' }}>No threads yet</div>}
         </div>
       )}
       {anchor && <Menu anchor={anchor} items={items} onClose={() => setAnchor(null)} />}
       {editing && <ProjectEditor project={p} onClose={() => setEditing(false)} />}
     </div>
+  )
+}
+
+function EndpointStatus() {
+  const providers = useApp((s) => s.providers)
+  const ready = useApp((s) => s.engine.state === 'ready')
+  if (!ready || !providers.length) return null
+  const enabled = providers.filter((p) => p.enabled)
+  const healthy = enabled.filter((p) => p.health === 'healthy').length
+  const single = enabled.length === 1 ? enabled[0] : null
+  const allHealthy = healthy > 0 && healthy === enabled.length
+  const tone = allHealthy ? 'success' : enabled.some((p) => p.health === 'unreachable') ? 'danger' : enabled.some((p) => p.health === 'degraded') ? 'warning' : ''
+  const status = !enabled.length ? 'Endpoints disabled'
+    : single ? `${single.name} · ${allHealthy ? 'connected' : single.health}`
+    : `${healthy} of ${enabled.length} endpoints connected`
+  return (
+    <button className="nav-item endpoint-status" title={status} onClick={() => A.openSettings('models')}>
+      <span className={`dot ${tone}`} />
+      <span className="ellipsis">{status}</span>
+    </button>
   )
 }
 
@@ -276,6 +307,7 @@ export function Sidebar({ width }: { width: number }) {
   const setUi = useApp((s) => s.setUi)
   const selectThread = useApp((s) => s.selectThread)
   const automationUnread = useApp((s) => s.automationUnread)
+  const newThreadKeys = displayKeys(useApp((s) => s.settings?.shortcuts?.newThread) ?? 'Mod+N')
   const selectedKind = useApp((s) => (s.selectedThreadId ? s.threads[s.selectedThreadId]?.thread.kind : undefined))
 
   const { pinned, byProject, loose, unreadCount, assistantCount } = useMemo(() => {
@@ -302,31 +334,29 @@ export function Sidebar({ width }: { width: number }) {
         <button
           className={`nav-item ${ui.view === 'home' ? 'active' : ''}`}
           onClick={() => void selectThread(null)}
-          title="New thread (Ctrl+N)"
+          title={newThreadKeys ? `New thread (${newThreadKeys})` : 'New thread'}
         >
-          <MessageSquarePlus size={15} /> New thread
+          <SquarePen size={17} /> New thread
+          <span className="nav-shortcut ellipsis" aria-hidden="true">{newThreadKeys}</span>
+        </button>
+        <button className={`nav-item ${ui.view === 'search' ? 'active' : ''}`} onClick={() => setUi({ view: 'search' })}>
+          <Search size={17} /> Search
         </button>
         <button
           className={`nav-item ${ui.view === 'assistant' || (ui.view === 'thread' && selectedKind === 'assistant') ? 'active' : ''}`}
           onClick={() => A.openAssistant()}
           title="Your personal assistant: tasks, reminders, routines and memory"
         >
-          <Sparkles size={15} /> Assistant
+          <Sparkles size={17} /> Assistant
           {assistantCount > 0 && <span className="badge accent count">{assistantCount}</span>}
         </button>
-        <button className="nav-item" onClick={() => void window.odex.win.quickChat()} title="Quick chat (Ctrl+Alt+N)">
-          <Zap size={15} /> Quick chat
-        </button>
-        <button className={`nav-item ${ui.view === 'search' ? 'active' : ''}`} onClick={() => setUi({ view: 'search' })}>
-          <Search size={15} /> Search
+        <button className={`nav-item ${ui.view === 'automations' ? 'active' : ''}`} onClick={() => setUi({ view: 'automations' })}>
+          <Clock size={17} /> Automations
+          {automationUnread > 0 && <span className="badge accent count">{automationUnread}</span>}
         </button>
         <button className={`nav-item ${ui.view === 'activity' ? 'active' : ''}`} onClick={() => setUi({ view: 'activity' })} title="Activity (Ctrl+Alt+U)">
-          <Bell size={15} /> Activity
+          <Bell size={17} /> Activity
           {unreadCount > 0 && <span className="badge accent count">{unreadCount}</span>}
-        </button>
-        <button className={`nav-item ${ui.view === 'automations' ? 'active' : ''}`} onClick={() => setUi({ view: 'automations' })}>
-          <Clock size={15} /> Automations
-          {automationUnread > 0 && <span className="badge accent count">{automationUnread}</span>}
         </button>
       </div>
       <div className="sidebar-scroll">
@@ -346,12 +376,12 @@ export function Sidebar({ width }: { width: number }) {
             <span className="section-title">Projects</span>
             <span className="actions" style={{ display: 'flex' }}>
               <button className="icon-btn sm" aria-label="Add project" title="Add project (Ctrl+O)" onClick={() => void A.addProjectFromDialog()}>
-                <FolderPlus size={13} />
+                <FolderPlus size={15} />
               </button>
             </span>
           </div>
-          {projects.map((p) => (
-            <ProjectSection key={p.id} p={p} threads={byProject.get(p.id) ?? []} selected={selected} />
+          {projects.map((p, index) => (
+            <ProjectSection key={p.id} p={p} index={index} threads={byProject.get(p.id) ?? []} selected={selected} />
           ))}
           {projects.length === 0 && (
             <button className="nav-item small" onClick={() => void A.addProjectFromDialog()}>
@@ -370,13 +400,19 @@ export function Sidebar({ width }: { width: number }) {
           </div>
         )}
       </div>
-      <div className="sidebar-top" style={{ borderTop: '1px solid var(--border)', paddingTop: 6, paddingBottom: 8 }}>
-        <button className="nav-item" onClick={() => A.openSettings('archived')}>
-          <Archive size={15} /> Archived
-        </button>
-        <button className={`nav-item ${ui.view === 'settings' ? 'active' : ''}`} onClick={() => A.openSettings('general')} title="Settings (Ctrl+,)">
-          <Settings size={15} /> Settings
-        </button>
+      <div className="sidebar-footer">
+        <EndpointStatus />
+        <div className="row">
+          <button className={`nav-item grow ${ui.view === 'settings' ? 'active' : ''}`} onClick={() => A.openSettings('general')} title="Settings (Ctrl+,)">
+            <Settings size={17} /> Settings
+          </button>
+          <button className="icon-btn" aria-label="Quick chat" onClick={() => void window.odex.win.quickChat()} title="Quick chat (Ctrl+Alt+N)">
+            <Zap size={16} />
+          </button>
+          <button className="icon-btn" aria-label="Archived" title="Archived threads" onClick={() => A.openSettings('archived')}>
+            <Archive size={16} />
+          </button>
+        </div>
       </div>
     </nav>
   )

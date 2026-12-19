@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AppWindow, ArrowUp, Boxes, Brain, ChevronDown, Code2, Cpu, FileText, Folder, FolderGit2, GitBranch, GitBranchPlus, ListChecks, MessageSquare, Monitor, Package, Paperclip, Plug, ScrollText, Shield, Sparkles, Square, SquareSlash, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { AppWindow, ArrowUp, Atom, Boxes, ChartNoAxesColumnIncreasing, ChevronDown, Code2, FileText, Folder, GitBranch, ListChecks, MessageSquare, Monitor, Package, Plug, Plus, ScrollText, ShieldCheck, Sparkles, Square, SquareSlash, X } from 'lucide-react'
 import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, PluginCommandInfo, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
 import { isRunning, useApp, useRemovedServed, type Attachment } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
 import { bindings, canon } from '@/lib/shortcuts'
-import { Menu, basename, formatTokens, type MenuItem } from '@/components/ui'
+import { Menu, ProjectFolder, basename, formatTokens, type MenuItem } from '@/components/ui'
 import '@/styles/composer.css'
 
 const PERMISSION_LABEL: Record<PermissionMode, string> = {
@@ -216,7 +217,7 @@ function AttachmentIcon({ a }: { a: Attachment }) {
   return <FileText size={12} />
 }
 
-export function Composer({ threadId, autoFocus = true, placeholder }: { threadId: string | null; autoFocus?: boolean; placeholder?: string }) {
+export function Composer({ threadId, autoFocus = true, placeholder, homeTools }: { threadId: string | null; autoFocus?: boolean; placeholder?: string; homeTools?: HTMLElement | null }) {
   const ts = useApp((s) => (threadId ? s.threads[threadId] : undefined))
   const settings = useApp((s) => s.settings)
   const models = useApp((s) => s.models)
@@ -297,7 +298,7 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
 
   // new-thread options: worktree base branch and environment
   const homeRunMode = project?.isGit ? ui.newThreadRunMode : 'local'
-  const branchCwd = !threadId && project?.isGit && homeRunMode === 'worktree' ? (project.folders[project.primary] ?? project.folders[0] ?? null) : null
+  const branchCwd = !threadId && project?.isGit ? (project.folders[project.primary] ?? project.folders[0] ?? null) : null
   const envs = useMemo(() => (!threadId ? (project?.environments ?? []) : []), [threadId, project])
   const defaultEnvId = envs.find((e) => e.id === project?.defaultEnvironment)?.id ?? envs[0]?.id ?? null
   // '' = no environment (the engine skips its setup script and variables)
@@ -316,21 +317,23 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
     el.style.height = `${Math.min(el.scrollHeight, window.innerHeight * 0.4)}px`
   }, [draft])
 
-  // branches for the worktree base-branch chip
+  // Local mode reports the current branch. Only worktrees can choose another base.
   useEffect(() => {
     setHomeBranch(null)
-    if (!branchCwd) {
-      setBranches([])
-      return
-    }
+    setBranches([])
+    if (!branchCwd) return
     let off = false
-    call('git/branches', { cwd: branchCwd })
-      .then((r) => !off && setBranches(r.branches))
-      .catch(() => !off && setBranches([]))
+    const refresh = () =>
+      call('git/branches', { cwd: branchCwd })
+        .then((r) => !off && setBranches(r.branches))
+        .catch(() => !off && setBranches([]))
+    void refresh()
+    window.addEventListener('focus', refresh)
     return () => {
       off = true
+      window.removeEventListener('focus', refresh)
     }
-  }, [branchCwd])
+  }, [branchCwd, homeRunMode])
 
   // external attachments (appshots, browser comments, review comments, files from panels)
   useEffect(() => {
@@ -1022,6 +1025,8 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
       className="chip"
       title={title}
       data-chip={kind}
+      aria-haspopup="menu"
+      aria-expanded={picker?.kind === kind}
       onClick={(e) => setPicker({ kind, anchor: e.currentTarget })}
     >
       {icon}
@@ -1035,7 +1040,21 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
   const envName = envId === '' ? 'No environment' : envs.find((e) => e.id === envId)?.name || envId
 
   return (
-    <div style={{ position: 'relative' }} ref={wrapRef}>
+    <div className="composer-stack" ref={wrapRef}>
+      {homeTools && createPortal(
+        <>
+          {chip('project', project ? <ProjectFolder index={projects.indexOf(project)} /> : <Folder size={15} />, project?.name ?? 'No project', 'Project for the new thread')}
+          {homeRunMode === 'worktree' ? (
+            chip('branch', <GitBranch size={14} />, branchLabel, 'Starting branch for the worktree')
+          ) : currentBranch && (
+            <span className="current-branch" title={`Current branch: ${currentBranch}`}>
+              <GitBranch size={14} />
+              <span className="ellipsis">{currentBranch}</span>
+            </span>
+          )}
+        </>,
+        homeTools,
+      )}
       {menuOpen && (
         <div
           className="mention-menu"
@@ -1127,19 +1146,13 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
               void addFiles(files)
             }}
           >
-            <Paperclip size={15} />
+            <Plus size={18} />
           </button>
-          {!threadId && chip('project', <FolderGit2 size={13} />, project?.name ?? 'No project', 'Project for the new thread')}
-          {!threadId && project?.isGit && chip('runMode', <GitBranch size={13} />, ui.newThreadRunMode === 'worktree' ? 'Worktree' : 'Local', 'Where the thread runs')}
-          {branchCwd && chip('branch', <GitBranchPlus size={13} />, branchLabel, 'Starting branch for the worktree')}
-          {envs.length > 0 && envName && chip('environment', <Boxes size={13} />, envName, 'Environment (setup script and variables)')}
-          {chip('model', <Cpu size={13} />, model?.displayName ?? modelKey ?? 'No model', 'Model (Ctrl+Shift+M)')}
-          {model && thinkingLevels.length > 0 && chip('effort', <Brain size={13} />, thinkingLevel ? (thinkingLevel.off ? 'No thinking' : model.thinking === 'toggle' ? 'Thinking' : `Thinking: ${thinkingLevel.label}`) : 'Thinking: default', 'Thinking mode (/thinking)')}
-          {chip('permission', <Shield size={13} />, PERMISSION_LABEL[perm], PERMISSION_HINT[perm])}
+          {chip('model', <Atom size={17} />, model?.displayName ?? modelKey ?? 'No model', 'Model (Ctrl+Shift+M)')}
+          {model && thinkingLevels.length > 0 && chip('effort', <ChartNoAxesColumnIncreasing size={15} />, thinkingLevel ? (thinkingLevel.off ? 'No thinking' : model.thinking === 'toggle' ? 'Thinking' : thinkingLevel.label) : 'Thinking: default', 'Thinking mode (/thinking)')}
           <button className={`chip ${planNext ? 'active' : ''}`} title="Plan first (Shift+Tab)" aria-pressed={planNext} onClick={() => setPlanNext((p) => !p)}>
             <ListChecks size={13} /> Plan
           </button>
-          <IdeChip threadId={threadId ?? null} cwd={threadId ? undefined : (project?.folders[project.primary] ?? project?.folders[0])} />
           <span className="spacer" />
           {threadId && <ContextRing threadId={threadId} />}
           {running && !canSend ? (
@@ -1148,12 +1161,18 @@ export function Composer({ threadId, autoFocus = true, placeholder }: { threadId
             </button>
           ) : (
             <button className="send-btn" aria-label="Send" title={running ? (settings?.followUpBehavior === 'steer' ? 'Steer (Enter) · Queue (Ctrl+Shift+Enter)' : 'Queue (Enter) · Steer (Ctrl+Shift+Enter)') : 'Send (Enter)'} disabled={!canSend} onClick={() => void submit()}>
-              <ArrowUp size={16} />
+              <ArrowUp size={18} />
             </button>
           )}
         </div>
       </div>
-      {picker && pickerItems.length > 0 && <Menu anchor={picker.anchor} items={pickerItems} above onClose={() => setPicker(null)} minWidth={240} />}
+      <div className="composer-options">
+        {!threadId && project?.isGit && chip('runMode', homeRunMode === 'worktree' ? <GitBranch size={14} /> : <Monitor size={14} />, homeRunMode === 'worktree' ? 'Worktree' : 'Local', 'Where the thread runs')}
+        {envs.length > 0 && envName && chip('environment', <Boxes size={14} />, envName, 'Environment (setup script and variables)')}
+        <IdeChip threadId={threadId} cwd={threadId ? undefined : (project?.folders[project.primary] ?? project?.folders[0])} />
+        {chip('permission', <ShieldCheck size={14} />, PERMISSION_LABEL[perm], PERMISSION_HINT[perm])}
+      </div>
+      {picker && pickerItems.length > 0 && <Menu anchor={picker.anchor} items={pickerItems} above={!homeTools?.contains(picker.anchor)} onClose={() => setPicker(null)} minWidth={240} />}
       {ts && ts.thread.lastError && ts.thread.status === 'error' && (
         <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }}>
           {ts.thread.lastError}
