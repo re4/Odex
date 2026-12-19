@@ -1,6 +1,18 @@
 import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+/** Keep a project's folder color consistent in the sidebar and title bar. */
+export function ProjectFolder({ index }: { index: number }) {
+  return (
+    <svg width="17" height="16" viewBox="0 0 20 18" fill="currentColor" aria-hidden="true" className="project-folder" data-tone={index % 4}>
+      <path d="M1 4q0-2 2-2h5l2.2 2H17q2 0 2 2v8q0 2-2 2H3q-2 0-2-2Z" />
+      <path fill="var(--bg-elev)" d="M2.5 5h15v1.5h-15z" />
+      <rect x="1" y="6" width="18" height="10" rx="2" />
+      <rect x="1" y="6" width="18" height="10" rx="2" fill="#fff" opacity=".18" />
+    </svg>
+  )
+}
+
 /** Modal dialog with backdrop; Esc and backdrop click close it. */
 export function Modal(props: { title?: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; className?: string; labelledBy?: string }) {
   const ref = useRef<HTMLDivElement>(null)

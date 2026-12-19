@@ -120,8 +120,12 @@ test('starter prompts come from the utility model for the selected project', asy
   const { page } = L
   const starters = page.getByLabel('Starter prompts')
   // no project: the static list
-  await expect(starters).toContainText('Explain the structure of this codebase')
+  await starters.getByRole('button', { name: 'Explore code' }).click()
+  await expect(box(page)).toHaveValue('Explain the structure of this codebase')
+  await box(page).fill('')
   await selectProject(page)
+  await expect(page.locator('.titlebar [data-chip="project"]')).toHaveText('project')
+  await expect(page.locator('.titlebar .current-branch')).toHaveText('main')
   await expect(starters).toHaveAttribute('data-generated', 'true')
   for (const s of STARTERS) await expect(starters.getByRole('button', { name: s })).toBeVisible()
   // the utility request saw the README head and the git state

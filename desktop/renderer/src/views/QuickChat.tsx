@@ -57,7 +57,7 @@ export function QuickChat({ children }: { children?: ReactNode }) {
         <div className="center">
           <div className="center-main">
             {tid ? (
-              <ThreadView />
+              <ThreadView inlineHeader />
             ) : (
               <div className="empty">
                 <span className="spinner" /> {engine === 'ready' ? 'Starting a chat…' : 'Waiting for the engine…'}
