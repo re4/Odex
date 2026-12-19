@@ -123,12 +123,11 @@ async fn levels_default_mode_and_kept_thinking() {
     .is_err());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn qwen4_modes_reach_the_request() {
-    // a served id the Qwen4 preset matches
+/// A harness whose endpoint serves `model_id` as the main model, so a preset can match it.
+async fn harness_serving(model_id: &str) -> (Harness, ModelInfo) {
     let h = harness_with(
         odex_mock_vllm::MockConfig {
-            models: vec![odex_mock_vllm::MockModel { id: "qwen4-35b-a3b-iq8r".into(), max_model_len: 32768 }],
+            models: vec![odex_mock_vllm::MockModel { id: model_id.into(), max_model_len: 32768 }],
             ..Default::default()
         },
         "",
@@ -138,13 +137,19 @@ async fn qwen4_modes_reach_the_request() {
         h.home.path().join("config.toml"),
         std::fs::read_to_string(h.home.path().join("config.toml"))
             .unwrap()
-            .replace("mock:mock-coder", "mock:qwen4-35b-a3b-iq8r"),
+            .replace("mock:mock-coder", &format!("mock:{model_id}")),
     )
     .unwrap();
     h.engine.reload_config().unwrap();
     h.engine.registry.refresh().await;
-    let m =
-        odex_core::api::model_list(&h.engine).models.into_iter().find(|m| m.model_id == "qwen4-35b-a3b-iq8r").unwrap();
+    let m = odex_core::api::model_list(&h.engine).models.into_iter().find(|m| m.model_id == model_id).unwrap();
+    (h, m)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn qwen4_modes_reach_the_request() {
+    // a served id the Qwen4 preset matches
+    let (h, m) = harness_serving("qwen4-35b-a3b-iq8r").await;
     assert_eq!(m.preset.as_deref(), Some("qwen4"));
     assert_eq!(m.thinking, "levels");
     assert_eq!(
@@ -169,4 +174,40 @@ async fn qwen4_modes_reach_the_request() {
     assert_eq!(body["temperature"], 0.7, "the non-thinking sampling profile");
     let body = run_with(&h, Some(ReasoningEffort::Xhigh)).await;
     assert_eq!(body["reasoning_effort"], "xhigh");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn muse_glimmer_always_thinks_at_one_of_four_strengths() {
+    let (h, m) = harness_serving("meta-models/Muse-Glimmer-1.5-30B").await;
+    assert_eq!(m.preset.as_deref(), Some("muse-glimmer-1_5"));
+    assert_eq!(m.thinking, "levels");
+    assert_eq!(
+        m.thinking_levels.iter().map(|l| (l.label.as_str(), l.effort, l.off)).collect::<Vec<_>>(),
+        [
+            ("Low", ReasoningEffort::None, false),
+            ("Medium", ReasoningEffort::Medium, false),
+            ("High", ReasoningEffort::High, false),
+            ("Extra high", ReasoningEffort::Xhigh, false)
+        ]
+    );
+    assert_eq!(m.default_effort, Some(ReasoningEffort::Xhigh));
+    assert!(!m.keeps_thinking);
+
+    // the strength goes out as the request field and as a template argument: the card names both
+    let sent = |body: &serde_json::Value| {
+        assert_eq!(body["reasoning_effort"], body["chat_template_kwargs"]["reasoning_effort"], "{body}");
+        body["reasoning_effort"].as_str().unwrap().to_string()
+    };
+    let body = run_with(&h, None).await;
+    assert_eq!(sent(&body), "xhigh", "the model's default strength: {body}");
+    assert_eq!(body["temperature"], 1.0);
+    assert_eq!(body["top_p"], 0.95);
+    assert_eq!(body["top_k"], 64);
+    assert_eq!(sent(&run_with(&h, Some(ReasoningEffort::Medium)).await), "medium");
+    assert_eq!(sent(&run_with(&h, Some(ReasoningEffort::High)).await), "high");
+    // there is no off: the template rejects `none`, so the lowest strength is sent instead
+    let body = run_with(&h, Some(ReasoningEffort::None)).await;
+    assert_eq!(sent(&body), "low");
+    assert!(body["chat_template_kwargs"].get("enable_thinking").is_none(), "{body}");
+    assert_eq!(sent(&run_with(&h, Some(ReasoningEffort::Minimal)).await), "low");
 }

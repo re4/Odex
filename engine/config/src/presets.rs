@@ -156,9 +156,15 @@ mod tests {
             ("tencent/Hy4-FP8", "hy4"),
             ("Qwen/Qwen4-35B-A3B-FP8", "qwen4"),
             ("qwen4-35b-a3b-iq8r", "qwen4"),
+            ("meta-models/Muse-Glimmer-1.5-30B", "muse-glimmer-1_5"),
+            ("meta-models/Muse-Glimmer-1.5-30B-NVFP4", "muse-glimmer-1_5"),
+            ("Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "muse-glimmer-1_5"),
+            ("glimmer_1_5", "muse-glimmer-1_5"),
         ] {
             assert_eq!(p.match_model(model).unwrap().id, preset, "{model}");
         }
+        // Muse Glimmer 1.0 takes its effort from a system prompt line, not from the request
+        assert!(p.match_model("meta-models/Muse-Glimmer-30B").is_none());
         assert_eq!(p.get("inkling").unwrap().settings.tool_call_format.as_deref(), Some("inkling"));
         assert_eq!(p.get("deepseek-v4").unwrap().settings.tool_call_format.as_deref(), Some("deepseek_v4"));
         assert!(p.match_model("totally-unknown").is_none());
@@ -204,6 +210,32 @@ mod tests {
         assert_eq!(q4.default_effort, Some(odex_protocol::ReasoningEffort::High));
         assert_eq!(q4.reasoning_history, odex_protocol::ReasoningHistory::All);
         assert!(q4.thinks_at(None) && !q4.thinks_at(Some(odex_protocol::ReasoningEffort::None)));
+        // Muse Glimmer 1.5: four strengths and no off switch. Its chat template raises an error
+        // for any other value, so the efforts below `low` send `low`.
+        use odex_protocol::ReasoningEffort as E;
+        assert_eq!(
+            modes("meta-models/Muse-Glimmer-1.5-30B"),
+            ("levels".into(), s(&["Low", "Medium", "High", "Extra high"]))
+        );
+        let mg = crate::ResolvedModel::discovered("gpu", "meta-models/Muse-Glimmer-1.5-30B", &p);
+        for (effort, sent) in [
+            (E::None, "low"),
+            (E::Minimal, "low"),
+            (E::Low, "low"),
+            (E::Medium, "medium"),
+            (E::High, "high"),
+            (E::Xhigh, "xhigh"),
+        ] {
+            let body = mg.effort_body(effort).unwrap();
+            assert_eq!(body["reasoning_effort"], sent, "{effort:?}");
+            assert_eq!(body["chat_template_kwargs"]["reasoning_effort"], sent, "{effort:?}");
+            assert!(mg.thinks_at(Some(effort)), "{effort:?}");
+        }
+        assert_eq!(mg.default_effort, Some(E::Xhigh));
+        let levels = mg.thinking_levels();
+        assert!(levels.iter().all(|l| !l.off));
+        assert_eq!(levels[0].efforts, [E::None, E::Minimal, E::Low]);
+        assert_eq!(levels[3].effort, E::Xhigh);
         // every preset's modes are selectable: each mode's effort is one the preset maps
         for preset in p.all() {
             let m = odex_protocol::config_types::ModelToml { preset: Some(preset.id.clone()), ..Default::default() };
