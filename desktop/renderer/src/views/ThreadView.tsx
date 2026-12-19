@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AlertTriangle, ChevronDown, ChevronUp, ExternalLink, GitBranch, MoreHorizontal, Pause, Pencil, Pin, Play, Target, X } from 'lucide-react'
-import type { Goal, ThreadItem } from '@shared/index'
+import type { Goal, Thread, ThreadItem } from '@shared/index'
 import { threadItems, useApp, useRemovedServed } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import { ItemView } from '@/views/items'
@@ -11,7 +11,7 @@ import { RemovedModelsBanner } from '@/views/RemovedModelsBanner'
 import { ProjectActions } from '@/views/ProjectActions'
 import { openReview } from '@/panels/gitShared'
 import { PrBadge } from '@/panels/PrBadge'
-import { Menu, Modal } from '@/components/ui'
+import { Menu, Modal, ProjectFolder } from '@/components/ui'
 import { threadMenu } from '@/views/Sidebar'
 import * as A from '@/lib/actions'
 import '@/styles/thread-nav.css'
@@ -352,7 +352,88 @@ function paintHighlights(root: HTMLElement | null, q: string, currentRow: number
   reg.set('odex-find-current', new H(...current))
 }
 
-export function ThreadView() {
+export function ThreadHeader({ thread: t }: { thread: Thread }) {
+  const id = t.id
+  const projects = useApp((s) => s.projects)
+  const project = projects.find((p) => p.id === t.projectId)
+  const popout = useApp((s) => s.ui.popout)
+  const setUi = useApp((s) => s.setUi)
+  const [menu, setMenu] = useState<HTMLElement | null>(null)
+  const [onTop, setOnTop] = useState(false)
+
+  return (
+    <div className="thread-header">
+      {project && (
+        <span className="thread-project no-drag" title={project.name}>
+          <ProjectFolder index={projects.indexOf(project)} />
+          <span className="ellipsis">{project.name}</span>
+        </span>
+      )}
+      <span className="name title ellipsis no-drag" title={t.name || t.preview || 'New thread'}>
+        {t.name || t.preview || 'New thread'}
+      </span>
+      {t.kind === 'side' && <span className="badge">side chat</span>}
+      {t.kind === 'subagent' && <span className="badge">subagent</span>}
+      {t.kind === 'assistant' && (
+        <button className="badge accent" style={{ cursor: 'pointer' }} title="Back to the assistant page" onClick={() => A.openAssistant()}>
+          assistant
+        </button>
+      )}
+      {t.worktree && (
+        <span className="badge accent" title={t.worktree.path}>
+          <GitBranch size={11} style={{ marginRight: 3 }} /> {t.worktree.branch}
+        </span>
+      )}
+      {!t.worktree && t.branch && (
+        <span className="thread-branch xs subtle row" title={t.branch}>
+          <GitBranch size={12} /> <span className="ellipsis">{t.branch}</span>
+        </span>
+      )}
+      {t.worktree?.setupStatus && t.worktree.setupStatus !== 'ok' && (
+        <span className={`badge ${t.worktree.setupStatus === 'running' ? '' : 'danger'}`} title={t.worktree.setupStatus}>
+          setup {t.worktree.setupStatus.startsWith('failed') ? 'failed' : t.worktree.setupStatus}
+        </span>
+      )}
+      {t.pr && <PrBadge pr={t.pr} onClick={() => setUi({ sidePanelOpen: true, sidePanelTab: 'git' })} />}
+      <span className="spacer" />
+      <ProjectActions projectId={t.projectId} threadId={t.id} cwd={t.worktree?.path ?? t.cwd} />
+      {t.diffStats && t.diffStats.filesChanged > 0 && (
+        <button className="chip" onClick={() => openReview()} title="Open review (Ctrl+Shift+G)">
+          {t.diffStats.filesChanged} {t.diffStats.filesChanged === 1 ? 'file' : 'files'} <span className="text-add">+{t.diffStats.additions}</span> <span className="text-del">-{t.diffStats.deletions}</span>
+        </button>
+      )}
+      {t.parentThreadId && (
+        <button className="btn btn-sm btn-ghost" onClick={() => void useApp.getState().selectThread(t.parentThreadId!)}>
+          Parent thread
+        </button>
+      )}
+      {popout ? (
+        <button
+          className={`icon-btn ${onTop ? 'active' : ''}`}
+          aria-label="Keep window on top"
+          aria-pressed={onTop}
+          title="Always on top"
+          onClick={() => {
+            void window.odex.win.alwaysOnTop(!onTop)
+            setOnTop(!onTop)
+          }}
+        >
+          <Pin size={14} />
+        </button>
+      ) : (
+        <button className="icon-btn" aria-label="Open in new window" title="Pop out" onClick={() => void window.odex.win.newWindow(id)}>
+          <ExternalLink size={14} />
+        </button>
+      )}
+      <button className="icon-btn" aria-label="Thread actions" onClick={(e) => setMenu(e.currentTarget)}>
+        <MoreHorizontal size={15} />
+      </button>
+      {menu && <Menu anchor={menu} items={threadMenu(t)} align="right" onClose={() => setMenu(null)} />}
+    </div>
+  )
+}
+
+export function ThreadView({ inlineHeader = false }: { inlineHeader?: boolean }) {
   const id = useApp((s) => s.selectedThreadId)
   const ts = useApp((s) => (id ? s.threads[id] : undefined))
   const requests = useApp((s) => s.serverRequests)
@@ -361,9 +442,7 @@ export function ThreadView() {
   const patchThread = useApp((s) => s.patchThread)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
-  const [menu, setMenu] = useState<HTMLElement | null>(null)
   const [find, setFind] = useState('')
-  const [onTop, setOnTop] = useState(false)
   const [findIdx, setFindIdx] = useState(0)
 
   const rows = useMemo(() => {
@@ -460,68 +539,7 @@ export function ThreadView() {
 
   return (
     <div className="thread-view">
-      <div className="thread-header">
-        <span className="name ellipsis" title={t.name ?? ''}>
-          {t.name || t.preview || 'New thread'}
-        </span>
-        {t.kind === 'side' && <span className="badge">side chat</span>}
-        {t.kind === 'subagent' && <span className="badge">subagent</span>}
-        {t.kind === 'assistant' && (
-          <button className="badge accent" style={{ cursor: 'pointer' }} title="Back to the assistant page" onClick={() => A.openAssistant()}>
-            assistant
-          </button>
-        )}
-        {t.worktree && (
-          <span className="badge accent" title={t.worktree.path}>
-            <GitBranch size={11} style={{ marginRight: 3 }} /> {t.worktree.branch}
-          </span>
-        )}
-        {!t.worktree && t.branch && (
-          <span className="xs subtle row" style={{ gap: 3 }}>
-            <GitBranch size={11} /> {t.branch}
-          </span>
-        )}
-        {t.worktree?.setupStatus && t.worktree.setupStatus !== 'ok' && (
-          <span className={`badge ${t.worktree.setupStatus === 'running' ? '' : 'danger'}`} title={t.worktree.setupStatus}>
-            setup {t.worktree.setupStatus.startsWith('failed') ? 'failed' : t.worktree.setupStatus}
-          </span>
-        )}
-        {t.pr && <PrBadge pr={t.pr} onClick={() => setUi({ sidePanelOpen: true, sidePanelTab: 'git' })} />}
-        <span className="spacer" />
-        <ProjectActions projectId={t.projectId} threadId={t.id} cwd={t.worktree?.path ?? t.cwd} />
-        {t.diffStats && t.diffStats.filesChanged > 0 && (
-          <button className="chip" onClick={() => openReview()} title="Open review (Ctrl+Shift+G)">
-            {t.diffStats.filesChanged} {t.diffStats.filesChanged === 1 ? 'file' : 'files'} <span className="text-add">+{t.diffStats.additions}</span> <span className="text-del">-{t.diffStats.deletions}</span>
-          </button>
-        )}
-        {t.parentThreadId && (
-          <button className="btn btn-sm btn-ghost" onClick={() => void useApp.getState().selectThread(t.parentThreadId!)}>
-            Parent thread
-          </button>
-        )}
-        {ui.popout ? (
-          <button
-            className={`icon-btn ${onTop ? 'active' : ''}`}
-            aria-label="Keep window on top"
-            aria-pressed={onTop}
-            title="Always on top"
-            onClick={() => {
-              void window.odex.win.alwaysOnTop(!onTop)
-              setOnTop(!onTop)
-            }}
-          >
-            <Pin size={14} />
-          </button>
-        ) : (
-          <button className="icon-btn" aria-label="Open in new window" title="Pop out" onClick={() => void window.odex.win.newWindow(id)}>
-            <ExternalLink size={14} />
-          </button>
-        )}
-        <button className="icon-btn" aria-label="Thread actions" onClick={(e) => setMenu(e.currentTarget)}>
-          <MoreHorizontal size={15} />
-        </button>
-        {menu && <Menu anchor={menu} items={threadMenu(t)} align="right" onClose={() => setMenu(null)} />}
-      </div>
+      {inlineHeader && <ThreadHeader thread={t} />}
       {ui.findOpen && (
         <FindBar
           count={matches.length}
@@ -551,8 +569,15 @@ export function ThreadView() {
           <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
             {virt.getVirtualItems().map((v) => {
               const { item, turn } = rows[v.index]
+              const previous = rows[v.index - 1]
+              const startsReply = item.type !== 'userMessage' && (previous?.turn.id !== turn.id || previous.item.type === 'userMessage')
               return (
                 <div key={v.key} data-index={v.index} ref={virt.measureElement} style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${v.start}px)` }}>
+                  {startsReply && (
+                    <div className="reply-author">
+                      <span className="odex-mark" aria-hidden="true" /> Odex
+                    </div>
+                  )}
                   <ItemView item={item} turn={turn} threadId={id} />
                 </div>
               )

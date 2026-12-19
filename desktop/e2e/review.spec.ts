@@ -253,8 +253,7 @@ test('a folder that is not a git repository offers git init', async () => {
   fs.writeFileSync(path.join(plain, 'hello.txt'), 'hello\n')
   await addProject(page, plain)
   await page.getByRole('button', { name: 'New thread' }).first().click()
-  // the composer's project picker (sidebar project headers come first in the DOM)
-  await page.getByRole('button', { name: /^(No project|project)$/ }).last().click()
+  await page.locator('[data-chip="project"]').click()
   await page.getByRole('menuitem', { name: new RegExp(`^${path.basename(plain)}`) }).click()
   if (!(await panel.isVisible())) await page.getByRole('button', { name: 'Toggle side panel' }).click()
   await panel.getByRole('tab', { name: 'Review' }).click()
@@ -269,7 +268,7 @@ test('a folder that is not a git repository offers git init', async () => {
 test('worktree thread: hand off to the local checkout, then remove it in settings', async () => {
   const { page, project } = L
   await page.getByRole('button', { name: 'New thread' }).first().click()
-  await page.getByRole('button', { name: /^(No project|project|odex-plain-\w+)$/ }).last().click()
+  await page.locator('[data-chip="project"]').click()
   await page.getByRole('menuitem', { name: /^project/ }).click()
   await page.getByRole('button', { name: 'Local', exact: true }).click()
   await page.getByRole('menuitem', { name: /^Worktree/ }).click()
@@ -303,7 +302,7 @@ test('worktree thread: hand off to the local checkout, then remove it in setting
   // Settings → Worktrees lists it; remove after confirming
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByRole('button', { name: 'Worktrees' }).click()
-  await expect(page.getByRole('heading', { name: 'Worktrees', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 2, name: 'Worktrees', exact: true })).toBeVisible()
   const item = page.locator('.wt-item')
   await expect(item).toHaveCount(1)
   await expect(item).toContainText('odex/')

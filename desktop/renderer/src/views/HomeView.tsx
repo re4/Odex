@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react'
-import { FolderPlus, MessageSquare, Sparkles } from 'lucide-react'
+import { BookOpen, Bug, FileDiff, FlaskConical, FolderPlus, History, Sparkles } from 'lucide-react'
 import { useApp, useRemovedServed } from '@/store/app'
 import { call } from '@/lib/rpc'
 import { Composer } from '@/views/Composer'
 import { RemovedModelsBanner } from '@/views/RemovedModelsBanner'
-import { relativeTime } from '@/components/ui'
+import { Menu, relativeTime } from '@/components/ui'
 import * as A from '@/lib/actions'
 
 const SUGGESTIONS = [
-  'Explain the structure of this codebase',
-  'Find and fix a bug in the most recently changed file',
-  'Write tests for an untested module',
-  'Review my uncommitted changes',
+  { label: 'Review changes', prompt: 'Review my uncommitted changes', icon: FileDiff },
+  { label: 'Fix a bug', prompt: 'Find and fix a bug in the most recently changed file', icon: Bug },
+  { label: 'Write tests', prompt: 'Write tests for an untested module', icon: FlaskConical },
+  { label: 'Explore code', prompt: 'Explain the structure of this codebase', icon: BookOpen },
 ]
 
 /** Starter prompts per project for this session (empty list = use the static ones). */
@@ -36,7 +36,7 @@ function fetchStarters(projectId: string): Promise<string[]> {
 }
 
 /** Context-aware starter prompts from the utility model when a project is selected, else the static list. */
-function useStarterPrompts(projectId: string | null, ready: boolean): { prompts: string[]; generated: boolean } {
+function useStarterPrompts(projectId: string | null, ready: boolean): string[] | null {
   const [state, setState] = useState<{ id: string; list: string[] } | null>(null)
   useEffect(() => {
     if (!projectId || !ready) return
@@ -47,30 +47,57 @@ function useStarterPrompts(projectId: string | null, ready: boolean): { prompts:
     }
   }, [projectId, ready])
   const list = projectId ? (state?.id === projectId ? state.list : starterCache.get(projectId)) : undefined
-  return list?.length ? { prompts: list, generated: true } : { prompts: SUGGESTIONS, generated: false }
+  return list?.length ? list : null
 }
 
-export function HomeView() {
-  const projects = useApp((s) => s.projects)
+export function RecentThreads() {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const projectId = useApp((s) => s.ui.newThreadProjectId)
   const threads = useApp((s) => s.threads)
   const order = useApp((s) => s.threadOrder)
+  const recent = order
+    .map((id) => threads[id]?.thread)
+    .filter((t) => t && !t.archived && (!projectId || t.projectId === projectId))
+    .slice(0, 5)
+  if (!recent.length) return null
+  return (
+    <>
+      <button className="icon-btn" aria-label="Recent threads" aria-expanded={!!anchor} title="Recent threads" onClick={(e) => setAnchor(e.currentTarget)}>
+        <History size={17} />
+      </button>
+      {anchor && (
+        <Menu
+          anchor={anchor}
+          align="right"
+          onClose={() => setAnchor(null)}
+          items={recent.map((t) => ({
+            label: t.name || t.preview || 'New thread',
+            hint: relativeTime(t.updatedAt),
+            onSelect: () => void useApp.getState().selectThread(t.id),
+          }))}
+        />
+      )}
+    </>
+  )
+}
+
+export function HomeView({ homeTools }: { homeTools: HTMLElement | null }) {
+  const projects = useApp((s) => s.projects)
+  const projectId = useApp((s) => s.ui.newThreadProjectId)
   const models = useApp((s) => s.models)
   const providers = useApp((s) => s.providers)
   const removed = useRemovedServed()
   const engineReady = useApp((s) => s.engine.state === 'ready')
   const project = projects.find((p) => p.id === projectId)
   const starters = useStarterPrompts(project ? project.id : null, engineReady && models.length > 0)
-  const recent = order
-    .map((id) => threads[id]?.thread)
-    .filter((t) => t && !t.archived && (!projectId || t.projectId === projectId))
-    .slice(0, 5)
+  const suggestions = starters?.map((prompt) => ({ prompt, label: prompt, icon: Sparkles })) ?? SUGGESTIONS
 
   return (
     <div className="home">
-      <h1>{project ? `What should we build in ${project.name}?` : 'What should we work on?'}</h1>
+      <div className="orbit-art" aria-hidden="true" />
+      <h1>What should we build?</h1>
       {models.length === 0 && providers.length === 0 && (
-        <div className="banner info" style={{ borderRadius: 'var(--radius)', width: 'min(760px, 100%)' }}>
+        <div className="banner info">
           <span className="grow">No model endpoint is set up yet.</span>
           <button className="btn btn-sm btn-primary" onClick={() => useApp.getState().setUi({ onboardingOpen: true })}>
             Set up
@@ -80,7 +107,7 @@ export function HomeView() {
       {/* an endpoint is set up, so "set up an endpoint" would be wrong: say what is in the way */}
       {models.length === 0 && providers.length > 0 && removed.length > 0 && <RemovedModelsBanner />}
       {models.length === 0 && providers.length > 0 && removed.length === 0 && providers.every((p) => p.health !== 'unknown') && (
-        <div className="banner info" style={{ borderRadius: 'var(--radius)', width: 'min(760px, 100%)' }} role="status">
+        <div className="banner info" role="status">
           <span className="grow">None of your endpoints is serving a model right now.</span>
           <button className="btn btn-sm" onClick={() => A.openSettings('models')}>
             Models & endpoints
@@ -88,19 +115,13 @@ export function HomeView() {
         </div>
       )}
       <div className="composer-wrap">
-        <Composer threadId={null} />
+        <Composer threadId={null} homeTools={homeTools} placeholder="Ask Odex to build, fix, or explain…" />
       </div>
-      <div className="row starter-prompts" style={{ flexWrap: 'wrap', justifyContent: 'center', maxWidth: 760 }} aria-label="Starter prompts" data-generated={starters.generated || undefined}>
-        {starters.prompts.map((s) => (
-          <button key={s} className="chip" title={s} onClick={() => window.dispatchEvent(new CustomEvent('odex:attach', { detail: { type: 'text', text: s } }))}>
-            {starters.generated ? (
-              <>
-                <Sparkles size={12} />
-                <span>{s}</span>
-              </>
-            ) : (
-              s
-            )}
+      <div className="row starter-prompts" aria-label="Starter prompts" data-generated={!!starters || undefined}>
+        {suggestions.map(({ prompt, label, icon: Icon }) => (
+          <button key={prompt} className="chip" title={prompt} onClick={() => window.dispatchEvent(new CustomEvent('odex:attach', { detail: { type: 'text', text: prompt } }))}>
+            <Icon size={15} aria-hidden="true" />
+            <span>{label}</span>
           </button>
         ))}
       </div>
@@ -108,22 +129,6 @@ export function HomeView() {
         <button className="btn" onClick={() => void A.addProjectFromDialog()}>
           <FolderPlus size={14} /> Add a project folder
         </button>
-      )}
-      {recent.length > 0 && (
-        <div style={{ width: 'min(760px, 100%)', marginTop: 8 }}>
-          <div className="section-title" style={{ marginBottom: 6 }}>
-            Recent
-          </div>
-          {recent.map((t) => (
-            <button key={t!.id} className="nav-item" style={{ width: '100%' }} onClick={() => void useApp.getState().selectThread(t!.id)}>
-              <MessageSquare size={13} />
-              <span className="ellipsis grow" style={{ textAlign: 'left' }}>
-                {t!.name || t!.preview || 'New thread'}
-              </span>
-              <span className="xs subtle">{relativeTime(t!.updatedAt)}</span>
-            </button>
-          ))}
-        </div>
       )}
     </div>
   )
