@@ -188,6 +188,58 @@ test('a remote window talks to the engine on the other machine', async () => {
   await expect(page.locator('.thread-row', { hasText: 'Remote thread' })).toHaveCount(0)
 })
 
+test('remote browsing is read-only and handoff imports only text into a fresh thread', async () => {
+  const { projects } = await rpc(remote, 'project/list', {})
+  const file = (operation: string, name: string) => rpc(remote, 'workspace/file', { operation, path: name })
+  await rpc(remote, 'trust/set', { path: remoteProject, trusted: true })
+  expect((await file('list', remoteProject)).value.map((e: any) => e.name)).toContain('README.md')
+  const readme = path.join(remoteProject, 'README.md')
+  expect((await file('read', readme)).value).toMatchObject({ kind: 'text', text: '# Remote app\n' })
+  const files = await remote.evaluate(async (folder) => {
+    const api = (window as any).odex.fs
+    const item = (await api.list(folder)).find((f: any) => f.name === 'README.md')
+    return { exists: await api.exists(item.path), text: (await api.read(item.path)).text }
+  }, remoteProject)
+  expect(files).toEqual({ exists: true, text: '# Remote app\n' })
+  await remote.getByRole('button', { name: 'Toggle side panel' }).click()
+  await remote.getByRole('tab', { name: 'Files' }).click()
+  await expect(remote.getByText('Remote files · Read only')).toBeVisible()
+  await remote.getByRole('treeitem', { name: 'made-remotely.txt', exact: true }).click()
+  const editor = remote.locator('.files-editor .cm-content')
+  await expect(editor).toContainText('written by the remote engine')
+  await expect(editor).toHaveAttribute('aria-readonly', 'true')
+  const before = await editor.innerText()
+  await editor.press('End')
+  await editor.press('z')
+  expect(await editor.innerText()).toBe(before)
+  await expect(remote.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await remote.getByRole('button', { name: 'Toggle side panel' }).click()
+  await remote.evaluate(() => {
+    const dt = new DataTransfer()
+    dt.items.add(new File(['Contents chosen on this machine'], 'attached.txt', { type: 'text/plain' }))
+    document.querySelector('.composer')!.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }))
+  })
+  await expect(remote.locator('.composer-attachments .attachment', { hasText: 'attached.txt' })).toBeVisible()
+  const box = remote.getByRole('textbox', { name: 'Message' })
+  await box.fill('Check the attached text')
+  await box.press('Enter')
+  await expect.poll(async () => (await mock.requests()).some(r =>
+    r.body.tools?.length && JSON.stringify(r.body.messages).includes('Contents chosen on this machine')
+  )).toBe(true)
+  await expect(file('write', readme)).rejects.toThrow()
+  await expect(file('read', path.join(remoteHome, 'config.toml'))).rejects.toThrow(/trusted/)
+  const imported = await rpc(remote, 'thread/handoff', {
+    projectId: projects[0].id, name: 'Imported conversation',
+    messages: [{ user: true, text: 'Read the sample' }, { user: false, text: 'A plain text answer' }],
+  })
+  expect(imported.thread.permissionMode).not.toBe('full-access')
+  const read = await rpc(remote, 'thread/read', { threadId: imported.thread.id })
+  expect(read.turns).toHaveLength(1)
+  expect(read.turns[0].items.map((item: any) => item.type)).toEqual(['userMessage', 'agentMessage'])
+  expect(read.turns[0].items[1].text).toBe('A plain text answer')
+  await expect(rpc(remote, 'thread/handoff', { name: 'Empty', messages: [] })).rejects.toThrow()
+})
+
 test('closing the window ends the connection', async () => {
   const call = sshCalls().at(-1)
   expect(alive(call.pid)).toBe(true)

@@ -129,7 +129,9 @@ pub fn levels(map: &EffortMap, default: Option<ReasoningEffort>) -> Vec<Thinking
                 "Off".to_string()
             } else if toggle {
                 "On".to_string()
-            } else if let Some(w) = field(v, "reasoning_effort").and_then(Value::as_str) {
+            } else if let Some(w) =
+                field(v, "reasoning_effort").or_else(|| field(v, "odex_system_strength")).and_then(Value::as_str)
+            {
                 word_label(w)
             } else if let Some(n) =
                 field(v, "thinking_budget").or_else(|| field(v, "thinking_token_budget")).and_then(Value::as_i64)

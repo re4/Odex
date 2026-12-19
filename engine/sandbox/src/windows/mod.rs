@@ -34,7 +34,7 @@
 //! # AppContainer backend
 //!
 //! Uses the SID of the AppContainer name `odex.sandbox` (derived with
-//! `DeriveAppContainerSidFromAppContainerName`; no profile is registered) and launches with
+//! `CreateAppContainerProfile` or `DeriveAppContainerSidFromAppContainerName`) and launches with
 //! `PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES` and **no** capabilities, so the network is
 //! isolated (including loopback). The container SID is granted read/write on the writable roots
 //! and temp dir and read/execute on the working directory. Everything else is only readable when
@@ -151,7 +151,7 @@ fn restricted_token_probe() -> &'static Result<(), String> {
 
 pub(crate) fn status(backend: Backend) -> SandboxStatus {
     match backend {
-        Backend::AppContainer => match appcontainer_sid() {
+        Backend::Auto | Backend::AppContainer => match appcontainer_sid() {
             Ok(_) => SandboxStatus {
                 backend: "appcontainer".into(),
                 available: true,
@@ -226,8 +226,8 @@ pub(crate) fn launch(req: &ExecRequest) -> Result<Launched, SandboxError> {
             Backend::None => {
                 return Err(SandboxError::Unavailable("sandbox backend is disabled (`none`)".into()));
             }
-            Backend::AppContainer => Mode::AppContainer,
-            Backend::Auto | Backend::RestrictedToken => Mode::Restricted,
+            Backend::Auto | Backend::AppContainer => Mode::AppContainer,
+            Backend::RestrictedToken => Mode::Restricted,
         }
     };
     let sandboxed = !matches!(mode, Mode::Unsandboxed);
@@ -287,6 +287,21 @@ pub(crate) fn launch(req: &ExecRequest) -> Result<Launched, SandboxError> {
             .unwrap_or_else(|| PathBuf::from(r"C:\Windows\System32\cmd.exe"));
         let line = cmdline::batch_command_line(&cmd, &program, &req.argv[1..]);
         (cmd, line)
+    } else if matches!(mode, Mode::AppContainer)
+        && req.argv.len() >= 3
+        && req.argv[req.argv.len() - 2].eq_ignore_ascii_case("-Command")
+        && req.argv.last().is_some_and(|last| last.starts_with(crate::shell::POWERSHELL_PREFIX))
+    {
+        // Windows PowerShell can lose its location when the drive root isn't readable.
+        // Mount only the inherited working directory in this PowerShell process.
+        const LOCATION: &str = "if ($pwd.ProviderPath -ne [Environment]::CurrentDirectory) { try { \
+            New-PSDrive -Name Odex -PSProvider FileSystem -Root ([Environment]::CurrentDirectory) -ErrorAction Stop | Out-Null; \
+            Set-Location -LiteralPath 'Odex:\\' -ErrorAction Stop \
+            } catch { Write-Error $_; exit 1 } }; ";
+        let mut args = req.argv[1..].to_vec();
+        args.last_mut().unwrap().insert_str(0, LOCATION);
+        let line = cmdline::build_command_line(&program, &args);
+        (program, line)
     } else {
         let line = cmdline::build_command_line(&program, &req.argv[1..]);
         (program, line)

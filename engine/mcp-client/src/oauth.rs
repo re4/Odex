@@ -355,9 +355,7 @@ impl StoredToken {
 
 /// Protects the token file at rest.
 ///
-/// The desktop app installs one backed by the OS (DPAPI on Windows). Without
-/// one (the headless engine, other platforms) the file is plain JSON that only
-/// the user can read.
+/// The default sealer uses the OS account. A failed seal must never silently write plaintext.
 pub trait TokenSealer: Send + Sync {
     /// Encrypt `plain`; `None` when protection isn't available right now.
     fn seal(&self, plain: &[u8]) -> Option<String>;
@@ -383,7 +381,12 @@ pub struct TokenStore {
 
 impl TokenStore {
     pub fn new(path: PathBuf) -> Self {
-        Self::with_sealer(path, DEFAULT_SEALER.get().cloned())
+        Self::with_sealer(
+            path,
+            Some(
+                DEFAULT_SEALER.get().cloned().unwrap_or_else(|| Arc::new(crate::token_protection::OsSealer::default())),
+            ),
+        )
     }
 
     pub fn with_sealer(path: PathBuf, sealer: Option<Arc<dyn TokenSealer>>) -> Self {
@@ -394,33 +397,22 @@ impl TokenStore {
         &self.path
     }
 
-    async fn read_unlocked(&self) -> BTreeMap<String, StoredToken> {
-        self.read_with_format().await.0
-    }
-
-    /// The stored tokens, and whether the file holds them in plain JSON.
-    async fn read_with_format(&self) -> (BTreeMap<String, StoredToken>, bool) {
-        let Ok(bytes) = tokio::fs::read(&self.path).await else { return (BTreeMap::new(), false) };
-        let unreadable = |why: String| {
-            tracing::warn!("ignoring unreadable MCP token store {}: {why}", self.path.display());
-            (BTreeMap::new(), false)
+    async fn read_with_format(&self) -> Result<(BTreeMap<String, StoredToken>, bool), McpError> {
+        let bytes = match tokio::fs::read(&self.path).await {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((BTreeMap::new(), false)),
+            Err(e) => return Err(McpError::Other(format!("opening token store: {e}"))),
         };
-        let value: Value = match serde_json::from_slice(&bytes) {
-            Ok(v) => v,
-            Err(e) => return unreadable(e.to_string()),
-        };
-        let sealed = value.as_object().filter(|o| o.len() == 1).and_then(|o| o.get("sealed")).and_then(Value::as_str);
-        if let Some(blob) = sealed {
-            let plain = self.sealer.as_ref().and_then(|s| s.open(blob));
-            return match plain.and_then(|p| serde_json::from_slice(&p).ok()) {
-                Some(map) => (map, false),
-                None => unreadable("it is encrypted and could not be opened (sign in to the servers again)".into()),
-            };
+        let parse = |e: serde_json::Error| McpError::Other(format!("invalid token store: {e}"));
+        let value: Value = serde_json::from_slice(&bytes).map_err(parse)?;
+        if let Some(blob) = value.get("sealed").and_then(Value::as_str) {
+            let plain =
+                self.sealer.as_ref().and_then(|s| s.open(blob)).ok_or_else(|| {
+                    McpError::Other("Cannot unlock the MCP token store. Check the OS keyring.".into())
+                })?;
+            return Ok((serde_json::from_slice(&plain).map_err(parse)?, false));
         }
-        match serde_json::from_value(value) {
-            Ok(map) => (map, true),
-            Err(e) => unreadable(e.to_string()),
-        }
+        Ok((serde_json::from_value(value).map_err(parse)?, true))
     }
 
     async fn write_unlocked(&self, map: &BTreeMap<String, StoredToken>) -> Result<(), McpError> {
@@ -429,7 +421,12 @@ impl TokenStore {
             tokio::fs::create_dir_all(parent).await.map_err(io)?;
         }
         let mut data = serde_json::to_vec_pretty(map).map_err(|e| McpError::Other(e.to_string()))?;
-        if let Some(sealed) = self.sealer.as_ref().and_then(|s| s.seal(&data)) {
+        if let Some(s) = &self.sealer {
+            let sealed = s.seal(&data).ok_or_else(|| {
+                McpError::Other(
+                    "OS credential protection is unavailable. Unlock your keyring to save OAuth tokens.".into(),
+                )
+            })?;
             data = serde_json::to_vec(&json!({ "sealed": sealed })).map_err(|e| McpError::Other(e.to_string()))?;
         }
         let mut tmp = self.path.clone().into_os_string();
@@ -447,10 +444,18 @@ impl TokenStore {
 
     pub async fn load(&self) -> BTreeMap<String, StoredToken> {
         let _g = self.lock.lock().await;
-        let (map, plain) = self.read_with_format().await;
+        let (map, plain) = match self.read_with_format().await {
+            Ok(value) => value,
+            Err(e) => {
+                tracing::warn!("{e}");
+                return BTreeMap::new();
+            }
+        };
         // a file from before sealing was available (or from the headless engine): protect it now
         if plain && self.sealer.is_some() && !map.is_empty() {
-            let _ = self.write_unlocked(&map).await;
+            if let Err(e) = self.write_unlocked(&map).await {
+                tracing::warn!("MCP token migration failed: {e}");
+            }
         }
         map
     }
@@ -461,7 +466,7 @@ impl TokenStore {
 
     pub async fn put(&self, server: &str, token: StoredToken) -> Result<(), McpError> {
         let _g = self.lock.lock().await;
-        let mut map = self.read_unlocked().await;
+        let (mut map, _) = self.read_with_format().await?;
         map.insert(server.to_string(), token);
         self.write_unlocked(&map).await
     }
@@ -469,7 +474,7 @@ impl TokenStore {
     /// Returns whether a token was removed.
     pub async fn remove(&self, server: &str) -> Result<bool, McpError> {
         let _g = self.lock.lock().await;
-        let mut map = self.read_unlocked().await;
+        let (mut map, _) = self.read_with_format().await?;
         if map.remove(server).is_none() {
             return Ok(false);
         }
@@ -939,10 +944,23 @@ mod tests {
         assert!(!t.matches_server("https://evil/mcp"));
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn standalone_dpapi_protects_and_reopens_legacy_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let token = StoredToken { access_token: "sample-for-migration".into(), ..Default::default() };
+        TokenStore::with_sealer(path.clone(), None).put("test", token.clone()).await.unwrap();
+        assert_eq!(TokenStore::new(path.clone()).get("test").await, Some(token.clone()));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("dpapi:") && !text.contains("sample-for-migration"));
+        assert_eq!(TokenStore::new(path).get("test").await, Some(token));
+    }
+
     #[tokio::test]
     async fn token_store_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
-        let store = TokenStore::new(dir.path().join("nested").join("tokens.json"));
+        let store = TokenStore::with_sealer(dir.path().join("nested").join("tokens.json"), None);
         assert!(store.get("a").await.is_none());
         let tok = StoredToken {
             access_token: "at".into(),
@@ -968,6 +986,28 @@ mod tests {
 
     /// Stands in for the OS: reversible, and recognizably not the plain text.
     struct ReverseSealer;
+
+    #[tokio::test]
+    async fn a_sealing_failure_cannot_downgrade_or_overwrite_a_store() {
+        struct Locked;
+        impl TokenSealer for Locked {
+            fn seal(&self, _: &[u8]) -> Option<String> {
+                None
+            }
+            fn open(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let store = TokenStore::with_sealer(path.clone(), Some(Arc::new(Locked)));
+        assert!(store.put("server", StoredToken::default()).await.is_err());
+        assert!(!path.exists());
+        let saved = br#"{"sealed":"example"}"#;
+        std::fs::write(&path, saved).unwrap();
+        assert!(store.put("other", StoredToken::default()).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+    }
     impl TokenSealer for ReverseSealer {
         fn seal(&self, plain: &[u8]) -> Option<String> {
             Some(URL_SAFE_NO_PAD.encode(plain.iter().rev().copied().collect::<Vec<u8>>()))

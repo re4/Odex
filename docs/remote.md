@@ -30,7 +30,7 @@ Odex runs `ssh -T -o BatchMode=yes -o ServerAliveInterval=30 -- <host> <command>
 
 ## Limits
 
-- Parts of the window that read this machine's disk do not see remote files: the Files panel, opening a file in your editor, the HTML preview and attaching a file by path. Pasted or dropped images work (they are sent as data).
+- Open **Files** to browse a trusted remote project and read text or common images up to 8 MB. Use **Save a copy as** to download a supported file. Editing, external editors, HTML previews and file watchers are unavailable in remote windows. Files selected from your computer are attached as inline data when you send the message. Use text or image files up to 512 KB. To refer to an existing remote path, choose **Mention in composer** in the remote file tree.
 - The in-app browser and computer use act on this machine, not the remote one. The remote engine uses its own headless browser for agent browsing.
-- A thread cannot be moved between machines.
+- To continue a conversation on another machine, choose **Export conversation text** from its thread menu. On the destination, select a project and use **Import conversation** from the command palette. Review the file before importing. It can contain sensitive text. Only user and assistant messages transfer, up to 4,096 messages or 2 MB. The new thread uses destination settings. Tool calls, files and approvals stay on the original host.
 - Remote windows were tested here against a second engine on the same machine through a stand-in ssh program (`desktop/e2e/remote.spec.ts`), not over a real network connection.

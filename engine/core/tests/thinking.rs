@@ -177,6 +177,20 @@ async fn qwen4_modes_reach_the_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn muse_original_uses_a_system_line() {
+    let (h, m) = harness_serving("meta-models/Muse-Glimmer-30B").await;
+    assert_eq!(m.thinking_levels.len(), 4);
+    let body = run_with(&h, Some(ReasoningEffort::Medium)).await;
+    assert!(body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m["role"] == "system"
+            && m["content"].as_str().is_some_and(|s| s.contains("Reasoning strength: medium"))));
+    assert!(body.get("reasoning_effort").is_none() && body.get("odex_system_strength").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn muse_glimmer_always_thinks_at_one_of_four_strengths() {
     let (h, m) = harness_serving("meta-models/Muse-Glimmer-1.5-30B").await;
     assert_eq!(m.preset.as_deref(), Some("muse-glimmer-1_5"));

@@ -65,8 +65,7 @@ impl ModelHandle {
 }
 
 pub struct ModelRegistry {
-    presets: Presets,
-    settings: RwLock<Settings>,
+    settings: RwLock<(Settings, Arc<Presets>)>,
     clients: RwLock<BTreeMap<String, Arc<LlmClient>>>,
     state: RwLock<BTreeMap<String, ProviderState>>,
     cache: RwLock<ModelsCache>,
@@ -92,8 +91,7 @@ impl ModelRegistry {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
         let r = Self {
-            presets,
-            settings: RwLock::new(settings),
+            settings: RwLock::new((settings, Arc::new(presets))),
             clients: RwLock::new(BTreeMap::new()),
             state: RwLock::new(BTreeMap::new()),
             cache: RwLock::new(cache),
@@ -107,16 +105,20 @@ impl ModelRegistry {
         r
     }
 
-    pub fn presets(&self) -> &Presets {
-        &self.presets
+    pub fn presets(&self) -> Arc<Presets> {
+        self.settings.read().unwrap().1.clone()
     }
 
     pub fn settings(&self) -> Settings {
-        self.settings.read().unwrap().clone()
+        self.settings.read().unwrap().0.clone()
     }
 
     pub fn update_settings(&self, settings: Settings) {
-        *self.settings.write().unwrap() = settings;
+        self.update_catalog(settings, self.presets());
+    }
+
+    pub fn update_catalog(&self, settings: Settings, presets: Arc<Presets>) {
+        *self.settings.write().unwrap() = (settings, presets);
         self.rebuild_clients();
         // a tokenizer file that failed before gets another try (it may have been fixed)
         self.tokenizers.lock().unwrap().retain(|_, t| t.is_ok());
@@ -159,7 +161,8 @@ impl ModelRegistry {
     }
 
     fn rebuild_clients(&self) {
-        let settings = self.settings.read().unwrap();
+        let guard = self.settings.read().unwrap();
+        let settings = &guard.0;
         let mut clients = self.clients.write().unwrap();
         let mut next = BTreeMap::new();
         for (id, p) in &settings.providers {
@@ -182,7 +185,7 @@ impl ModelRegistry {
             next.iter().map(|(id, c)| (id.clone(), c.provider.base_url.clone())).collect();
         *clients = next;
         drop(clients);
-        drop(settings);
+        drop(guard);
         if !gone.is_empty() {
             self.state.write().unwrap().retain(|id, _| !gone.contains(id));
             // ratios measured on those servers; the others are seeded again from the cache
@@ -336,7 +339,8 @@ impl ModelRegistry {
 
     /// Apply cached Doctor findings unless config pinned them explicitly.
     fn with_cache(&self, mut m: ResolvedModel) -> ResolvedModel {
-        let settings = self.settings.read().unwrap();
+        let guard = self.settings.read().unwrap();
+        let settings = &guard.0;
         let raw = settings.raw.models.get(&m.key);
         if let Some(c) = self.cached(&m.provider_id, &m.model_id) {
             if raw.and_then(|r| r.capabilities).is_none() {
@@ -362,7 +366,7 @@ impl ModelRegistry {
     /// Resolve a model key: `[models.<key>]`, `provider:model_id`, or a bare
     /// served model id on any endpoint.
     pub fn resolve(&self, key: &str) -> Option<ModelHandle> {
-        let settings = self.settings.read().unwrap().clone();
+        let (settings, presets) = self.settings.read().unwrap().clone();
         let m = if let Some(m) = settings.models.get(key) {
             m.clone()
         } else if let Some((prov, id)) = key.split_once(':').filter(|(p, _)| settings.providers.contains_key(*p)) {
@@ -371,7 +375,7 @@ impl ModelRegistry {
                 .values()
                 .find(|m| m.provider_id == prov && m.model_id == id)
                 .cloned()
-                .unwrap_or_else(|| ResolvedModel::discovered(prov, id, &self.presets))
+                .unwrap_or_else(|| ResolvedModel::discovered(prov, id, &presets))
         } else if let Some(m) = settings.models.values().find(|m| m.model_id == key) {
             m.clone()
         } else {
@@ -382,7 +386,7 @@ impl ModelRegistry {
                     s.models.iter().any(|d| d.id == key) && !settings.hidden_models.contains(&format!("{p}:{key}"))
                 })
                 .map(|(p, _)| p.clone())?;
-            ResolvedModel::discovered(&prov, key, &self.presets)
+            ResolvedModel::discovered(&prov, key, &presets)
         };
         let m = self.with_cache(m);
         let client = self.client(&m.provider_id)?;
@@ -402,7 +406,7 @@ impl ModelRegistry {
                 }
             }
         }
-        let settings = self.settings.read().unwrap().clone();
+        let settings = self.settings.read().unwrap().0.clone();
         if let Some(k) = settings.roles.get(&role) {
             if let Some(h) = self.resolve(k) {
                 return Some(h);
@@ -423,7 +427,8 @@ impl ModelRegistry {
     /// was removed, say) is passed over, so one stale name does not leave Odex without a model.
     pub fn default_main(&self) -> Option<String> {
         let (role, configured, hidden) = {
-            let settings = self.settings.read().unwrap();
+            let guard = self.settings.read().unwrap();
+            let settings = &guard.0;
             (
                 settings.roles.get(&ModelRole::Main).cloned(),
                 settings.models.keys().cloned().collect::<Vec<_>>(),
@@ -452,7 +457,7 @@ impl ModelRegistry {
     /// Models an endpoint serves right now that `hidden_models` keeps out of the list, as
     /// `(endpoint id, model id)`. When nothing else is left to run on, these are what to offer.
     pub fn hidden_served(&self) -> Vec<(String, String)> {
-        let settings = self.settings.read().unwrap().clone();
+        let settings = self.settings.read().unwrap().0.clone();
         let st = self.state.read().unwrap();
         let clients = self.clients.read().unwrap();
         st.iter()
@@ -465,7 +470,7 @@ impl ModelRegistry {
     }
 
     pub fn list(&self) -> Vec<ModelInfo> {
-        let settings = self.settings.read().unwrap().clone();
+        let (settings, presets) = self.settings.read().unwrap().clone();
         let mut out: Vec<ModelInfo> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let roles_for = |key: &str, model_id: &str, provider: &str| -> Vec<ModelRole> {
@@ -516,7 +521,7 @@ impl ModelRegistry {
                     continue;
                 }
                 if seen.insert((p.clone(), d.id.clone())) {
-                    out.push(mk(ResolvedModel::discovered(p, &d.id, &self.presets), true, self));
+                    out.push(mk(ResolvedModel::discovered(p, &d.id, &presets), true, self));
                 }
             }
         }
@@ -572,7 +577,7 @@ impl ModelRegistry {
     /// `tokenizer_path`, an error when the file cannot be used (token counts are then
     /// estimated, as they are without one).
     pub fn tokenizer(&self, key: &str) -> Option<crate::tokenizer::Loaded> {
-        let path = self.settings.read().unwrap().models.get(key).and_then(|m| m.tokenizer_path.clone())?;
+        let path = self.settings.read().unwrap().0.models.get(key).and_then(|m| m.tokenizer_path.clone())?;
         let mut loaded = self.tokenizers.lock().unwrap();
         if let Some(t) = loaded.get(&path) {
             return Some(t.clone());

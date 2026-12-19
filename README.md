@@ -41,7 +41,7 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 **Safety**
 - Permission modes: read-only, auto (workspace-write sandbox) and full access.
 - Approval cards, including "don't ask again" and custom approve.
-- Sandboxes: a restricted token or AppContainer with a Job Object on Windows, bubblewrap (or Landlock + seccomp where bubblewrap cannot run) on Linux, Seatbelt on macOS.
+- Windows uses AppContainer by default with an optional restricted-token mode. Other sandboxes include bubblewrap (or Landlock + seccomp where bubblewrap cannot run) on Linux, Seatbelt on macOS.
 - Exec-policy rules, hooks with a trust review, project trust, and optional automatic review by a reviewer model.
 
 **MCP, skills and automation**
@@ -61,7 +61,7 @@ Odex is a native Rust app. The engine runs the agent: threads, tools, sandboxing
 - Connectors (MCP servers) with read-only or full access each, plus the in-app browser and computer use. See [docs/assistant.md](docs/assistant.md).
 
 **PC control**
-- Computer use, Windows first: background screenshots, UI Automation trees and actions, per-app allowlists, a kill switch, and before/after screenshots logged in the thread.
+- [Computer use](docs/0.2.6.md#computer-use) on Windows, with experimental macOS and Linux X11 adapters. Windows supports background screenshots, UI Automation trees and actions, per-app allowlists, a kill switch, and before/after screenshots logged in the thread.
 - Appshots: capture a window's screenshot and UI tree into the composer.
 - In-app browser with agent browser use over CDP, plus page comments you can send to the agent.
 

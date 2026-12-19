@@ -316,7 +316,10 @@ export function App() {
       clearUnread: () => {
         for (const ts of Object.values(useApp.getState().threads)) if (ts.thread.unread) void call('thread/update', { threadId: ts.thread.id, unread: false })
       },
-      activity: () => setUi({ view: useApp.getState().ui.view === 'activity' ? 'thread' : 'activity' }),
+      activity: () => {
+        const { ui, selectedThreadId } = useApp.getState()
+        setUi({ view: ui.view === 'activity' ? (selectedThreadId ? 'thread' : 'home') : 'activity' })
+      },
       modelPicker: () => window.dispatchEvent(new CustomEvent('odex:open-picker', { detail: 'model' })),
       projectPicker: () => window.dispatchEvent(new CustomEvent('odex:open-picker', { detail: 'project' })),
       zoomIn: () => void window.odex.win.zoom(Math.min(2, (useApp.getState().settings?.zoom ?? 1) + 0.1)),

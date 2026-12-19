@@ -148,10 +148,11 @@ pub struct ConfigStack {
 
 impl ConfigStack {
     pub fn load(home: &OdexHome, profile_override: Option<&str>) -> anyhow::Result<Self> {
-        let (user, warnings) = load_file(&home.config_path())?;
+        let (user, mut warnings) = load_file(&home.config_path())?;
         let active_profile = profile_override.map(|s| s.to_string()).or_else(|| user.profile.clone());
         let effective = apply_profile(&user, active_profile.as_deref());
         let presets = Presets::load(&home.user_presets_path());
+        warnings.extend(presets.warnings.clone());
         Ok(Self { home: home.clone(), user, effective, active_profile, warnings, presets })
     }
 

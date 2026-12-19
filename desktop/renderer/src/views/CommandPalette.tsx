@@ -138,6 +138,7 @@ export function CommandPalette() {
       { id: 'search', label: 'Search threads', run: () => setUi({ view: 'search' }) },
       { id: 'automations', label: 'Automations', run: () => setUi({ view: 'automations' }) },
       { id: 'add-project', label: 'Add project folder…', icon: <FolderGit2 size={13} />, run: () => void A.addProjectFromDialog() },
+      { id: 'import-thread', label: 'Import conversation from another host…', run: () => void A.importConversation() },
       { id: 'open-remote', label: 'Open remote host (SSH)…', run: () => void A.openRemoteHost() },
       ...(remoteHosts ?? []).map((h) => ({ id: `open-remote:${h.host}`, label: `Open remote host: ${h.host}`, run: () => void A.openRemoteHost(h.host) })),
     ]

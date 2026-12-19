@@ -2,6 +2,8 @@ import { useMemo } from 'react'
 import { create } from 'zustand'
 import type {
   AutomationRun,
+  PermissionMode,
+  ReasoningEffort,
   ContextStatus,
   InitializeResponse,
   ItemDelta,
@@ -95,7 +97,26 @@ export interface UiState {
   sidePanelSwap: boolean
 }
 
+/** Unsaved drafts and attachments never go to localStorage. */
+interface HomeDraft {
+  text: string
+  attachments: Attachment[]
+  model: string | null
+  effort: ReasoningEffort | null
+  permission: PermissionMode
+  branch: string | null
+  environment: string | null
+  plan: boolean
+}
+
+const emptyHome: HomeDraft = {
+  text: '', attachments: [], model: null, effort: null, permission: 'auto', branch: null, environment: null, plan: false,
+}
+
 interface AppState {
+  home: HomeDraft
+  patchHome: (patch: Partial<HomeDraft>) => void
+  resetHome: () => void
   engine: { state: string; error?: string | null; init?: InitializeResponse | null }
   settings: DesktopSettings | null
   threads: Record<string, ThreadState>
@@ -278,12 +299,18 @@ export const useApp = create<AppState>((set, get) => ({
   killSwitch: false,
   update: null,
   ui: loadUi(),
+  home: emptyHome,
+  patchHome: (patch) => set((s) => ({ home: { ...s.home, ...patch } })),
+  resetHome: () => set({ home: emptyHome }),
   fileToOpen: null,
   history: [],
   historyIndex: -1,
 
   setUi: (patch) => {
-    const ui = { ...get().ui, ...patch }
+    const prev = get().ui
+    const ui = { ...prev, ...patch }
+    if (ui.newThreadProjectId !== prev.newThreadProjectId) get().patchHome({ branch: null, environment: null })
+    else if (ui.newThreadRunMode !== prev.newThreadRunMode) get().patchHome({ branch: null })
     set({ ui })
     if (IS_POPOUT || IS_QUICKCHAT || ui.popout) return
     try {

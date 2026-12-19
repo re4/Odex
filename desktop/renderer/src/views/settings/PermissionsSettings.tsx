@@ -340,7 +340,7 @@ export function PermissionsSettings() {
 
       <Section title="Sandbox">
         <SandboxCard status={status} onRefresh={refreshStatus} />
-        <Row label="Windows sandbox backend" hint="Restricted token works everywhere; AppContainer is stricter but some tools fail inside it; None asks before every command.">
+        <Row label="Windows sandbox backend" hint="AppContainer isolates the network and may block tools installed under your profile. Restricted token allows network access. None asks before every command.">
           <select
             className="select"
             style={{ minWidth: 180 }}
@@ -351,7 +351,7 @@ export function PermissionsSettings() {
               refreshStatus()
             }}
           >
-            <option value="">Default (restricted token)</option>
+            <option value="">Default (AppContainer)</option>
             <option value="restricted-token">Restricted token</option>
             <option value="appcontainer">AppContainer</option>
             <option value="none">None</option>

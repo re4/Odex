@@ -1,4 +1,4 @@
-//! macOS (AX) and Linux (AT-SPI) backends are not implemented yet; every action reports `Unsupported`.
+//! Fallback for platforms without a desktop backend.
 
 use std::time::Duration;
 

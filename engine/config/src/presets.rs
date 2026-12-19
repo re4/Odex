@@ -4,9 +4,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use anyhow::Context as _;
 use odex_protocol::config_types::ModelToml;
 use odex_protocol::PresetInfo;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
+use wildmatch::WildMatch;
 
 const BUILTIN: &str = include_str!("../../../presets/models.toml");
 
@@ -32,8 +35,36 @@ struct PresetToml {
 }
 
 #[derive(Debug, Clone)]
+enum ModelPattern {
+    Glob(WildMatch),
+    Regex(Regex),
+}
+
+impl ModelPattern {
+    fn compile(pattern: &str) -> anyhow::Result<Self> {
+        match pattern.strip_prefix("regex:") {
+            Some(expr) => {
+                anyhow::ensure!(!expr.trim().is_empty(), "empty regular expression");
+                Ok(Self::Regex(RegexBuilder::new(expr).case_insensitive(true).build()?))
+            }
+            None => Ok(Self::Glob(WildMatch::new_case_insensitive(pattern))),
+        }
+    }
+
+    fn matches(&self, model_id: &str) -> bool {
+        match self {
+            Self::Glob(glob) => glob.matches(model_id),
+            Self::Regex(re) => re.is_match(model_id),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Presets {
     list: Vec<PresetInfo>,
+    pub warnings: Vec<String>,
+    // Keep the original patterns for the settings UI and compile them once per preset.
+    matchers: BTreeMap<String, Vec<ModelPattern>>,
 }
 
 impl Presets {
@@ -45,51 +76,70 @@ impl Presets {
     pub fn load(user_file: &Path) -> Self {
         let mut p = Self::builtin();
         if let Ok(text) = std::fs::read_to_string(user_file) {
-            match Self::parse(&text) {
+            match Self::parse_inner(&text, true) {
                 Ok(user) => {
-                    for u in user.list {
+                    p.warnings.extend(user.warnings);
+                    p.matchers.extend(user.matchers);
+                    // Prepending in reverse preserves the user's first-match order.
+                    for u in user.list.into_iter().rev() {
                         if let Some(existing) = p.list.iter_mut().find(|x| x.id == u.id) {
                             *existing = u;
                         } else {
-                            // user presets take precedence when matching
                             p.list.insert(0, u);
                         }
                     }
                 }
-                Err(e) => tracing::warn!("ignoring {}: {e}", user_file.display()),
+                Err(e) => p.warnings.push(format!("Could not load presets.toml: {e:#}")),
             }
         }
         p
     }
 
     pub fn parse(text: &str) -> anyhow::Result<Self> {
+        Self::parse_inner(text, false)
+    }
+
+    fn parse_inner(text: &str, tolerate_bad_rules: bool) -> anyhow::Result<Self> {
         let file: PresetFile = toml::from_str(text)?;
-        // Keep the file order: toml BTreeMap sorts keys, so re-read order from the text.
-        let mut order: Vec<String> = Vec::new();
-        for line in text.lines() {
-            let l = line.trim();
-            if let Some(rest) = l.strip_prefix("[presets.") {
-                let id = rest.trim_end_matches(']').split('.').next().unwrap_or("").to_string();
-                if !id.is_empty() && !order.contains(&id) {
-                    order.push(id);
-                }
-            }
-        }
+        // Preserve TOML key order, comments and quoted names.
+        let document = text.parse::<toml_edit::DocumentMut>()?;
+        let order = document.get("presets").and_then(toml_edit::Item::as_table_like);
+        let mut warnings = Vec::new();
         let mut list = Vec::new();
-        for id in order {
-            if let Some(p) = file.presets.get(&id) {
+        let mut matchers = BTreeMap::new();
+        for (key, _) in order.into_iter().flat_map(|t| t.iter()) {
+            if let Some(p) = file.presets.get(key) {
+                let id = key.to_string();
+                let mut patterns = Vec::new();
+                let mut originals = Vec::new();
+                for pat in &p.match_patterns {
+                    match ModelPattern::compile(pat)
+                        .with_context(|| format!("invalid match pattern {pat:?} in preset {id}"))
+                    {
+                        Ok(m) => {
+                            patterns.push(m);
+                            originals.push(pat.clone());
+                        }
+                        Err(e) if tolerate_bad_rules => warnings.push(format!("{e:#}")),
+                        Err(e) => return Err(e),
+                    }
+                }
+                if !p.match_patterns.is_empty() && patterns.is_empty() {
+                    continue;
+                }
+                matchers.insert(id.clone(), patterns);
                 list.push(PresetInfo {
                     id: id.clone(),
                     display_name: p.display_name.clone(),
                     family: p.family.clone(),
-                    match_patterns: p.match_patterns.clone(),
+                    match_patterns: originals,
                     serve_command: p.serve.clone(),
                     notes: p.notes.clone(),
                     settings: p.settings.clone(),
                 });
             }
         }
-        Ok(Self { list })
+        Ok(Self { list, matchers, warnings })
     }
 
     pub fn all(&self) -> &[PresetInfo] {
@@ -100,12 +150,16 @@ impl Presets {
         self.list.iter().find(|p| p.id == id)
     }
 
-    /// First preset whose glob matches the served model id (case-insensitive).
+    /// First preset whose glob or regular expression matches the served model id.
     pub fn match_model(&self, model_id: &str) -> Option<&PresetInfo> {
-        let lower = model_id.to_lowercase();
-        self.list
-            .iter()
-            .find(|p| p.match_patterns.iter().any(|pat| wildmatch::WildMatch::new(&pat.to_lowercase()).matches(&lower)))
+        self.match_rule(model_id).map(|(preset, _)| preset)
+    }
+
+    pub fn match_rule(&self, model_id: &str) -> Option<(&PresetInfo, &str)> {
+        self.list.iter().find_map(|p| {
+            let index = self.matchers[&p.id].iter().position(|pat| pat.matches(model_id))?;
+            Some((p, p.match_patterns[index].as_str()))
+        })
     }
 
     pub fn generic(&self) -> Option<&PresetInfo> {
@@ -116,6 +170,76 @@ impl Presets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regex_and_glob_patterns_share_preset_priority() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("presets.toml");
+        std::fs::write(
+            &file,
+            r#"
+            [presets.special]
+            display_name = "Special"
+            match = ['regex:^lab/(chat|code)-\d+$', 'local-?.v2']
+
+            [presets.fallback]
+            display_name = "Fallback"
+            match = ['lab/*']
+            "#,
+        )
+        .unwrap();
+        let p = Presets::load(&file);
+        assert_eq!(p.match_model("LAB/Code-42").unwrap().id, "special");
+        assert_eq!(p.match_model("lab/code-42-other").unwrap().id, "fallback");
+        assert_eq!(p.match_model("LOCAL-a.v2").unwrap().id, "special");
+        assert!(p.match_model("local-aXv2").is_none());
+        assert!(p.match_model("local-ab.v2").is_none());
+    }
+
+    #[test]
+    fn user_override_replaces_the_original_matcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("presets.toml");
+        std::fs::write(&file, "[presets.inkling]\ndisplay_name = 'Custom'\nmatch = ['regex:^local-[0-9]+$']").unwrap();
+        let p = Presets::load(&file);
+        assert_eq!(p.match_model("local-17").unwrap().id, "inkling");
+        assert!(p.match_model("inkling").is_none());
+    }
+
+    #[test]
+    fn invalid_regex_identifies_the_preset() {
+        for pattern in ["regex:(", "regex:"] {
+            let text = format!("[presets.broken]\ndisplay_name = 'Broken'\nmatch = ['{pattern}']");
+            let err = Presets::parse(&text).unwrap_err().to_string();
+            assert!(err.contains("broken") && err.contains(pattern), "{err}");
+        }
+    }
+
+    #[test]
+    fn commented_and_quoted_user_rules_survive_an_invalid_neighbor() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("presets.toml");
+        std::fs::write(
+            &file,
+            r#"
+            [presets.example] # comment
+            display_name = "Example"
+            match = ["regex:(", "example-*"]
+            [presets."custom.name"]
+            display_name = "Dotted"
+            match = ["dotted"]
+            [presets.inkling]
+            display_name = "Invalid override"
+            match = ["regex:["]
+        "#,
+        )
+        .unwrap();
+        let p = Presets::load(&file);
+        assert_eq!(p.warnings.len(), 2);
+        assert_eq!(p.match_rule("example-test").unwrap().1, "example-*");
+        assert_eq!(p.match_model("dotted").unwrap().id, "custom.name");
+        assert_eq!(p.match_model("inkling").unwrap().id, "inkling");
+    }
 
     #[test]
     fn builtin_parses_and_matches() {
@@ -160,11 +284,19 @@ mod tests {
             ("meta-models/Muse-Glimmer-1.5-30B-NVFP4", "muse-glimmer-1_5"),
             ("Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf", "muse-glimmer-1_5"),
             ("glimmer_1_5", "muse-glimmer-1_5"),
+            ("muse-glimmer", "muse-glimmer-1_5"),
+            ("Muse_Glimmer", "muse-glimmer-1_5"),
+            ("local/Muse.Glimmer", "muse-glimmer-1_5"),
+            ("gpu:MUSEGLIMMER", "muse-glimmer-1_5"),
+            ("Muse Glimmer v1.5-Q4", "muse-glimmer-1_5"),
         ] {
             assert_eq!(p.match_model(model).unwrap().id, preset, "{model}");
         }
         // Muse Glimmer 1.0 takes its effort from a system prompt line, not from the request
-        assert!(p.match_model("meta-models/Muse-Glimmer-30B").is_none());
+        assert_eq!(p.match_model("meta-models/Muse-Glimmer-30B").unwrap().id, "muse-glimmer-1_0");
+        assert_eq!(p.match_model("muse-glimmer-1.0").unwrap().id, "muse-glimmer-1_0");
+        assert!(p.match_model("muse-glimmer-1.50").is_none());
+        assert!(p.match_model("unrelated-glimmer").is_none());
         assert_eq!(p.get("inkling").unwrap().settings.tool_call_format.as_deref(), Some("inkling"));
         assert_eq!(p.get("deepseek-v4").unwrap().settings.tool_call_format.as_deref(), Some("deepseek_v4"));
         assert!(p.match_model("totally-unknown").is_none());

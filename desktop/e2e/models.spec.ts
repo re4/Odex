@@ -109,6 +109,36 @@ test('thinking modes: choose how a model thinks; the mode reaches the request', 
   expect((await rpc(page, 'model/list')).models.find((m: any) => m.key === 'mock:mock-coder').thinkingLevels).toEqual([])
 })
 
+test('muse-glimmer offers four thinking strengths and sends the selected one', async () => {
+  const m = await startMock([{ when: {}, reply: { kind: 'text', text: 'OK' } }], { models: ['mock-coder', 'muse-glimmer'] })
+  const l = await launch({ mockUrl: m.url })
+  try {
+    const { page } = l
+    await engineReady(page)
+    const model = page.locator('[data-chip="model"]')
+    await expect(model).toHaveText('mock-coder')
+    await model.click()
+    await page.getByRole('menuitem', { name: /muse-glimmer/ }).click()
+    await expect(model).toHaveText('muse-glimmer')
+    const effort = page.locator('[data-chip="effort"]')
+    await expect(effort).toHaveText('Extra high')
+    await effort.click()
+    const menu = page.getByRole('menu')
+    await expect(menu.getByRole('menuitem')).toHaveText([/Low/, /Medium/, /High/, /Extra high/])
+    await page.screenshot({ path: path.join(SHOTS, 'muse-glimmer.png') })
+    await menu.getByRole('menuitem', { name: /Medium/ }).click()
+    const box = page.getByRole('textbox', { name: 'Message' })
+    await box.fill('Check the selected thinking level')
+    await box.press('Enter')
+    const turnRequest = async () => (await m.requests()).find((r) => r.body?.model === 'muse-glimmer' && r.body.tools?.length)?.body
+    await expect.poll(turnRequest).toMatchObject({ reasoning_effort: 'medium', chat_template_kwargs: { reasoning_effort: 'medium' } })
+    await expect(effort).toHaveText('Medium')
+  } finally {
+    await l.close()
+    m.stop()
+  }
+})
+
 test('ComfyUI: connect, pick a workflow, generate an image', async () => {
   const { page } = L
   const dir = path.join(L.home, 'comfyui')

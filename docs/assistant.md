@@ -61,7 +61,7 @@ You can manage all three on the page, or just say it in a conversation: "add ren
 
 Write your own with **New routine**: a name, what to do each time, and a schedule (the same picker as [automations](config.md): hourly, daily, weekdays, weekly or a cron expression). Routines also show in **Automations**, labeled *Assistant routine*; editing one there takes you back to the assistant page.
 
-Reminders and routines fire while Odex is open or running in the tray. They do not run while Odex is closed.
+Reminders and routines run while Odex is open or in the tray. Enable **Settings → General → Continue schedules after quitting** to leave a local worker running until you reopen Odex or sign out. The worker declines requests that require an interactive approval. It does not start automatically at login.
 
 A routine runs unattended. A step that needs your approval waits: the conversation shows under **Waiting for you** and in **Activity**.
 
@@ -83,7 +83,7 @@ Assistant conversations start in the **Auto** permission mode, whatever your def
 |---|---|
 | Reading files, searching the web, looking things up | Changing or deleting files outside its workspace and the folders you allowed |
 | Writing in its workspace and the folders you allowed | Shell commands the sandbox or your exec-policy rules do not allow |
-| Tasks, reminders, routines, memory, notifications | Connector (MCP) calls, unless the server marks the tool as read-only or you auto-approved it |
+| Tasks, reminders, routines, memory, notifications | Connector (MCP) calls, unless you approved the tool for this session or configured automatic approval |
 | | Opening a site that is not on your allowed list in the browser |
 | | Controlling an app with computer use |
 
@@ -154,9 +154,9 @@ The assistant follows the feature set of Meta's Muse where that makes sense for 
 | Suggestions without being asked | Suggestions on the page, from rules over your tasks and setup, not from a model |
 | Connector access: read-only or full, changeable at any time | `access` per connector |
 | Reminders and repeatable automations | Reminders and routines |
-| Keeps working in a cloud VM after you close the app | Works while Odex is open or in the tray. Nothing runs in a cloud. |
+| Keeps working in a cloud VM after you close the app | An optional local worker runs schedules after you quit, until you sign out. |
 | Web tasks in the VM's browser | The in-app browser on your computer |
 | 40+ built-in connectors | None built in for mail or calendar. Any MCP server works; you add it. |
-| Mac: Files, Messages, Calendar, Notes, Mail | Files through the allowed folders. Other apps through an MCP server, or computer use on Windows. |
+| Mac: Files, Messages, Calendar, Notes, Mail | Files through the allowed folders. Other apps through an MCP server, or [computer use](0.2.6.md#computer-use). |
 | Payments with one-time cards (Link), 1Password | Not available. The assistant does not handle card numbers or passwords. |
 | Phone apps, WhatsApp, glasses | Desktop only |

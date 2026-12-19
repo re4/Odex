@@ -289,6 +289,21 @@ fn http(url: String) -> McpServerToml {
 }
 
 fn manager() -> (McpManager, UnboundedReceiver<McpEvent>, tempfile::TempDir) {
+    // CI has no interactive macOS Keychain or Secret Service. Keep fixture data
+    // in the sealed format and exercise the real DPAPI implementation on Windows.
+    #[cfg(not(windows))]
+    {
+        struct Fixture;
+        impl odex_mcp_client::TokenSealer for Fixture {
+            fn seal(&self, bytes: &[u8]) -> Option<String> {
+                Some(hex::encode(bytes))
+            }
+            fn open(&self, blob: &str) -> Option<Vec<u8>> {
+                hex::decode(blob).ok()
+            }
+        }
+        odex_mcp_client::set_token_sealer(std::sync::Arc::new(Fixture));
+    }
     let dir = tempfile::tempdir().unwrap();
     let (tx, rx) = unbounded_channel();
     (McpManager::new(dir.path().join("tokens.json"), tx), rx, dir)
@@ -316,8 +331,11 @@ async fn wait_for<T>(rx: &mut UnboundedReceiver<McpEvent>, mut f: impl FnMut(Mcp
     .expect("timed out waiting for an event")
 }
 
-fn read_tokens(dir: &tempfile::TempDir) -> Value {
-    serde_json::from_slice(&std::fs::read(dir.path().join("tokens.json")).unwrap()).unwrap()
+async fn read_tokens(dir: &tempfile::TempDir) -> Value {
+    let path = dir.path().join("tokens.json");
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("\"sealed\"") && !raw.contains(VALID_TOKEN));
+    serde_json::to_value(odex_mcp_client::oauth::TokenStore::new(path).load().await).unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -465,7 +483,7 @@ async fn oauth_login_end_to_end() {
     assert!(status.authenticated);
     assert_eq!(m.call_tool("mcp__secure__echo", json!({"text": "authed"})).await.unwrap().to_text(), "authed");
 
-    let tokens = read_tokens(&dir);
+    let tokens = read_tokens(&dir).await;
     let t = &tokens["secure"];
     assert_eq!(t["access_token"], VALID_TOKEN);
     assert_eq!(t["refresh_token"], "refresh-1");
@@ -476,7 +494,7 @@ async fn oauth_login_end_to_end() {
     // logout → tokens gone → NeedsAuth again
     m.logout("secure").await.unwrap();
     assert_eq!(state(&m, "secure").0, McpServerState::NeedsAuth);
-    assert!(read_tokens(&dir).get("secure").is_none());
+    assert!(read_tokens(&dir).await.get("secure").is_none());
     m.shutdown().await;
 }
 
@@ -496,7 +514,7 @@ async fn oauth_refreshes_expired_and_rejected_tokens() {
     m.set_servers(one("secure", http(format!("{base}/secure/mcp")))).await;
     assert_eq!(state(&m, "secure").0, McpServerState::Ready, "{:?}", m.logs("secure"));
     assert_eq!(st.lock().unwrap().refreshes, 1);
-    let t = read_tokens(&dir);
+    let t = read_tokens(&dir).await;
     assert_eq!(t["secure"]["access_token"], VALID_TOKEN);
     assert_eq!(t["secure"]["refresh_token"], "refresh-1");
     m.shutdown().await;
@@ -512,7 +530,7 @@ async fn oauth_refreshes_expired_and_rejected_tokens() {
     // 3) a token for another URL is never sent
     let (tx, _rx3) = unbounded_channel();
     let m3 = McpManager::new(dir.path().join("tokens.json"), tx);
-    let mut other = read_tokens(&dir);
+    let mut other = read_tokens(&dir).await;
     other["secure"]["server_url"] = json!("https://elsewhere.example/mcp");
     std::fs::write(dir.path().join("tokens.json"), other.to_string()).unwrap();
     m3.set_servers(one("secure", http(format!("{base}/secure/mcp")))).await;

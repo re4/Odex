@@ -23,6 +23,7 @@ mod process;
 mod schema;
 pub mod scope;
 mod sse;
+mod token_protection;
 mod transport;
 mod types;
 mod validate;

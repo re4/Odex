@@ -188,7 +188,28 @@ impl LlmClient {
         // effort mapping → extra body → request extra (in that order)
         let effort = req.effort.or(model.default_effort);
         if let Some(e) = effort {
-            if let Some(extra) = model.effort_body(e) {
+            if let Some(mut extra) = model.effort_body(e) {
+                // This preset directive belongs in the system message, never in the API body.
+                if let Some(Value::String(level)) = extra.as_object_mut().and_then(|m| m.remove("odex_system_strength"))
+                {
+                    if let Some(messages) = v["messages"].as_array_mut() {
+                        let line = format!("Reasoning strength: {level}");
+                        if let Some(msg) =
+                            messages.iter_mut().find(|m| m["role"] == "system" && m["content"].is_string())
+                        {
+                            let prior = msg["content"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .lines()
+                                .filter(|s| !s.trim_start().starts_with("Reasoning strength:"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            msg["content"] = json!(format!("{prior}\n{line}"));
+                        } else {
+                            messages.insert(0, json!({"role":"system","content":line}));
+                        }
+                    }
+                }
                 merge_deep(&mut v, &extra);
             }
         }

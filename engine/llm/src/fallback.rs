@@ -38,6 +38,7 @@ pub(crate) const MARKERS: &[&str] = &[
     "<|tool_call>",
     "<start_function_call>",
     "]<]minimax[>[",
+    "<atem:function_calls>",
     "<minimax:tool_call>",
     "<invoke name=",
     "<zyphra_tool_call>",
@@ -99,6 +100,7 @@ pub fn marker_start(content: &str) -> Option<usize> {
 const PARSERS: &[(&str, ParserFn)] = &[
     // formats with markers of their own first: nothing else can be mistaken for them
     ("inkling", parse_inkling),
+    ("muse_glimmer", parse_muse),
     ("gemma4", parse_gemma),
     ("deepseek_v4", parse_dsml),
     ("minimax_m3", parse_minimax_m3),
@@ -670,6 +672,17 @@ fn parse_invoke(s: &str, tag: &str) -> Option<(Vec<RawCall>, String)> {
     Some((calls, rest))
 }
 
+fn parse_muse(s: &str) -> Option<(Vec<RawCall>, String)> {
+    let (prefix, body) = s.split_once("<atem:function_calls>")?;
+    let (inner, suffix) = body.split_once("</atem:function_calls>")?;
+    let (calls, rest) = parse_invoke(inner, "atem:")?;
+    if !rest.trim().is_empty() || calls.is_empty() {
+        return None;
+    }
+    let prefix = prefix.split("<|start|>assistant to=").next().unwrap_or(prefix);
+    Some((calls, format!("{prefix}{}", suffix.trim().trim_start_matches("<|eom|>").trim_start_matches("<|eot|>"))))
+}
+
 fn parse_dsml(s: &str) -> Option<(Vec<RawCall>, String)> {
     parse_invoke(s, "｜DSML｜")
 }
@@ -1163,6 +1176,16 @@ mod tests {
         // objects, lists and scalars inside the arguments
         let mut p = GemmaArgs { s: "{a:[1,2.5,true],b:{c:null,d:<q>x,y<q>},e:word}", i: 0, quote: "<q>" };
         assert_eq!(p.value().unwrap(), json!({"a": [1, 2.5, true], "b": {"c": null, "d": "x,y"}, "e": "word"}));
+    }
+
+    #[test]
+    fn muse_atem() {
+        let raw = r#"<|start|>assistant to=get_weather<|message|><atem:function_calls><atem:invoke name="get_weather"><atem:parameter name="city">Oslo</atem:parameter><atem:parameter name="days">2</atem:parameter></atem:invoke></atem:function_calls><|eom|>"#;
+        let result = parse_as(raw, &tools(), Some("muse_glimmer"));
+        assert_eq!(result.calls.len(), 1);
+        assert_eq!(result.format, Some("muse_glimmer"));
+        assert!(result.content.is_empty());
+        assert!(parse_as(raw.split("</atem:invoke>").next().unwrap(), &tools(), Some("muse_glimmer")).calls.is_empty());
     }
 
     #[test]

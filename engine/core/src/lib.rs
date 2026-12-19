@@ -29,6 +29,7 @@ pub mod subagents;
 pub mod summarizer;
 pub mod thread;
 pub mod toolexec;
+mod transfer;
 pub mod turn;
 pub mod workspace;
 pub mod worktrees;

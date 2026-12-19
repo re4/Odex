@@ -12,10 +12,10 @@
 //!
 //! Backends:
 //!
-//! * **Windows** – [`Backend::RestrictedToken`] (default): a write-restricted token whose
+//! * **Windows** – [`Backend::RestrictedToken`] (compatibility mode): a write-restricted token whose
 //!   restricting SIDs only match an Odex-specific SID that is granted (via inheritable ACEs) on
 //!   the writable roots and the private temp dir. Reads behave like the user; network is *not*
-//!   isolated. [`Backend::AppContainer`]: an AppContainer with no capabilities (network isolated,
+//!   isolated. [`Backend::AppContainer`] (default): an AppContainer with no capabilities (network isolated,
 //!   but reads outside system locations and granted folders are denied). Every child, sandboxed
 //!   or not, runs in a Job Object with `KILL_ON_JOB_CLOSE`, so timeouts and cancellation kill the
 //!   whole process tree. See the `windows` module docs for details.

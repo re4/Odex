@@ -144,6 +144,8 @@ async fn stdin_is_delivered() {
 async fn env_is_passed_and_temp_redirected() {
     let d = Dirs::new();
     let mut req = d.req(cmd("echo [%ODEX_TEST_VALUE%] [%TEMP%] [%ODEX_SANDBOX%]"), d.workspace());
+    // AppContainer has its own OS-managed TEMP. The restricted backend uses the supplied directory.
+    req.backend = Backend::RestrictedToken;
     req.env.insert("ODEX_TEST_VALUE".into(), "forty two".into());
     let out = run(req).await;
     assert_eq!(out.exit_code, Some(0));
@@ -177,10 +179,10 @@ async fn workspace_write_allows_root_and_denies_sibling() {
     assert_eq!(out.exit_code, Some(0), "{out:?}");
     assert_eq!(std::fs::read_to_string(&nested).unwrap().trim(), "sandboxed");
 
-    // The private temp dir is writable.
-    let out = run(d.req(cmd("echo t> \"%TEMP%\\t.txt\""), d.workspace())).await;
-    assert_eq!(out.exit_code, Some(0), "{out:?}");
-    assert!(d.temp.path().join("t.txt").exists());
+    // AppContainer supplies a package-private temp folder. Use a unique
+    // temporary file there and close it with DeleteOnClose.
+    let out = run(d.req(ps(r#"$p=[IO.Path]::Combine($env:TEMP,[IO.Path]::GetRandomFileName()); $f=[IO.File]::Create($p,4096,[IO.FileOptions]::DeleteOnClose); $f.Dispose(); 'ok'"#), d.workspace())).await;
+    assert!(out.stderr.is_empty() && out.stdout.trim() == "ok", "{out:?}");
 
     // A sibling directory that was not granted is not.
     let outside = d.sibling.path().join("outside.txt");
@@ -339,13 +341,12 @@ async fn spawn_interactive_process() {
 #[tokio::test]
 async fn status_sanity() {
     let s = status(Backend::Auto, "workspace-write");
-    assert_eq!(s.backend, "restricted-token");
-    assert!(s.available, "{s:?}");
-    assert!(!s.network_isolated);
-    assert!(s.warning.as_deref().unwrap_or("").contains("Network"));
+    assert_eq!(s.backend, "appcontainer");
+    assert!(s.available && s.network_isolated, "{s:?}");
 
     let s = status(Backend::RestrictedToken, "read-only");
-    assert!(s.available);
+    assert!(s.available && !s.network_isolated);
+    assert!(s.warning.as_deref().unwrap_or("").contains("Network"));
 
     let s = status(Backend::AppContainer, "workspace-write");
     assert_eq!(s.backend, "appcontainer");
@@ -368,6 +369,8 @@ async fn appcontainer_backend() {
         r.backend = Backend::AppContainer;
         r
     };
+    let out = run(d.req(cmd("echo [%ODEX_SANDBOX%]"), d.workspace())).await;
+    assert_eq!(out.stdout.trim(), "[appcontainer]");
     let out = run(mk(cmd("echo hello appcontainer"))).await;
     assert_eq!(out.exit_code, Some(0), "{out:?}");
     assert_eq!(out.stdout.trim(), "hello appcontainer");

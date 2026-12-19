@@ -172,7 +172,15 @@ headers = { "X-Team" = "platform" }
 
 ## `[models.<key>]`
 
-Per-model settings, layered on a preset. Models that appear on an endpoint but have no entry here still work: their key is `provider:served-model-id`, and they use the first preset whose `match` glob fits the served id (or `generic`). Add an entry to pin a provider, give a short key, override sampling or the context window, or pick a different preset.
+Per-model settings are layered on a preset. Odex gives discovered models the key `provider:served-model-id` and uses the first preset whose `match` patterns fit the served id, falling back to `generic`. Add an entry to pin a provider, give a short key, override sampling or the context window, or pick a different preset.
+
+In `~/.odex/presets.toml`, a `match` list can mix whole-id globs and regular expressions. Both are case-insensitive by default. Prefix a regular expression with `regex:` and use `^` and `$` to match the entire id. Single-quoted TOML strings preserve backslashes. This example matches `lab/code-42`, `lab/chat-7` and any id starting with `local-coder-`.
+
+```toml
+[presets.lab]
+display_name = "Lab models"
+match = ['regex:^lab/(code|chat)-\d+$', 'local-coder-*']
+```
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -262,7 +270,9 @@ xhigh = { reasoning_effort = "xhigh" }
 
 The built-in **`qwen4`** preset (any served name containing `qwen4`) sets all of this for Qwen4: the four modes above, `high` as the default, `preserve_thinking`, vision, and the sampling the model card gives for thinking and non-thinking use. Serve it with `--tool-call-parser qwen4 --reasoning-parser qwen4` (vLLM 0.36 or later).
 
-The built-in **`muse-glimmer-1_5`** preset (a served name containing `glimmer-1.5` or `glimmer_1_5`) covers Muse Glimmer 1.5, whose thinking cannot be switched off. Its modes are **Low / Medium / High / Extra high**, with `xhigh` as the default, as on the model card. Each mode sends its level as the `reasoning_effort` request field and as `chat_template_kwargs.reasoning_effort`. `none` and `minimal` send `low`: the model's chat template raises an error for any value outside those four. Serve it with `--tool-call-parser muse_glimmer --reasoning-parser muse_glimmer`.
+The built-in **`muse-glimmer-1_5`** preset recognizes Muse Glimmer 1.5 names with optional size or quantization suffixes and treats short aliases such as `muse-glimmer`, `local/Muse_Glimmer` and `MuseGlimmer` as 1.5. The older `Muse-Glimmer-30B` selects `muse-glimmer-1_0`, which sets reasoning strength in the system message. If your 1.0 server uses the short alias, pin that preset in the model settings. Thinking is always on for 1.5. Its modes are **Low / Medium / High / Extra high**, with `xhigh` as the default. Each mode sends its level as the `reasoning_effort` request field and as `chat_template_kwargs.reasoning_effort`. The template accepts only these four levels, so `none` and `minimal` send `low`. Serve it with `--tool-call-parser muse_glimmer --reasoning-parser muse_glimmer`.
+
+In **Settings → Models & Endpoints → Presets**, type the exact served ID to inspect the matched rule and thinking levels. **Reload presets** rereads configuration, refreshes discovered models and reports invalid rules. A failed regex does not disable other valid rules. Fix any file-level TOML syntax error before reloading.
 
 ## `[roles]`
 
@@ -376,7 +386,7 @@ User config only; projects can't set it.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `windows_backend` | `"restricted-token"` \| `"appcontainer"` \| `"none"` | `"restricted-token"` | Windows sandbox for commands in `auto` and `read-only` mode (D-017). `restricted-token` uses a write-restricted, Low-integrity token in a Job Object. It can read your toolchains but **does not isolate the network**, so commands that look like network access ask first. `appcontainer` isolates the network but can't read toolchains under your profile. `none` disables sandboxing, so every command needs approval. Linux uses bubblewrap (`bwrap`); where it is missing or user namespaces are switched off, it uses Landlock with a seccomp network filter instead (Linux 6.2 or newer; inside it only the workspace and `$TMPDIR` are writable, not `/tmp`). macOS uses `sandbox-exec`. Settings → Permissions shows which one is in use. When no backend is available, commands need approval; they never run unsandboxed silently. |
+| `windows_backend` | `"restricted-token"` \| `"appcontainer"` \| `"none"` | `"appcontainer"` | Windows sandbox for commands in `auto` and `read-only` mode (D-017). `restricted-token` uses a write-restricted, Low-integrity token in a Job Object. It can read your toolchains but **does not isolate the network**, so commands that look like network access ask first. `appcontainer` isolates the network but can't read toolchains under your profile. `none` disables sandboxing, so every command needs approval. Linux uses bubblewrap (`bwrap`); where it is missing or user namespaces are switched off, it uses Landlock with a seccomp network filter instead (Linux 6.2 or newer; inside it only the workspace and `$TMPDIR` are writable, not `/tmp`). macOS uses `sandbox-exec`. Settings → Permissions shows which one is in use. When no backend is available, commands need approval; they never run unsandboxed silently. |
 | `network_access` | bool | `false` | Allow network inside the workspace-write sandbox. |
 | `writable_roots` | array of paths | `[]` | Extra directories writable in workspace-write mode, besides the thread's cwd, worktree and temp dir. |
 
@@ -410,7 +420,7 @@ MCP servers, also editable in Settings → MCP. Servers start in parallel. A fai
 | `keywords` | array of strings | recognized servers have some | Words that mark a message as being about the server's job. Matched as whole words, without regard to case. The server's name always counts. |
 | `project_files` | array of strings | recognized servers have some | File or folder names, with `*` wildcards, that mark a project folder as being about the server's job (`*.rbxl`, `default.project.json`). Checked in the thread's working folder, not in subfolders. |
 | `activation` | `"auto"` \| `"always"` \| `"on_demand"` | `"auto"` | When the server's tools are offered. `always`: in every thread. `on_demand`: only in threads whose task matches (see below). `auto`: `on_demand` when the server has a purpose, keywords or project files, otherwise `always`. |
-| `access` | `"full"` \| `"read_only"` | `"full"` | What the model may do through this server. `full`: every enabled tool is offered, and calls that change something go through approvals. `read_only`: only tools that read are offered: the ones the server marks with `readOnlyHint`, and tools whose name starts with a reading verb (`get`, `list`, `search`, `read`, `find`, `fetch`, `query`, `describe`, `show`, `view`, …) and holds no changing verb (`create`, `update`, `delete`, `send`, `write`, `run`, …). The other tools cannot be called. Also in Settings → MCP servers and in Assistant → Connectors. |
+| `access` | `"full"` \| `"read_only"` | `"full"` | Read-only connectors offer enabled tools only when `readOnlyHint` is true and `destructiveHint` is absent or false. Use `enabled_tools` to narrow that list. In Auto and Read Only modes, tools require approval unless you approved them for the session or via `auto_approve_tools`. |
 
 ### Servers that load on demand
 
@@ -486,7 +496,7 @@ command = "pwsh -File C:/tools/odex-hooks/run-lint.ps1"
 
 ## `[computer_use]`
 
-Off until you enable it. Also in Settings → Computer Use.
+Enable this in Settings → Computer Use. It defaults to off. Windows uses the built-in backend. Experimental macOS and Linux X11 support uses an optional Python 3 environment. See the [desktop setup notes](0.2.6.md#computer-use).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
@@ -637,7 +647,7 @@ Prefer one of these to `api_key` in plain text:
 1. **The desktop app's encrypted store.** Keys you enter in Settings → Models & Endpoints, and the GitHub token for PRs, are encrypted by the operating system (DPAPI on Windows, the Keychain on macOS, libsecret on Linux) and saved in `~/.odex/secrets.json`. When the engine starts, the desktop decrypts them and hands them over before the endpoints are first probed (a client that talks to `odex-engine app-server` passes them in the `initialize` request, and the engine probes its endpoints again if that changes a key); a key saved later is pushed to the running engine with `secrets/set`, so it applies without a restart. The engine keeps them in memory only and never writes them to disk or logs. A stored key (`provider:<id>:api_key`) takes precedence over `api_key` and `api_key_env`. On Linux without a keyring, the app refuses to store keys in plain text; use `api_key_env` instead.
 2. **`api_key_env`.** The engine reads the variable when it loads the config. This is the right choice for `odex-engine exec`, CI and the smoke suite.
 
-MCP OAuth tokens are stored by the engine itself, in `~/.odex/mcp_tokens.json` (D-022). The desktop app on Windows encrypts that file with DPAPI as well; the headless engine, and the app on macOS and Linux, write it as plain JSON that only your user can read.
+The engine and desktop protect `~/.odex/mcp_tokens.json` with Windows DPAPI or a key stored in macOS Keychain or Linux Secret Service. Linux requires `secret-tool` and an unlocked keyring. Legacy plaintext migrates on access when protection is available. If storage is unavailable, new credentials cannot be saved and the previous file is preserved.
 
 ## Other project files
 

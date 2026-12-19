@@ -25,6 +25,7 @@ export interface NewThreadOpts {
   effort?: ReasoningEffort
   permissionMode?: PermissionMode
   baseBranch?: string
+  environmentId?: string
   ephemeral?: boolean
   parentThreadId?: string
   name?: string
@@ -41,6 +42,7 @@ export async function createThread(opts: NewThreadOpts = {}): Promise<string | n
       effort: opts.effort,
       permissionMode: opts.permissionMode,
       baseBranch: opts.baseBranch,
+      environmentId: opts.environmentId,
       ephemeral: opts.ephemeral,
       parentThreadId: opts.parentThreadId,
       name: opts.name,
@@ -57,12 +59,74 @@ export async function createThread(opts: NewThreadOpts = {}): Promise<string | n
   }
 }
 
+/** Messages and commands must honor the same Home selections. */
+export async function createHomeThread(): Promise<string | null> {
+  const { ui, home, projects, models, resetHome } = useApp.getState()
+  const project = projects.find((p) => p.id === ui.newThreadProjectId)
+  const runMode = project?.isGit ? ui.newThreadRunMode : 'local'
+  const envs = project?.environments ?? []
+  const env = home.environment === '' ? '' : envs.find((e) => e.id === home.environment)?.id
+  const id = await createThread({
+    projectId: ui.newThreadProjectId,
+    runMode,
+    baseBranch: runMode === 'worktree' ? (home.branch ?? undefined) : undefined,
+    environmentId: env ?? envs.find((e) => e.id === project?.defaultEnvironment)?.id ?? envs[0]?.id,
+    model: models.find((m) => m.key === home.model)?.key,
+    effort: home.effort ?? undefined,
+    permissionMode: home.permission,
+  })
+  if (id && useApp.getState().home === home) resetHome()
+  return id
+}
+
+/** A portable transcript contains only messages the user can inspect. */
+export async function exportConversation(threadId: string) {
+  try {
+    const { thread, turns } = await call('thread/read', { threadId })
+    const messages: { user: boolean; text: string }[] = []
+    for (const t of turns) for (const item of t.items ?? []) {
+      if (item.type === 'userMessage') {
+        const text = item.content.map((part) => part.type === 'text' ? part.text : '').filter(Boolean).join('\n')
+        if (text.trim()) messages.push({ user: true, text })
+      }
+      if (item.type === 'agentMessage' && item.text.trim()) messages.push({ user: false, text: item.text })
+    }
+    if (!messages.length) return toast('No text messages to transfer.')
+    const text = JSON.stringify({ format: 'odex-conversation-1', name: thread.name || 'Transferred thread', messages }, null, 2)
+    if (messages.length > 4096 || new TextEncoder().encode(text).length > 2_000_000) return toast('The transcript exceeds 2 MB or 4,096 messages.', 'error')
+    const saved = await window.odex.dialog.saveFile({ defaultName: 'conversation.odex.json', text })
+    if (saved) toast('Saved conversation text. Open Import conversation on the destination host.', 'success')
+  } catch (e) { toast((e as Error).message, 'error') }
+}
+
+export async function importConversation() {
+  try {
+    const [path] = await window.odex.dialog.openFiles()
+    if (!path) return
+    const file = await window.odex.fs.readPickedFile(path, 2_000_000)
+    if (file.kind !== 'text') throw new Error('Select an Odex conversation file under 2 MB.')
+    const data = JSON.parse(file.text)
+    if (data?.format !== 'odex-conversation-1' || typeof data.name !== 'string' || !Array.isArray(data.messages) ||
+        !data.messages.every((m: { user: boolean; text: string }) => typeof m?.user === 'boolean' && typeof m.text === 'string')) {
+      throw new Error('Invalid Odex transcript.')
+    }
+    const s = useApp.getState()
+    const projectId = s.ui.newThreadProjectId
+    const dest = s.projects.find((p) => p.id === projectId)?.name ?? 'a projectless chat'
+    if (!await confirmDialog('Import conversation?', `Copy ${data.messages.length} messages to ${dest} on ${REMOTE_HOST || 'this computer'}? The text will be available to the model when you continue. Only import transcripts you trust.`, 'Import')) return
+    const { thread } = await call('thread/handoff', { projectId, name: data.name, messages: data.messages })
+    s.applyNotification('thread/started', { thread })
+    await s.selectThread(thread.id)
+  } catch (e) { toast((e as Error).message, 'error') }
+}
+
 /** Start a turn (or queue/steer if busy). */
-export async function sendMessage(threadId: string, input: UserInput[], opts: { mode?: TurnMode; steer?: boolean } = {}): Promise<void> {
+export async function sendMessage(threadId: string, input: UserInput[], opts: { mode?: TurnMode; steer?: boolean; onError?: () => void } = {}): Promise<void> {
   try {
     const r = await call('turn/start', { threadId, input, mode: opts.mode, ifBusy: opts.steer ? 'steer' : 'queue' })
     if (r.queued) toast('Queued; it will run when the current turn finishes.')
   } catch (e) {
+    opts.onError?.()
     toast(`Send failed: ${(e as Error).message}`, 'error')
   }
 }
@@ -496,7 +560,7 @@ export interface SlashCommand {
   name: string
   description: string
   args?: string
-  run: (threadId: string | null, arg: string) => Promise<void> | void
+  run: (threadId: string | null, arg: string) => Promise<void | boolean> | void
 }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
@@ -511,7 +575,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
         window.dispatchEvent(new CustomEvent('odex:plan-mode', { detail: { on: true } }))
         return
       }
-      const id = tid ?? (await createThread({ projectId: useApp.getState().ui.newThreadProjectId }))
+      const id = tid ?? (await createHomeThread())
       if (id) await sendMessage(id, [{ type: 'text', text: arg }], { mode: 'plan' })
     },
   },
@@ -520,9 +584,15 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     description: 'Set a persistent goal the agent keeps pursuing. Budgets: --time 30m (1h30m, 90s) and --tokens 200k (1.5m); options alone edit the current goal. Also /goal pause, resume, clear',
     args: '<objective> [--time 30m] [--tokens 200k]',
     run: async (tid, arg) => {
-      const id = tid ?? (await createThread({ projectId: useApp.getState().ui.newThreadProjectId }))
-      if (!id) return
       const a = arg.trim()
+      const control = !a || ['clear', 'pause', 'resume'].includes(a)
+      const g = parseGoalArgs(a)
+      if (g.error || (!tid && (control || !g.objective))) {
+        toast(g.error ?? 'Give the goal an objective before starting a thread.', 'error')
+        return false
+      }
+      const id = tid ?? (await createHomeThread())
+      if (!id) return false
       const goal = useApp.getState().threads[id]?.thread.goal
       const live = goal && goal.status !== 'cleared' ? goal : null
       try {
@@ -533,8 +603,6 @@ export const SLASH_COMMANDS: SlashCommand[] = [
         }
         if (a === 'pause') return void (await call('thread/goal/pause', { threadId: id }))
         if (a === 'resume') return void (await call('thread/goal/resume', { threadId: id }))
-        const g = parseGoalArgs(a)
-        if (g.error) return toast(g.error, 'error')
         if (!g.objective && !live) return toast('Give the goal an objective: /goal [--time 30m] [--tokens 200k] <objective>', 'error')
         if (!g.objective && live) {
           // options alone: edit the current goal's budgets
@@ -592,8 +660,9 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     name: 'init',
     description: 'Generate or improve AGENTS.md for this project',
     run: async (tid) => {
-      const id = tid ?? (await createThread({ projectId: useApp.getState().ui.newThreadProjectId }))
-      if (id) await call('thread/initAgentsMd', { threadId: id })
+      const id = tid ?? (await createHomeThread())
+      if (!id) return false
+      await call('thread/initAgentsMd', { threadId: id })
     },
   },
   {

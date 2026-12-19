@@ -19,6 +19,7 @@ mod paths;
 mod power;
 mod preview;
 mod remote;
+mod scheduler;
 mod secrets;
 mod settings;
 mod shell;
@@ -141,6 +142,7 @@ fn setup(app: &AppHandle) {
     if DESKTOP.set(d.clone()).is_err() {
         return;
     }
+    scheduler::take_over();
     register_protocol();
     // before the engine is built: it opens the MCP token store when it starts
     secrets::install_token_sealer();
@@ -168,10 +170,21 @@ fn shutdown(d: &Arc<Desktop>) {
     d.terminals.kill_all();
     d.browser.flush_history();
     d.engine.stop_blocking();
+    if d.settings.bool("keepSchedulingOnQuit") {
+        if let Err(e) = scheduler::handoff() {
+            tracing::error!("Unable to start scheduler: {e}");
+        }
+    }
 }
 
 pub fn run() {
     logging::init();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--scheduler")) {
+        if let Err(e) = scheduler::run() {
+            tracing::error!("Scheduler failed: {e}");
+        }
+        return;
+    }
     let mut builder = tauri::Builder::default();
     // Tests and side-by-side dev runs (ODEX_USER_DATA) are their own instance.
     if paths::user_data_override().is_none() {

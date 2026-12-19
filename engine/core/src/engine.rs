@@ -140,7 +140,7 @@ impl Engine {
             }
         };
         let stack = ConfigStack::load(&self.home, profile.as_deref())?;
-        self.registry.update_settings(stack.resolve(None));
+        self.registry.update_catalog(stack.resolve(None), Arc::new(stack.presets.clone()));
         *self.config.write().unwrap() = stack;
         Ok(())
     }

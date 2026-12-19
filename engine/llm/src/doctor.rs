@@ -116,7 +116,7 @@ fn tokenizer_verdict(ours: u32, theirs: Option<u32>) -> (CheckStatus, String) {
 }
 
 pub async fn run(registry: &ModelRegistry, h: &ModelHandle, quick: bool) -> DoctorReport {
-    let preset = h.model.preset.as_deref().and_then(|p| registry.presets().get(p)).cloned();
+    let preset = h.model.preset.as_deref().and_then(|p| registry.presets().get(p).cloned());
     let preset_flags = preset
         .as_ref()
         .map(|p| PresetFlags {
