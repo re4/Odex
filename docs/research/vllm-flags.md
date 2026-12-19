@@ -353,6 +353,21 @@ Read from recipes.vllm.ai and docs.vllm.ai on 2026-11-30. Several minimum versio
 
 **Rust frontend:** many recipes set `default_frontend: rust`. The recipe site then sets `VLLM_USE_RUST_FRONTEND=1`, which runs the separate `vllm-rs` HTTP binary instead of the Python API server. It is off by default in vLLM [src S33]. Whether the Rust frontend has the same endpoint and field coverage as described in section 3 is **[UNVERIFIED]**. Section 3 describes the Python server.
 
+### 2.14 Muse Glimmer 1.5 (Meta), added 2026-12
+
+Read on 2026-12-19 from the model repo `meta-models/Muse-Glimmer-1.5-30B` (`README.md`, `GETTING_STARTED.md`, `chat_template.jinja`, `generation_config.json`), the vLLM recipe for `meta-models/Muse-Glimmer-30B` (the 1.0 model; there is no 1.5 recipe yet) and vLLM `main` (`vllm/reasoning/muse_reasoning_parser.py`, the tool-calling docs). Nothing was run.
+
+| HF id | Tool | Reasoning | Notable flags | Ctx | Min vLLM | Sampling / toggles |
+|---|---|---|---|---|---|---|
+| `meta-models/Muse-Glimmer-1.5-30B` (also `-NVFP4`; INT4 GGUF for llama.cpp) | `muse_glimmer` [derived] | `muse_glimmer` [derived] | none in the card; `GETTING_STARTED.md` adds `--kv-cache-dtype auto` for NVFP4 | "1M+" [card]; the 1.0 recipe uses 131,072 | parsers 0.28.0 [recipe, 1.0]; support for 1.5 was a pull request in review | temp 1.0, top_p 0.95, top_k 64 [card + generation_config]; `reasoning_effort` `low` / `medium` / `high` / `xhigh` |
+
+- **Thinking strength** [card][template]: the `reasoning_effort` request field, or `chat_template_kwargs.reasoning_effort`. Values are `low`, `medium`, `high` and `xhigh`; the default is `xhigh`, and the card recommends `high` or `xhigh` for coding and agentic work. The template turns the level into a number (8 / 32 / 256 / 512) and appends `Reasoning strength: N.` to the system message, unless the system text already has a `Reasoning strength:` line. **Any other value raises a template error**, so there is no off switch and `none` must not be sent.
+- **Channels** [template]: thinking is an assistant message addressed to `self` (`<|start|>assistant to=self<|message|>` … `<|eom|>`), the answer one addressed to `user` (… `<|eot|>`). There are no `<think>` tags, so client-side `<think>` stripping recovers nothing from a server that runs without the reasoning parser.
+- **History** [template]: an assistant message's `reasoning` / `reasoning_content` is rendered whenever it is present; the template has no last-turn rule. The card does not say what the model expects, so the preset keeps Odex's default (`current_turn`).
+- **Tool calls** [template][recipe]: `<|start|>assistant to=<tool><|message|><atem:function_calls>`, `<atem:invoke name="…">`, `<atem:parameter name="…">value</atem:parameter>`, closed with `<|eom|>` (the last one with `<|eot|>`). One call per assistant message. The fallback parser does not read this format.
+- **The 1.0 recipe** [recipe]: `--tool-call-parser muse_glimmer --reasoning-parser muse_glimmer`, vLLM >= 0.28.0. It sets the effort with a system prompt line (`Reasoning strength: <low|medium|high|xhigh>`), not a request field, which is why the preset matches only 1.5. It warns against greedy decoding and against adding `<|eom|>` (200007) as a stop token, which breaks tool calling. vLLM `main` also has `muse` parsers; its docs say the `muse_glimmer` entry points keep their original channel semantics [doc S3].
+- **[UNVERIFIED]**: that the `muse_glimmer` parsers read 1.5 output (derived from the same channel markup in the 1.5 template); that every server forwards the top-level `reasoning_effort` into this template (the preset therefore sends the template argument too); which response field carries the reasoning on SGLang, llama.cpp and muse-inference.
+
 ---
 
 ## 3. API behaviors (Python OpenAI-compatible server)
