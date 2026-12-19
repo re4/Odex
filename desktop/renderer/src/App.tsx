@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { PanelLeft, PanelBottom, PanelRight } from 'lucide-react'
+import { Moon, PanelLeft, PanelRight, SquareTerminal, Sun } from 'lucide-react'
 import { afterReady, isRunning, useApp } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
 import * as A from '@/lib/actions'
 import { Modal, ResizeHandle, Toasts } from '@/components/ui'
 import { Sidebar } from '@/views/Sidebar'
-import { ThreadView } from '@/views/ThreadView'
-import { HomeView } from '@/views/HomeView'
+import { ThreadHeader, ThreadView } from '@/views/ThreadView'
+import { HomeView, RecentThreads } from '@/views/HomeView'
 import { ServerRequests } from '@/views/ServerRequests'
 import { Onboarding } from '@/views/Onboarding'
 import { SettingsView } from '@/views/settings/SettingsView'
@@ -128,44 +128,59 @@ function PromptHost() {
   )
 }
 
-function TitleBar() {
+function TitleBar({ homeToolsRef }: { homeToolsRef: (node: HTMLDivElement | null) => void }) {
   const ui = useApp((s) => s.ui)
   const setUi = useApp((s) => s.setUi)
   const thread = useApp((s) => (s.selectedThreadId ? s.threads[s.selectedThreadId]?.thread : undefined))
   const engine = useApp((s) => s.engine)
   const mac = window.odex.platform === 'darwin'
+  const sidebar = ui.sidebarOpen && !ui.popout
+  const toggleTheme = () => {
+    const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'
+    void useApp.getState().setSettings({ theme })
+  }
   return (
-    <div className={`titlebar ${mac ? 'mac' : ''}`}>
-      <button className="icon-btn" aria-label="Toggle sidebar" title="Toggle sidebar (Ctrl+B)" onClick={() => setUi({ sidebarOpen: !ui.sidebarOpen })}>
-        <PanelLeft size={16} />
-      </button>
-      <div className="brand">
-        <img src="./odex-mark.svg" width={16} height={16} alt="" onError={(e) => ((e.target as HTMLImageElement).style.display = 'none')} />
-        Odex
+    <div className={`titlebar workspace-bar ${mac ? 'mac' : ''}`}>
+      <div className="brand" style={sidebar ? { width: ui.sidebarWidth + 1 } : undefined}>
+        <span className="odex-mark" aria-hidden="true" />
+        <span className="brand-name">Odex</span>
+        {!ui.popout && (
+          <button className="icon-btn" aria-label="Toggle sidebar" aria-expanded={sidebar} title="Toggle sidebar (Ctrl+B)" onClick={() => setUi({ sidebarOpen: !sidebar })}>
+            <PanelLeft size={16} />
+          </button>
+        )}
       </div>
-      {REMOTE_HOST && (
-        <span className="badge accent no-drag" data-remote-host={REMOTE_HOST} title={`This window works on ${REMOTE_HOST} over SSH: its projects, threads, commands and models are that machine's.`}>
-          SSH: {REMOTE_HOST}
-        </span>
-      )}
-      <div className="title ellipsis">{ui.view === 'thread' && thread ? thread.name || thread.preview || 'New thread' : ''}</div>
-      <div className="spacer" />
-      {engine.state !== 'ready' && (
-        <span className={`badge ${engine.state === 'failed' ? 'danger' : 'warning'} no-drag`} title={engine.error ?? ''}>
-          {REMOTE_HOST ? (engine.state === 'failed' ? 'not connected' : 'connecting') : `engine ${engine.state}`}
-        </span>
-      )}
-      <button className={`icon-btn ${ui.bottomOpen ? 'active' : ''}`} aria-label="Toggle terminal panel" title="Toggle bottom panel (Ctrl+J)" onClick={() => setUi({ bottomOpen: !ui.bottomOpen })}>
-        <PanelBottom size={16} />
-      </button>
-      <button className={`icon-btn ${ui.sidePanelOpen ? 'active' : ''}`} aria-label="Toggle side panel" title="Toggle side panel" onClick={() => setUi({ sidePanelOpen: !ui.sidePanelOpen })}>
-        <PanelRight size={16} />
-      </button>
+      <div className="workspace-tools">
+        {REMOTE_HOST && (
+          <span className="badge accent no-drag ellipsis" data-remote-host={REMOTE_HOST} title={`This window works on ${REMOTE_HOST} over SSH: its projects, threads, commands and models are that machine's.`}>
+            SSH: {REMOTE_HOST}
+          </span>
+        )}
+        {ui.view === 'home' && <div className="home-tools" ref={homeToolsRef} />}
+        {ui.view === 'thread' && thread ? <ThreadHeader thread={thread} /> : <div className="spacer" />}
+        {engine.state !== 'ready' && (
+          <span className={`badge ${engine.state === 'failed' ? 'danger' : 'warning'} no-drag`} title={engine.error ?? ''}>
+            {REMOTE_HOST ? (engine.state === 'failed' ? 'not connected' : 'connecting') : `engine ${engine.state}`}
+          </span>
+        )}
+        {ui.view === 'home' && <RecentThreads />}
+        <button className={`icon-btn ${ui.bottomOpen ? 'active' : ''}`} aria-label="Toggle terminal panel" title="Toggle bottom panel (Ctrl+J)" onClick={() => setUi({ bottomOpen: !ui.bottomOpen })}>
+          <SquareTerminal size={17} />
+        </button>
+        <button className={`icon-btn ${ui.sidePanelOpen ? 'active' : ''}`} aria-label="Toggle side panel" title="Toggle side panel" onClick={() => setUi({ sidePanelOpen: !ui.sidePanelOpen })}>
+          <PanelRight size={17} />
+        </button>
+        <button className="icon-btn theme-toggle" aria-label="Toggle light and dark mode" title="Toggle light and dark mode" onClick={toggleTheme}>
+          <Sun size={17} className="theme-sun" />
+          <Moon size={17} className="theme-moon" />
+        </button>
+      </div>
     </div>
   )
 }
 
 export function App() {
+  const [homeTools, setHomeTools] = useState<HTMLDivElement | null>(null)
   const settings = useApp((s) => s.settings)
   const ui = useApp((s) => s.ui)
   const setUi = useApp((s) => s.setUi)
@@ -345,8 +360,8 @@ export function App() {
   }
   const showSide = ui.sidePanelOpen && (ui.view === 'thread' || ui.view === 'home')
   return (
-    <div className="app">
-      <TitleBar />
+    <div className="app workspace">
+      <TitleBar homeToolsRef={setHomeTools} />
       {engine.state === 'failed' && (
         <div className="banner danger" role="alert">
           <span className="grow selectable">{REMOTE_HOST ? `Not connected to ${REMOTE_HOST}: ${engine.error}` : `The Odex engine is not running: ${engine.error}`}</span>
@@ -395,7 +410,7 @@ export function App() {
               ) : ui.view === 'thread' ? (
                 <ThreadView />
               ) : (
-                <HomeView />
+                <HomeView homeTools={homeTools} />
               )}
             </div>
             {showSide && (

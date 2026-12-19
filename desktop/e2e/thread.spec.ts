@@ -87,7 +87,7 @@ test('command palette and settings open', async () => {
   await palette.getByRole('textbox').fill('Models')
   await page.keyboard.press('Enter')
   await expect(page.getByRole('heading', { name: 'Models & Endpoints' })).toBeVisible()
-  await expect(page.getByText('Mock vLLM')).toBeVisible()
+  await expect(page.getByText('Mock vLLM', { exact: true })).toBeVisible()
 })
 
 test('the window has no native frame: caption buttons, a draggable title bar, no browser shortcuts', async () => {

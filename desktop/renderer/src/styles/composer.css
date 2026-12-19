@@ -33,8 +33,19 @@
   flex: 0 1 auto;
 }
 
+.starter-prompts {
+  justify-content: center;
+  flex-wrap: wrap;
+  width: var(--prompt-width);
+}
 .starter-prompts .chip {
   max-width: 100%;
+  gap: 7px;
+  height: calc(var(--row-h) + 3px);
+  padding: 0 13px;
+  font: 480 calc(var(--font-size) - 1px) var(--font-ui);
+  border-radius: 99px;
+  box-shadow: 0 1px 2px #22223006;
 }
 .starter-prompts .chip > span {
   overflow: hidden;
@@ -42,5 +53,14 @@
 }
 .starter-prompts .chip > svg {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-ink);
+}
+.starter-prompts:not([data-generated]) .chip:first-child > svg {
+  color: color-mix(in srgb, #9d5dec 75%, var(--fg));
+}
+.starter-prompts:not([data-generated]) .chip:nth-child(2) > svg {
+  color: var(--warning);
+}
+.starter-prompts:not([data-generated]) .chip:nth-child(3) > svg {
+  color: color-mix(in srgb, #24a2b6 80%, var(--fg));
 }
