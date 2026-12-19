@@ -1,0 +1,121 @@
+# Building and running Odex
+
+[Back to the README](../README.md) · [Desktop](#desktop) · [CLI](#cli) · [Tests](#tests) · [Packaging](#packaging)
+
+The [Tauri shell](../desktop/src-tauri) embeds the Rust engine and displays the React interface in the operating system’s webview. A desktop build includes the engine. Build the standalone CLI separately if you want to run tasks from a terminal or CI.
+
+## Desktop
+
+Install [stable Rust](https://rustup.rs) and Node.js 22.13 or later. CI uses Node.js 24. The packaged desktop app runs without Node.js.
+
+- On Windows, use the MSVC Rust toolchain and the Visual Studio C++ build tools. The app uses WebView2.
+- On Linux, install the webview and tray libraries. The Debian and Ubuntu package names are `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` and `libxdo-dev`. CI also installs `bubblewrap` for the sandbox.
+
+Run each command block from the repository root unless noted otherwise. These commands install the UI dependencies and launch a development window with live updates.
+
+```sh
+cd desktop
+npm ci
+npm run dev
+```
+
+Once dependencies are installed, `npm run build` in `desktop/` produces an optimized executable at `engine/target/release/odex` (`odex.exe` on Windows). The desktop app and CLI share [configuration](config.md) in `~/.odex/config.toml`. On first launch, the app can discover a server on `localhost:8000`.
+
+## CLI
+
+```sh
+cd engine
+cargo build --locked --release -p odex-engine
+./target/release/odex-engine --base-url http://localhost:8000/v1 doctor
+```
+
+The next examples assume `odex-engine` is on your `PATH` and you have [configured an endpoint](vllm-setup.md#quick-start).
+
+```sh
+odex-engine exec "Explain how checkout calculates shipping" -C ./bookshop --permission-mode read-only
+odex-engine exec "Plan a regression test for the shipping threshold" --plan
+odex-engine exec - < task.md
+odex-engine exec "List the failing tests" -m local:Qwen3-Coder --effort none --json
+```
+
+`exec` prints the final message and exits with status 0 when the turn completes. Use `-` to read the task from standard input.
+
+| Option | Effect |
+| --- | --- |
+| `-C, --cwd <dir>` | Run in this directory. Defaults to the current directory. |
+| `-m, --model <key>` | Choose a configured model key, `provider:model` or served model ID. |
+| `--permission-mode <mode>` | Choose `read-only`, `auto` (default) or `full-access`. |
+| `--effort <level>` | Choose `none`, `minimal`, `low`, `medium`, `high` or `xhigh`. |
+| `--auto-approve` | Approve every approval request. The CLI denies them by default. |
+| `--plan` | Explore read-only and return a plan. |
+| `--json` | Print each event as a JSON line on standard output. |
+| `--resume <thread-id>` | Continue a previous thread. |
+| `--output-last-message <file>` | Save a copy of the final message. |
+| `--timeout <secs>` | Stop the run after this many seconds. Defaults to 3600. |
+
+Use `--home` or `ODEX_HOME` to change the configuration directory, `--profile` to select a named profile and `--base-url` or `ODEX_BASE_URL` to set a fallback endpoint when no providers are configured. Logs go to standard error. Set `ODEX_LOG=debug` for more detail.
+
+### Other commands
+
+- [`doctor`](vllm-setup.md#doctor) checks the configured endpoints. Use `--model <key>` to test one model, `--quick` to skip prefix-cache timing or `--json` for machine-readable output.
+- `app-server` reads and writes newline-delimited JSON-RPC 2.0 on standard input and output. Use `--no-scheduler` to disable automations.
+- `generate-ts` writes the TypeScript bindings. Run `npm run gen:types` from `desktop/` after changing the [protocol](../engine/protocol).
+
+## Repository layout
+
+| Path | What lives there |
+| --- | --- |
+| [`engine/core`](../engine/core) | Threads, turns, approvals, Swarm coordination, storage and conversation history |
+| [`engine/llm`](../engine/llm) and [`engine/context`](../engine/context) | Streaming, tool call parsing, model discovery, token budgets, compaction and recall |
+| [`engine/config`](../engine/config) and [`presets/models.toml`](../presets/models.toml) | Profiles, project settings, model presets and server flags |
+| [`engine`](../engine) | The Rust workspace, including tools, Git, search, sandboxing, MCP, browser and computer use, automations and memories |
+| [`desktop/src-tauri`](../desktop/src-tauri) | Window management, terminals, browser, secrets and updates |
+| [`desktop/renderer`](../desktop/renderer) and [`desktop/shared-types`](../desktop/shared-types) | React UI, TypeScript bridge and generated types |
+| [`desktop/e2e`](../desktop/e2e) and [`engine/mock-vllm`](../engine/mock-vllm) | Desktop test scenarios and the mock server they use |
+
+## Tests
+
+Run the Rust checks from the engine workspace.
+
+```sh
+cd engine
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+To run the Windows desktop tests, build the mock server and the desktop app first. Playwright drives the app through WebView2 with temporary profiles and repositories.
+
+```sh
+cd engine
+cargo build -p odex-mock-vllm -p odex-engine
+cargo test -p odex-desktop
+cd ../desktop
+npm ci
+npm run typecheck
+npm run lint
+npm run build:debug
+npm run test:e2e
+```
+
+For Swarm alone, run `npm run test:e2e -- e2e/swarm.spec.ts` in `desktop/`. See [test coverage](PROGRESS.md#testing) for opt-in suites that use a real model server or Windows desktop apps.
+
+## Packaging
+
+Run the command for your platform in `desktop/` after `npm ci`. Each command builds the UI and packages the executable using [Tauri’s bundle settings](../desktop/src-tauri/tauri.conf.json).
+
+| Platform | Command | Output under `engine/target/release/bundle/` |
+| --- | --- | --- |
+| Windows | `npm run dist:win` | `nsis/` |
+| macOS | `npm run dist:mac` | `dmg/` and `macos/` |
+| Linux | `npm run dist:linux` | `appimage/` and `deb/` |
+
+Local builds are unsigned unless signing has been configured. See [Windows signing](0.2.6.md#permissions-and-release-builds) and the [CI workflow](../.github/workflows/ci.yml) for the signing variables. Pushing a `v*` tag triggers installer builds and a draft GitHub release.
+
+### Windows updates
+
+The [updater](../desktop/src-tauri/src/updater.rs) checks [GitHub Releases](https://github.com/re4/Odex/releases) at startup and every four hours. It verifies the installer’s SHA-512 checksum and asks before restarting. You can check manually or turn off automatic updates in **Settings → About**. On macOS and Linux, download new builds from the releases page.
+
+When publishing manually, run `scripts/release-meta.sh <installer> <version>` from `desktop/` after packaging and any signing step. Upload both `Odex_<version>_x64-setup.exe` and `latest.yml` to the matching `v<version>` release. The updater skips drafts and prereleases. For a mirror or a test feed, point `ODEX_UPDATE_URL` at a folder served over HTTP containing both files. Logs are in `~/.odex/logs/updater.log`.
+
+The Windows installer removes the older 0.1.x Electron app during upgrades. Settings, threads and saved API keys in `~/.odex` carry over.
