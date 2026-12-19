@@ -1,7 +1,7 @@
 //! Odex computer use: let an agent see and operate desktop applications.
 //!
 //! Windows is the first platform (UI Automation, `PrintWindow`/`BitBlt` capture and `SendInput`). macOS
-//! (AX) and Linux (AT-SPI) expose the same API but every action currently fails with [`Error::Unsupported`].
+//! (AX) and Linux X11 (AT-SPI) use the optional Python desktop adapter.
 //!
 //! Design notes:
 //! * Everything is synchronous. The engine calls these functions from `spawn_blocking`.
@@ -32,9 +32,15 @@ mod win;
 #[cfg(windows)]
 use win as platform;
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg_attr(windows, allow(dead_code))]
+mod unix_desktop;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use unix_desktop as platform;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod unsupported;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 use unsupported as platform;
 
 pub use allow::{app_matches, is_allowed, quote_windows_arg, sensitive_reason};
@@ -95,7 +101,7 @@ pub mod kill_switch {
 }
 
 /// What to capture.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub enum CaptureTarget {
     /// The whole virtual screen (all monitors).
     Screen,
@@ -192,7 +198,7 @@ pub struct UiTree {
 }
 
 /// Non-intrusive UI Automation actions (they don't move the mouse).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum UiActionKind {
     Invoke,
     Focus,
@@ -204,7 +210,7 @@ pub enum UiActionKind {
     ScrollIntoView,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub enum MouseButton {
     #[default]
     Left,
@@ -213,7 +219,7 @@ pub enum MouseButton {
 }
 
 /// Real mouse input at physical virtual-screen coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum MouseAction {
     Move,
     Click {
@@ -232,7 +238,7 @@ pub enum MouseAction {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum WindowOp {
     Focus,
     /// Move the visible frame's top-left to physical `(x, y)`.
@@ -428,8 +434,12 @@ pub const APPSHOT_TREE_CHARS: usize = 8_000;
 
 /// Status for the settings UI.
 pub fn status(enabled: bool, allowed_apps: &[String]) -> ComputerUseStatus {
-    let supported = cfg!(windows);
     let mut notes = Vec::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let supported = platform::available(&mut notes);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let supported = cfg!(windows);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     if !supported {
         notes.push("Computer use is implemented for Windows first; this platform is not supported yet.".to_string());
     } else {
@@ -498,7 +508,9 @@ mod tests {
     #[test]
     fn status_reports_platform() {
         let s = status(false, &["notepad.exe".to_string()]);
-        assert_eq!(s.supported, cfg!(windows));
+        #[cfg(windows)]
+        assert!(s.supported);
+        assert!(!s.notes.is_empty());
         assert_eq!(s.allowed_apps, vec!["notepad.exe".to_string()]);
         assert!(!s.platform.is_empty());
     }

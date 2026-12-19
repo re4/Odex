@@ -405,7 +405,7 @@ function McpServerEditor(props: { name: string | null; initial: McpServerToml; e
             </select>
             <span className="hint">
               {access === 'read_only'
-                ? 'Only tools that read are offered: the ones the server marks as read-only, or whose name starts with a reading verb such as get, list or search.'
+                ? 'Only tools marked read-only and not destructive are offered. Review the tool allowlist and approve calls you trust.'
                 : 'Every enabled tool is offered. Calls that change something still go through your approval settings.'}
             </span>
           </div>

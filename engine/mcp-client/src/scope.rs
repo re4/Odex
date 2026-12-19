@@ -327,59 +327,6 @@ pub fn query_score(scope: &Scope, server: &str, query: &str) -> usize {
     score
 }
 
-/// Does a tool with this name only read? Used for servers that do not mark their tools: the
-/// name starts with a reading verb and holds no verb that changes something.
-pub fn reads_only(tool: &str) -> bool {
-    const READS: [&str; 22] = [
-        "get",
-        "list",
-        "search",
-        "find",
-        "read",
-        "fetch",
-        "query",
-        "describe",
-        "show",
-        "view",
-        "inspect",
-        "count",
-        "check",
-        "status",
-        "lookup",
-        "browse",
-        "summarize",
-        "preview",
-        "stat",
-        "ls",
-        "cat",
-        "whoami",
-    ];
-    const WRITES: [&str; 30] = [
-        "create", "add", "update", "delete", "remove", "send", "post", "write", "edit", "set", "put", "patch", "move",
-        "rename", "upload", "insert", "append", "reply", "forward", "archive", "trash", "run", "execute", "exec",
-        "start", "stop", "kill", "install", "publish", "merge",
-    ];
-    let words: Vec<String> = tool
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .flat_map(|part| {
-            // camelCase parts count as words too
-            let mut out = Vec::new();
-            let mut cur = String::new();
-            for ch in part.chars() {
-                if ch.is_ascii_uppercase() && !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-                cur.push(ch.to_ascii_lowercase());
-            }
-            if !cur.is_empty() {
-                out.push(cur);
-            }
-            out
-        })
-        .collect();
-    words.first().is_some_and(|w| READS.contains(&w.as_str())) && !words.iter().any(|w| WRITES.contains(&w.as_str()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

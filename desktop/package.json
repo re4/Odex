@@ -1,7 +1,7 @@
 {
   "name": "odex-desktop",
   "productName": "Odex",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Odex: a self-hosted coding agent desktop app for vLLM",
   "license": "Apache-2.0",
   "author": "The Odex Authors",
@@ -20,7 +20,7 @@
     "build:engine": "cd ../engine && cargo build --release -p odex-engine -p odex-mock-vllm",
     "test:e2e": "playwright test",
     "dist": "tauri build",
-    "dist:win": "tauri build --bundles nsis",
+    "dist:win": "node scripts/dist-win.mjs",
     "dist:mac": "tauri build --bundles dmg,app",
     "dist:linux": "tauri build --bundles appimage,deb"
   },

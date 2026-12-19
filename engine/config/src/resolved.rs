@@ -485,7 +485,7 @@ impl Settings {
                 .unwrap_or_else(|| home.default_worktrees_dir()),
             context: ctx,
             sandbox: SandboxSettings {
-                windows_backend: sb.windows_backend.unwrap_or_else(|| "restricted-token".into()),
+                windows_backend: sb.windows_backend.unwrap_or_else(|| "appcontainer".into()),
                 network_access: sb.network_access.unwrap_or(false),
                 writable_roots: sb.writable_roots.iter().map(PathBuf::from).collect(),
             },

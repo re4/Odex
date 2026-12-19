@@ -226,6 +226,9 @@ export function GeneralSettings() {
       <Row label="Keep running in the tray" hint="Closing the window keeps automations and agents running">
         <Toggle checked={s.keepRunningInTray} onChange={(v) => set({ keepRunningInTray: v })} label="Run in tray" />
       </Row>
+      <Row label="Continue schedules after quitting" hint="A background process runs local reminders and routines until you reopen Odex or sign out. Requests that need approval are declined.">
+        <Toggle checked={s.keepSchedulingOnQuit} onChange={(v) => set({ keepSchedulingOnQuit: v })} label="Continue schedules after quitting" />
+      </Row>
 
       <h3 className="section-title" style={{ marginTop: 20 }}>
         Safety

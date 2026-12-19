@@ -13,6 +13,7 @@ use odex_protocol::*;
 use crate::engine::{EResult, Engine, EngineError};
 use crate::rollout::RolloutLine;
 use crate::thread::{new_id, now_ms, ThreadRt};
+pub use crate::transfer::{thread_handoff, workspace_file};
 use crate::turn::{self, TurnOpts};
 
 fn bad(msg: impl Into<String>) -> EngineError {
@@ -72,8 +73,10 @@ pub async fn start_thread_inner(engine: &Engine, p: ThreadStartParams) -> EResul
             base => crate::worktrees::Carry::Base(base),
         };
         if let Err(e) = crate::worktrees::create_worktree(engine, &rt, carry).await {
-            let msg = e.message.clone();
-            engine.update_thread(&rt, |t| t.last_error = Some(format!("worktree: {msg}")));
+            // The new thread has no turns and was never handed to the caller.
+            if let Err(err) = thread_delete(engine, ThreadIdParams { thread_id: rt.thread().id }).await {
+                tracing::warn!("failed to discard an incomplete thread: {}", err.message);
+            }
             return Err(e);
         }
     } else {
@@ -302,7 +305,11 @@ pub async fn thread_update(engine: &Engine, p: ThreadUpdateParams) -> EResult<Th
             t.unread = v;
         }
         if let Some(m) = &p.model {
-            t.model = if m.is_empty() { None } else { Some(m.clone()) };
+            let model = if m.is_empty() { None } else { Some(m.clone()) };
+            if t.model != model {
+                t.effort = None;
+            }
+            t.model = model;
             // a deliberate switch is not a downgrade
             t.last_model = None;
             t.model_warning = None;
@@ -997,7 +1004,7 @@ pub async fn doctor_run(engine: &Engine, p: DoctorRunParams) -> EResult<DoctorRu
                 }
             } else if let Some(c) = engine.registry.client(&prov.id) {
                 // unreachable endpoint: report the connection failure
-                let r = odex_config::ResolvedModel::discovered(&prov.id, "unknown", engine.registry.presets());
+                let r = odex_config::ResolvedModel::discovered(&prov.id, "unknown", &engine.registry.presets());
                 handles.push(odex_llm::ModelHandle { model: r, client: c, context_window: 32768 });
             }
         }
@@ -1011,6 +1018,21 @@ pub async fn doctor_run(engine: &Engine, p: DoctorRunParams) -> EResult<DoctorRu
         reports.push(rep);
     }
     Ok(DoctorRunResponse { reports })
+}
+
+pub fn preset_preview(engine: &Engine, p: PresetPreviewParams) -> EResult<PresetPreviewResponse> {
+    if p.reload == Some(true) {
+        engine.reload_config().map_err(EngineError::from)?;
+    }
+    let presets = engine.registry.presets();
+    let name = p.model.trim();
+    let model = odex_config::ResolvedModel::discovered("preview", name, &presets);
+    Ok(PresetPreviewResponse {
+        pattern: presets.match_rule(name).map(|(_, pat)| pat.to_string()),
+        levels: model.thinking_levels().into_iter().map(|level| level.label).collect(),
+        preset: model.preset,
+        warnings: presets.warnings.clone(),
+    })
 }
 
 pub fn preset_list(engine: &Engine) -> PresetListResponse {

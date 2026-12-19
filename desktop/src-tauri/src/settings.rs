@@ -28,6 +28,7 @@ fn defaults() -> SettingsMap {
         "notifyApprovals": true,
         "keepAwake": false,
         "keepRunningInTray": true,
+        "keepSchedulingOnQuit": false,
         "shortcuts": {},
         "editor": "code",
         "reviewDelivery": "inline",

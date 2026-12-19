@@ -412,6 +412,49 @@ pub struct PresetListResponse {
     pub presets: Vec<PresetInfo>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetPreviewParams {
+    pub model: String,
+    pub reload: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetPreviewResponse {
+    pub preset: Option<String>,
+    pub pattern: Option<String>,
+    pub levels: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileParams {
+    pub path: String,
+    pub operation: String,
+    pub max_bytes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct WorkspaceFileResponse {
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadTransferParams {
+    pub name: String,
+    pub project_id: Option<String>,
+    pub messages: Vec<HandoffMessage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+pub struct HandoffMessage {
+    pub user: bool,
+    pub text: String,
+}
+
 // ------------------------------------------------------------------- comfyui
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -222,7 +222,7 @@ mod store_tests {
 }
 
 /// Have the engine encrypt its MCP OAuth token file (`~/.odex/mcp_tokens.json`) with the OS.
-/// Windows only for now: elsewhere the file stays plain JSON readable by the user only.
+/// Other platforms use the MCP client’s native credential store by default.
 pub fn install_token_sealer() {
     #[cfg(windows)]
     {

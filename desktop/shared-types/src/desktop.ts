@@ -16,6 +16,7 @@ export interface DesktopSettings {
   notifyApprovals: boolean
   keepAwake: boolean
   keepRunningInTray: boolean
+  keepSchedulingOnQuit: boolean
   shortcuts: Record<string, string>
   editor: string
   reviewDelivery: 'inline' | 'detached'

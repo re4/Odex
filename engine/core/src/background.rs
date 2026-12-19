@@ -17,27 +17,74 @@ pub fn automations(engine: &Engine) -> anyhow::Result<odex_automations::Automati
     Ok(odex_automations::AutomationStore::new(engine.store.conn())?)
 }
 
-/// Scheduler loop: every 20s, start due automations.
+// One owner per Odex home, even when a worker, desktop and app-server overlap.
+fn scheduler_lock(root: &std::path::Path) -> std::io::Result<Option<std::fs::File>> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join("scheduler.lock"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+#[test]
+fn scheduler_ownership_transfers_after_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let guard = scheduler_lock(dir.path()).unwrap().unwrap();
+    assert!(scheduler_lock(dir.path()).unwrap().is_none());
+    drop(guard);
+    assert!(scheduler_lock(dir.path()).unwrap().is_some());
+}
+
+/// Scheduler loop: every 20s, start due automations. A headless worker
+/// finishing a handoff drains in-flight jobs before releasing the lock.
 pub async fn scheduler(engine: Engine, shutdown: CancellationToken) {
+    let _owner = loop {
+        if shutdown.is_cancelled() {
+            return;
+        }
+        match scheduler_lock(engine.home.root()) {
+            Ok(Some(guard)) => break guard,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::error!("Scheduler lock unavailable: {e}");
+                return;
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            _ = shutdown.cancelled() => return,
+        }
+    };
+    let mut jobs = tokio::task::JoinSet::new();
     if let Ok(store) = automations(&engine) {
         let _ = store.fail_stale_running("The app stopped while this run was in progress.");
     }
     loop {
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(20)) => {}
-            _ = shutdown.cancelled() => return,
+            _ = shutdown.cancelled() => break,
         }
+        while jobs.try_join_next().is_some() {}
         crate::assistant::fire_due(&engine);
         let Ok(store) = automations(&engine) else { continue };
         let now = chrono::Local::now();
         for a in store.due(now) {
-            let _ = store.mark_started(&a.id, now);
+            if shutdown.is_cancelled() || store.mark_started(&a.id, now).is_err() {
+                continue;
+            }
             let e2 = engine.clone();
-            tokio::spawn(async move {
+            jobs.spawn(async move {
                 run_automation(&e2, a).await;
             });
         }
     }
+    while jobs.join_next().await.is_some() {}
 }
 
 fn emit_run(engine: &Engine, run: &AutomationRun) {

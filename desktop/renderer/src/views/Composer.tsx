@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom'
 import { AppWindow, ArrowUp, Atom, Boxes, ChartNoAxesColumnIncreasing, ChevronDown, Code2, FileText, Folder, GitBranch, ListChecks, MessageSquare, Monitor, Package, Plug, Plus, ScrollText, ShieldCheck, Sparkles, Square, SquareSlash, X } from 'lucide-react'
 import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, PluginCommandInfo, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
+import { isRemote } from '@/lib/remote'
 import { isRunning, useApp, useRemovedServed, type Attachment } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
@@ -228,27 +229,27 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   const ui = useApp((s) => s.ui)
   const setUi = useApp((s) => s.setUi)
 
-  // Home composer state (no thread yet)
-  const [homeDraft, setHomeDraft] = useState('')
-  const [homeAtt, setHomeAtt] = useState<Attachment[]>([])
-  const [homeModel, setHomeModel] = useState<string | null>(null)
-  const [homeEffort, setHomeEffort] = useState<ReasoningEffort | null>(null)
-  const [homePerm, setHomePerm] = useState<PermissionMode>('auto')
-  /** Worktree base branch; null = the current branch. */
-  const [homeBranch, setHomeBranch] = useState<string | null>(null)
-  const [homeEnv, setHomeEnv] = useState<string | null>(null)
+  const home = useApp((s) => s.home)
+  const patchHome = useApp((s) => s.patchHome)
+  const { model: homeModel, effort: homeEffort, permission: homePerm, branch: homeBranch, environment: homeEnv } = home
   const [branches, setBranches] = useState<GitBranchInfo[]>([])
-  const [planNext, setPlanNext] = useState(false)
-
-  const draft = threadId ? (ts?.draft ?? '') : homeDraft
+  const [threadPlan, setThreadPlan] = useState(false)
+  const planNext = threadId ? threadPlan : home.plan
+  const setPlanNext = useCallback((value: boolean) => {
+    if (threadId) setThreadPlan(value)
+    else patchHome({ plan: value })
+  }, [threadId, patchHome])
+  const setHomeBranch = useCallback((branch: string | null) => patchHome({ branch }), [patchHome])
+  const setHomeEnv = useCallback((environment: string) => patchHome({ environment }), [patchHome])
+  const draft = threadId ? (ts?.draft ?? '') : home.text
   const draftRef = useRef(draft)
   draftRef.current = draft
-  const attachments = threadId ? (ts?.attachments ?? []) : homeAtt
+  const attachments = threadId ? (ts?.attachments ?? []) : home.attachments
   const setDraft = useCallback(
     (v: string) => {
       draftRef.current = v
       if (threadId) useApp.getState().patchThread(threadId, { draft: v })
-      else setHomeDraft(v)
+      else useApp.getState().patchHome({ text: v })
     },
     [threadId],
   )
@@ -257,7 +258,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
       if (threadId) {
         const cur = useApp.getState().threads[threadId]?.attachments ?? []
         useApp.getState().patchThread(threadId, { attachments: f(cur) })
-      } else setHomeAtt(f)
+      } else useApp.getState().patchHome({ attachments: f(useApp.getState().home.attachments) })
     },
     [threadId],
   )
@@ -267,7 +268,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   // A new thread runs on the model picked here while the list still has it, else on the engine's
   // default: the `main` role when it names a usable model. A role or pick that names a model
   // which is gone is not shown as the selection.
-  const homeKey = homeModel && models.some((m) => m.key === homeModel) ? homeModel : null
+  const homeKey = !threadId && homeModel && models.some((m) => m.key === homeModel) ? homeModel : null
   const modelKey = thread?.model ?? homeKey ?? defaultModel ?? null
   const model = models.find((m) => m.key === modelKey)
   const effort = (thread ? thread.effort : homeEffort) ?? model?.defaultEffort ?? null
@@ -319,7 +320,6 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
 
   // Local mode reports the current branch. Only worktrees can choose another base.
   useEffect(() => {
-    setHomeBranch(null)
     setBranches([])
     if (!branchCwd) return
     let off = false
@@ -377,7 +377,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
       window.removeEventListener('odex:plan-mode', onPlanMode)
       window.removeEventListener('odex:plugins-changed', onPluginsChanged)
     }
-  }, [threadId, setAttachments, setDraft])
+  }, [threadId, setAttachments, setDraft, setPlanNext])
 
   const roots = useMemo(() => {
     if (thread) return [thread.worktree?.path ?? thread.cwd]
@@ -704,6 +704,19 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
 
   async function addFiles(files: File[] | string[]) {
     for (const f of files) {
+      if (isRemote) {
+        const name = typeof f === 'string' ? basename(f) : f.name
+        try {
+          const content = typeof f === 'string' ? await window.odex.fs.readPickedFile(f, 512_000)
+            : f.size > 512_000 ? null : f.type.startsWith('image/') ? { kind: 'media', dataUrl: await fileToDataUrl(f) } : { kind: 'text', text: await f.text() }
+          if (content?.kind === 'media' && content.dataUrl.startsWith('data:image/') && content.dataUrl.length < 4_000_000) {
+            setAttachments((a) => [...a, { id: newId(), label: name, preview: content.dataUrl, input: { type: 'image', url: content.dataUrl, name } }])
+          } else if (content?.kind === 'text' && !content.text.includes('\0')) {
+            setAttachments((a) => [...a, { id: newId(), label: name, input: { type: 'text', text: 'Attached file ' + name + '\n' + content.text } }])
+          } else toast('Remote attachments must be small images or text files up to 512 KB.', 'error')
+        } catch (e) { toast((e as Error).message, 'error') }
+        continue
+      }
       if (typeof f === 'string') {
         setAttachments((a) => [...a, { id: newId(), label: basename(f), input: IMAGE_EXT.test(f) ? { type: 'localImage', path: f } : { type: 'file', path: f, name: basename(f) } }])
         continue
@@ -745,29 +758,21 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
     }
   }
 
-  async function startHomeThread(): Promise<string | null> {
+  const submitting = useRef(false)
+  async function submit(invert = false) {
+    if (submitting.current) return
+    submitting.current = true
     try {
-      const r = await call('thread/start', {
-        projectId: ui.newThreadProjectId ?? undefined,
-        runMode: homeRunMode,
-        model: homeKey ?? undefined,
-        effort: homeEffort ?? undefined,
-        permissionMode: homePerm,
-        baseBranch: homeRunMode === 'worktree' ? (homeBranch ?? undefined) : undefined,
-        environmentId: envId ?? undefined,
-      })
-      const s = useApp.getState()
-      s.applyNotification('thread/started', { thread: r.thread })
-      await s.selectThread(r.thread.id)
-      return r.thread.id
-    } catch (e) {
-      toast(`Could not start a thread: ${(e as Error).message}`, 'error')
-      return null
+      await submitOnce(invert)
+    } catch (error) {
+      toast((error as Error).message, 'error')
+    } finally {
+      submitting.current = false
     }
   }
 
   /** `invert` (Ctrl+Shift+Enter) flips the queue/steer setting for this message. */
-  async function submit(invert = false) {
+  async function submitOnce(invert: boolean) {
     let text = draft.trim()
     if (!text && !attachments.length) return
     let forcePlan = false
@@ -787,18 +792,16 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
     } else if (slash && !attachments.length) {
       const cmd = A.SLASH_COMMANDS.find((c) => c.name === slash[1])
       if (cmd) {
-        setDraft('')
         setMention(null)
-        await cmd.run(threadId, slash[2] ?? '')
+        const result = await cmd.run(threadId, slash[2] ?? '')
+        if (result !== false && draftRef.current === draft && (threadId || useApp.getState().home.text === draft)) setDraft('')
         return
       }
     }
     // `!cmd` runs a user shell command in the thread (unsandboxed, shown in the thread)
     if (text.startsWith('!') && text.length > 1 && !attachments.length && !forcePlan) {
       const command = text.slice(1).trim()
-      const id =
-        threadId ??
-        (await A.createThread({ projectId: ui.newThreadProjectId, runMode: 'local', model: homeKey ?? undefined, effort: homeEffort ?? undefined, permissionMode: homePerm }))
+      const id = threadId ?? (await A.createHomeThread())
       if (!id) return
       setDraft('')
       setMention(null)
@@ -812,21 +815,30 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
     const input: UserInput[] = []
     for (const a of attachments) input.push(a.input)
     if (text) input.unshift({ type: 'text', text })
-    setDraft('')
-    setAttachments(() => [])
     setMention(null)
     historyPos.current = -1
     const mode = planNext || forcePlan ? 'plan' : undefined
-    setPlanNext(false)
+    const id = threadId ?? (await A.createHomeThread())
+    if (!id) return
     if (threadId) {
-      const pref = settings?.followUpBehavior ?? 'queue'
-      const behavior = invert ? (pref === 'steer' ? 'queue' : 'steer') : pref
-      await A.sendMessage(threadId, input, { mode, steer: running && behavior === 'steer' })
-      return
+      setDraft('')
+      setAttachments(() => [])
+      setPlanNext(false)
     }
-    // home composer: start a thread first
-    const id = await startHomeThread()
-    if (id) await A.sendMessage(id, input, { mode })
+    const pref = settings?.followUpBehavior ?? 'queue'
+    const behavior = invert ? (pref === 'steer' ? 'queue' : 'steer') : pref
+    await A.sendMessage(id, input, {
+      mode, steer: running && behavior === 'steer',
+      onError: () => {
+        const s = useApp.getState()
+        const current = s.threads[id]
+        if (!current) return
+        s.patchThread(id, {
+          draft: [draft, current.draft].filter(Boolean).join('\n'),
+          attachments: [...attachments, ...current.attachments],
+        })
+      },
+    })
   }
 
   function recallHistory(dir: 1 | -1): boolean {
@@ -867,7 +879,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
     }
     if (e.key === 'Tab' && e.shiftKey) {
       e.preventDefault()
-      setPlanNext((p) => !p)
+      setPlanNext(!planNext)
       return
     }
     // Esc stops the turn only while it is the `interrupt` binding (rebindable; App handles other keys)
@@ -900,8 +912,9 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   }
 
   async function setModel(key: string) {
-    if (thread) await call('thread/update', { threadId: thread.id, model: key })
-    else setHomeModel(key)
+    if (key === modelKey) return
+    if (thread) await call('thread/update', { threadId: thread.id, model: key, defaultEffort: true })
+    else patchHome({ model: key, effort: null })
   }
   /** Put a removed model back in the list and use it here. */
   async function restoreAndUse(key: string) {
@@ -914,7 +927,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   }
   async function setEffort(e: ReasoningEffort | null) {
     if (thread) await call('thread/update', e ? { threadId: thread.id, effort: e } : { threadId: thread.id, defaultEffort: true })
-    else setHomeEffort(e)
+    else patchHome({ effort: e })
   }
   async function setPerm(p: PermissionMode) {
     if (p === 'full-access') {
@@ -922,7 +935,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
       if (!ok) return
     }
     if (thread) await call('thread/update', { threadId: thread.id, permissionMode: p })
-    else setHomePerm(p)
+    else patchHome({ permission: p })
   }
 
   const pickerItems: MenuItem[] = useMemo(() => {
@@ -1150,7 +1163,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
           </button>
           {chip('model', <Atom size={17} />, model?.displayName ?? modelKey ?? 'No model', 'Model (Ctrl+Shift+M)')}
           {model && thinkingLevels.length > 0 && chip('effort', <ChartNoAxesColumnIncreasing size={15} />, thinkingLevel ? (thinkingLevel.off ? 'No thinking' : model.thinking === 'toggle' ? 'Thinking' : thinkingLevel.label) : 'Thinking: default', 'Thinking mode (/thinking)')}
-          <button className={`chip ${planNext ? 'active' : ''}`} title="Plan first (Shift+Tab)" aria-pressed={planNext} onClick={() => setPlanNext((p) => !p)}>
+          <button className={`chip ${planNext ? 'active' : ''}`} title="Plan first (Shift+Tab)" aria-pressed={planNext} onClick={() => setPlanNext(!planNext)}>
             <ListChecks size={13} /> Plan
           </button>
           <span className="spacer" />

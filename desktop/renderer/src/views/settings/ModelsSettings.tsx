@@ -570,6 +570,26 @@ export function ModelsSettings() {
   const [reports, setReports] = useState<DoctorReport[]>([])
   const [doctorBusy, setDoctorBusy] = useState<string | null>(null)
   const [presets, setPresets] = useState<PresetInfo[]>([])
+  const [probe, setProbe] = useState('')
+  const [match, setMatch] = useState<import('@shared/index').PresetPreviewResponse>()
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    let stale = false
+    const timer = setTimeout(() => {
+      void call('preset/preview', { model: probe.trim() }).then((result) => {
+        if (!stale) setMatch(result)
+      }).catch((e: Error) => { if (!stale) setMatch({ levels: [], warnings: [e.message] }) })
+    }, 180)
+    return () => { stale = true; clearTimeout(timer) }
+  }, [probe, revision])
+  async function reloadPresets() {
+    try {
+      await call('preset/preview', { model: probe.trim(), reload: true })
+      setPresets((await call('preset/list', {})).presets)
+      setRevision((n) => n + 1)
+      await useApp.getState().refreshModels()
+    } catch (e) { toast((e as Error).message, 'error') }
+  }
   const [refreshing, setRefreshing] = useState(false)
   const [comfy, setComfy] = useState<ComfyStatusResponse | null>(null)
   const [templates, setTemplates] = useState<ComfyTemplatesResponse | 'loading' | null>(null)
@@ -955,6 +975,15 @@ export function ModelsSettings() {
           <div className="xs muted" style={{ marginBottom: 6 }}>
             Presets match served model ids and supply sampling, reasoning and tool-call settings. Override per model under <code>[models.&lt;key&gt;]</code> in config.toml.
           </div>
+          <div className="row" style={{ gap: 8, margin: '10px 0' }}>
+            <input className="input grow" aria-label="Test served model name" placeholder="Test a served model name…" value={probe} onChange={(e) => setProbe(e.target.value)} />
+            <button className="btn btn-sm" onClick={() => void reloadPresets()}>Reload presets</button>
+          </div>
+          {match?.warnings.map((w, i) => <div className="banner warning" role="alert" key={i} style={{ overflowWrap: 'anywhere' }}>{w}</div>)}
+          {probe.trim() && match && <div role="status" aria-label="Preset match" style={{ marginBottom: 12, overflowWrap: 'anywhere' }}>
+            <strong>{match.preset ?? 'No preset'}</strong> · {match.levels.join(' / ') || 'No selectable thinking levels'}
+            <div className="xs mono muted">{match.pattern ?? 'No matching rule. Using the fallback preset.'}</div>
+          </div>}
           <details>
             <summary className="small">{presets.length} presets</summary>
             {presets.map((p) => (

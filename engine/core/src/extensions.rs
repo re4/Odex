@@ -666,8 +666,8 @@ async fn mcp_call(
     let session_ok = rt.session_allow.lock().unwrap().mcp_tools.contains(&call.name);
     let needs = match t.permission_mode {
         PermissionMode::FullAccess => false,
-        PermissionMode::Auto => !(tool.auto_approve || tool.read_only_hint || session_ok),
-        PermissionMode::ReadOnly => !(tool.auto_approve || session_ok) && !tool.read_only_hint,
+        // Hints can filter the list, but only a user's decision grants permission.
+        PermissionMode::Auto | PermissionMode::ReadOnly => !(tool.auto_approve || session_ok),
     } || (tctx.mode != TurnMode::Default && !tool.read_only_hint);
     if needs {
         let kind = ApprovalKind::Mcp {

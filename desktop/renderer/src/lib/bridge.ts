@@ -5,6 +5,7 @@
 // events (engine notifications, terminal output, settings changes, …), so a
 // result never overtakes the notifications the engine sent before it.
 
+import { isRemote as remoteFiles } from './remote'
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type { DesktopSettings, UpdateState } from '@shared/desktop'
 
@@ -105,6 +106,11 @@ function on<T>(name: string, cb: Listener<T>): () => void {
 
 type ServerRequest = { id: number; method: string; params: any }
 
+async function workspaceFile<T>(operation: string, path: string, maxBytes?: number): Promise<T> {
+  const result = await call<{ value: T }>('odex:request', 'workspace/file', { operation, path, maxBytes })
+  return result.value
+}
+
 const api = {
   /** Call an engine JSON-RPC method. */
   request: (method: string, params?: unknown): Promise<unknown> => call('odex:request', method, params ?? {}),
@@ -179,7 +185,14 @@ const api = {
     /** Save a data URL (or text) to a file the user picks; resolves to the path, or null if cancelled. */
     saveFile: (opts: { defaultName: string; dataUrl?: string; text?: string }) => call<string | null>('dialog:saveFile', opts),
     /** "Save as…": copy a file on disk where the user picks; resolves to the new path, or null if cancelled. */
-    saveCopy: (src: string, opts?: { title?: string }) => call<string | null>('dialog:saveCopy', src, opts),
+    saveCopy: async (src: string, opts?: { title?: string }) => {
+      if (!remoteFiles) return call<string | null>('dialog:saveCopy', src, opts)
+      const file = await workspaceFile<any>('read', src, 8_000_000)
+      if (file.kind !== 'text' && file.kind !== 'media') throw new Error('Only text and supported images up to 8 MB can be copied.')
+      const defaultName = src.split(/[\\/]/).pop() || 'download'
+      const content = file.kind === 'media' ? { dataUrl: file.dataUrl } : { text: file.text }
+      return call<string | null>('dialog:saveFile', { defaultName, ...content })
+    },
   },
   /** Live HTML previews: a sandboxable URL that serves the file and its folder's assets. */
   preview: {
@@ -187,11 +200,11 @@ const api = {
   },
   shell: {
     openExternal: (url: string) => call<void>('shell:openExternal', url),
-    openPath: (p: string) => call<string>('shell:openPath', p),
-    showItem: (p: string) => call<void>('shell:showItem', p),
+    openPath: (p: string) => remoteFiles ? Promise.resolve('Remote paths cannot be opened locally') : call<string>('shell:openPath', p),
+    showItem: (p: string) => remoteFiles ? Promise.resolve() : call<void>('shell:showItem', p),
     /** Move a file to the Recycle Bin / Trash. */
-    trashItem: (p: string) => call<void>('shell:trashItem', p),
-    openInEditor: (p: string, line?: number) => call<string>('shell:openInEditor', p, line),
+    trashItem: (p: string) => remoteFiles ? Promise.reject<void>(new Error('Remote files are read-only')) : call<void>('shell:trashItem', p),
+    openInEditor: (p: string, line?: number) => remoteFiles ? Promise.resolve('Remote paths cannot be opened locally') : call<string>('shell:openInEditor', p, line),
   },
   fs: {
     /**
@@ -215,15 +228,16 @@ const api = {
       const paths = await call<string[]>('fs:droppedPaths', token).catch(() => [] as string[])
       return paths[0] ?? ''
     },
-    read: (p: string, maxBytes?: number) => call<any>('fs:read', p, maxBytes),
-    write: (p: string, text: string) => call<number>('fs:write', p, text),
-    exists: (p: string) => call<boolean>('fs:exists', p),
+    readPickedFile: (p: string, maxBytes: number) => call<any>('fs:read', p, maxBytes),
+    read: (p: string, maxBytes?: number) => remoteFiles ? workspaceFile<any>('read', p, maxBytes) : call<any>('fs:read', p, maxBytes),
+    write: (p: string, text: string) => remoteFiles ? Promise.reject<number>(new Error('Remote files are read-only')) : call<number>('fs:write', p, text),
+    exists: (p: string) => remoteFiles ? workspaceFile<{ exists: boolean }>('stat', p).then((s) => s.exists) : call<boolean>('fs:exists', p),
     /** Directory entries (unfiltered) with size/mtime. */
-    list: (dir: string) => call<Array<{ name: string; path: string; isDir: boolean; isSymlink: boolean; size: number; mtime: number }>>('fs:list', dir),
-    stat: (p: string) => call<{ exists: boolean; isDir: boolean; size: number; mtime: number; real: string }>('fs:stat', p),
+    list: (dir: string) => remoteFiles ? workspaceFile<Array<{ name: string; path: string; isDir: boolean; isSymlink: boolean; size: number; mtime: number }>>('list', dir) : call<Array<{ name: string; path: string; isDir: boolean; isSymlink: boolean; size: number; mtime: number }>>('fs:list', dir),
+    stat: (p: string) => remoteFiles ? workspaceFile<{ exists: boolean; isDir: boolean; size: number; mtime: number; real: string }>('stat', p) : call<{ exists: boolean; isDir: boolean; size: number; mtime: number; real: string }>('fs:stat', p),
     /** Watch a directory (recursive where native) or file (polled); ref-counted; events arrive via `onChange`. */
-    watch: (p: string, ignore?: string[]) => call<'recursive' | 'flat' | 'file' | null>('fs:watch', p, ignore),
-    unwatch: (p: string) => call<void>('fs:unwatch', p),
+    watch: (p: string, ignore?: string[]) => remoteFiles ? Promise.resolve(null) : call<'recursive' | 'flat' | 'file' | null>('fs:watch', p, ignore),
+    unwatch: (p: string) => remoteFiles ? Promise.resolve() : call<void>('fs:unwatch', p),
     onChange: (cb: Listener<{ path: string; names: string[]; all?: boolean }>) => on('odex:fs-changed', cb),
   },
   win: {

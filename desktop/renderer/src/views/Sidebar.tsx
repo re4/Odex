@@ -66,6 +66,7 @@ export function threadMenu(t: Thread): MenuItem[] {
       : []),
     { label: 'Open in new window', onSelect: () => void window.odex.win.newWindow(t.id) },
     { separator: true, label: '' },
+    { label: 'Export conversation text…', onSelect: () => void A.exportConversation(t.id) },
     { label: 'Copy deep link', onSelect: () => A.copy(`odex://threads/${t.id}`, 'Deep link copied') },
     { label: 'Copy thread id', onSelect: () => A.copy(t.id, 'Thread id copied') },
     { label: 'Copy working directory', onSelect: () => A.copy(t.cwd, 'Path copied') },

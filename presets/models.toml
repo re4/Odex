@@ -2,9 +2,9 @@
 #
 # Each preset carries known-good per-model settings plus the `vllm serve`
 # flags it needs. A configured or discovered model inherits the FIRST preset
-# whose `match` glob matches its served model id (case-insensitive), unless
-# `[models.<key>] preset = "..."` picks one explicitly. Order matters: more
-# specific presets come first.
+# matching its served id, unless `[models.<key>] preset = "..."` picks one
+# explicitly. Put more specific presets first. Each `match` entry is a
+# case-insensitive glob or a `regex:` expression. Use ^ and $ to anchor regexes.
 #
 # Parser names were verified against vLLM v0.30.0 (2026-09) and the vLLM
 # recipes; see docs/research/vllm-flags.md and docs/vllm-setup.md. The presets
@@ -622,10 +622,17 @@ high = { chat_template_kwargs = { reasoning_effort = "high" } }
 [presets.muse-glimmer-1_5]
 display_name = "Muse Glimmer 1.5"
 family = "muse"
-match = ["*glimmer-1.5*", "*glimmer_1_5*"]
+match = [
+    # A short alias may have a provider or namespace. Keep the end anchored
+    # because Muse-Glimmer-30B (1.0) uses a different thinking control.
+    'regex:(^|[/:])muse[ ._-]*glimmer$',
+    # Versioned ids can include a size, quantization or filename suffix.
+    'regex:(^|[^a-z0-9])(muse[ ._-]*)?glimmer[ ._:-]*v?1[._-]5($|[^0-9])',
+]
 serve = "vllm serve meta-models/Muse-Glimmer-1.5-30B --enable-auto-tool-choice --tool-call-parser muse_glimmer --reasoning-parser muse_glimmer --max-model-len 131072 --enable-prefix-caching"
 notes = "Thinking is always on, in four strengths: low, medium, high and xhigh (the model's default). The chat template rejects every other value, so `none` and `minimal` send low. The strength goes out both as the reasoning_effort request field and in chat_template_kwargs: the model card names both. Text, image and video input; 1M native context. Do not run it greedy. The parser flags are the vLLM recipe's for Muse Glimmer 30B (1.0), whose channel markup the 1.5 chat template shares; engine support for 1.5 was still in review in 2026-12 (see GETTING_STARTED.md in the model repo)."
 [presets.muse-glimmer-1_5.settings]
+tool_call_format = "muse_glimmer"
 temperature = 1.0
 top_p = 0.95
 top_k = 64
@@ -641,6 +648,30 @@ low = { reasoning_effort = "low", chat_template_kwargs = { reasoning_effort = "l
 medium = { reasoning_effort = "medium", chat_template_kwargs = { reasoning_effort = "medium" } }
 high = { reasoning_effort = "high", chat_template_kwargs = { reasoning_effort = "high" } }
 xhigh = { reasoning_effort = "xhigh", chat_template_kwargs = { reasoning_effort = "xhigh" } }
+
+[presets.muse-glimmer-1_0]
+display_name = "Muse Glimmer 1.0"
+family = "muse"
+match = ['regex:(^|[/:])muse[ ._-]*glimmer[ ._:-]+(v?1[._-]0|30b)($|[ ._:-])']
+serve = "vllm serve meta-models/Muse-Glimmer-30B --enable-auto-tool-choice --tool-call-parser muse_glimmer --reasoning-parser muse_glimmer --max-model-len 131072 --enable-prefix-caching"
+notes = "Uses a reasoning strength line in the system message. The short alias muse-glimmer selects 1.5. Pin this preset explicitly for older models using that alias."
+[presets.muse-glimmer-1_0.settings]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+max_output_tokens = 32768
+tool_call_format = "muse_glimmer"
+tool_profile = "extended"
+reasoning_history = "current_turn"
+default_reasoning_effort = "high"
+capabilities = { tools = true, vision = true, reasoning = true, parallel_tools = false }
+[presets.muse-glimmer-1_0.settings.reasoning_effort_map]
+none = { odex_system_strength = "low" }
+minimal = { odex_system_strength = "low" }
+low = { odex_system_strength = "low" }
+medium = { odex_system_strength = "medium" }
+high = { odex_system_strength = "high" }
+xhigh = { odex_system_strength = "xhigh" }
 
 [presets.generic]
 display_name = "Generic OpenAI-compatible"

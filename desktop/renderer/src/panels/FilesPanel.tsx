@@ -56,7 +56,8 @@ import '@/styles/sidepanel.css'
 
 // ------------------------------------------------------------------ paths
 
-const WIN = typeof window !== 'undefined' && window.odex?.platform === 'win32'
+import { isRemote } from '@/lib/remote'
+const WIN = !isRemote && typeof window !== 'undefined' && window.odex?.platform === 'win32'
 const SEP = WIN ? '\\' : '/'
 
 export function normPath(p: string): string {
@@ -201,7 +202,7 @@ function newTab(path: string): FileTab {
     allowEdit: false,
     reveal: null,
     // SVG and HTML open rendered; Markdown opens as source
-    mode: ext === 'svg' || isHtmlExt(ext) ? 'preview' : 'source',
+    mode: !isRemote && (ext === 'svg' || isHtmlExt(ext)) ? 'preview' : 'source',
   }
 }
 
@@ -445,7 +446,7 @@ function textFields(raw: string): { text: string; bom: boolean; eol: '\n' | '\r\
 
 function installText(key: string, path: string, raw: string, extra: Partial<FileTab>): void {
   const f = textFields(raw)
-  const state = createEditorState(f.text, path, { wrap: useFiles.getState().wrap, readOnly: f.notUtf8 })
+  const state = createEditorState(f.text, path, { wrap: useFiles.getState().wrap, readOnly: isRemote || f.notUtf8 })
   editorStates.set(key, state)
   savedDocs.set(key, state.doc)
   patchFile(key, { kind: 'text', bom: f.bom, eol: f.eol, notUtf8: f.notUtf8, allowEdit: false, dirty: false, diskChanged: false, deleted: false, error: undefined, ...extra })
@@ -917,6 +918,7 @@ export function FilesPanel() {
 
   return (
     <div className="files-panel" ref={panelRef} onKeyDown={onKeyDown}>
+      {isRemote && <div className="xs muted" style={{ padding: '6px 10px' }}>Remote files · Read only</div>}
       <section
         className={`files-tree ${!hasTabs && !treeCollapsed ? 'fill' : ''}`}
         style={hasTabs && !treeCollapsed ? { height: shownTree } : undefined}
@@ -1460,8 +1462,8 @@ function EntryMenu(props: { root: string; sk: string; entry: Entry; at: { x: num
     { label: 'Copy path', icon: <Copy size={13} />, onSelect: () => copy(e.path, 'Path copied') },
     { label: 'Copy relative path', icon: <Copy size={13} />, onSelect: () => copy(relPath(root, e.path), 'Relative path copied') },
     { separator: true, label: '' },
-    ...(e.isDir ? [] : [{ label: 'Open in external editor', icon: <ExternalLink size={13} />, onSelect: () => void window.odex.shell.openInEditor(e.path) }]),
-    { label: revealLabel, icon: <FolderOpen size={13} />, onSelect: () => void window.odex.shell.showItem(e.path) },
+    ...(e.isDir ? [] : [{ label: 'Open in external editor', disabled: isRemote, icon: <ExternalLink size={13} />, onSelect: () => void window.odex.shell.openInEditor(e.path) }]),
+    { label: revealLabel, disabled: isRemote, icon: <FolderOpen size={13} />, onSelect: () => void window.odex.shell.showItem(e.path) },
   ]
   return <Menu anchor={props.at} items={items} onClose={props.onClose} minWidth={220} />
 }
@@ -1538,15 +1540,15 @@ function EditorArea(props: { root: string | null; sk: string; threadRunning: boo
       { label: 'Copy relative path', icon: <Copy size={13} />, onSelect: () => copy(relPath(root, p), 'Relative path copied') },
       { separator: true, label: '' },
       { label: 'Reveal in file tree', icon: <ListTree size={13} />, disabled: !root || !under(root, p), onSelect: () => props.onRevealInTree(p) },
-      { label: revealLabel, icon: <FolderOpen size={13} />, onSelect: () => void window.odex.shell.showItem(p) },
+      { label: revealLabel, disabled: isRemote, icon: <FolderOpen size={13} />, onSelect: () => void window.odex.shell.showItem(p) },
     ]
   }
 
   const line = () => (active.view && active.key === key ? active.view.state.doc.lineAt(active.view.state.selection.main.head).number : undefined)
   const ext = t ? extOf(t.path) : ''
-  const previewable = t?.kind === 'text' && (ext === 'md' || ext === 'markdown' || ext === 'mdx' || ext === 'svg' || isHtmlExt(ext))
+  const previewable = t?.kind === 'text' && (ext === 'md' || ext === 'markdown' || ext === 'mdx' || (!isRemote && (ext === 'svg' || isHtmlExt(ext))))
   const g = t && key ? git?.files[key] : undefined
-  const readOnly = !!t && t.notUtf8 && !t.allowEdit
+  const readOnly = isRemote || (!!t && t.notUtf8 && !t.allowEdit)
   const nav = useFiles((s) => s.nav[sk])
   const canBack = !!nav && nav.index > 0
   const canForward = !!nav && nav.index < nav.stack.length - 1
@@ -1554,8 +1556,8 @@ function EditorArea(props: { root: string | null; sk: string; threadRunning: boo
 
   const moreItems: MenuItem[] = t
     ? [
-        { label: 'Open in external editor', icon: <ExternalLink size={13} />, onSelect: () => void window.odex.shell.openInEditor(t.path, line()) },
-        { label: revealLabel, icon: <FolderOpen size={13} />, onSelect: () => void window.odex.shell.showItem(t.path) },
+        { label: 'Open in external editor', disabled: isRemote, icon: <ExternalLink size={13} />, onSelect: () => void window.odex.shell.openInEditor(t.path, line()) },
+        { label: revealLabel, disabled: isRemote, icon: <FolderOpen size={13} />, onSelect: () => void window.odex.shell.showItem(t.path) },
         { label: 'Save a copy as…', icon: <Download size={13} />, disabled: t.deleted, onSelect: () => void saveFileCopy(t.path) },
         { label: 'Reveal in file tree', icon: <ListTree size={13} />, disabled: !root || !under(root, t.path), onSelect: () => props.onRevealInTree(t.path) },
         { separator: true, label: '' },
@@ -1839,13 +1841,13 @@ function FileBody(props: {
         <div>{t.kind === 'binary' ? 'Binary file' : 'This file is too large to open here'}</div>
         <div className="xs subtle">{formatSize(t.size)}</div>
         <div className="row" style={{ gap: 6 }}>
-          <button className="btn btn-sm" onClick={() => void window.odex.shell.openPath(t.path)}>
+          <button className="btn btn-sm" disabled={isRemote} onClick={() => void window.odex.shell.openPath(t.path)}>
             <ExternalLink size={12} /> Open externally
           </button>
-          <button className="btn btn-sm btn-ghost" onClick={() => void window.odex.shell.showItem(t.path)}>
+          <button className="btn btn-sm btn-ghost" disabled={isRemote} onClick={() => void window.odex.shell.showItem(t.path)}>
             <FolderOpen size={12} /> {revealLabel}
           </button>
-          {t.kind === 'tooLarge' && (t.size ?? 0) <= 50 * 1024 * 1024 && (
+          {t.kind === 'tooLarge' && (t.size ?? 0) <= (isRemote ? 8_000_000 : 50 * 1024 * 1024) && (
             <button className="btn btn-sm btn-ghost" onClick={() => (patchFile(key, { kind: 'idle' }), void loadFile(key, 50 * 1024 * 1024))}>
               Open anyway
             </button>
@@ -1858,7 +1860,7 @@ function FileBody(props: {
   if (t.mode === 'preview') {
     const doc = editorStates.get(key)?.doc.toString() ?? ''
     if (extOf(t.path) === 'svg') return <ImagePreview src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(doc)}`} size={t.size} name={basename(t.path)} path={t.path} />
-    if (isHtmlExt(extOf(t.path))) return <HtmlPreview path={t.path} version={t.mtime} dirty={t.dirty} />
+    if (!isRemote && isHtmlExt(extOf(t.path))) return <HtmlPreview path={t.path} version={t.mtime} dirty={t.dirty} />
     return (
       <div className="files-md-preview">
         <Markdown text={doc} onOpenFile={props.onOpenLink} />

@@ -118,7 +118,7 @@ impl RawTool {
         let input_schema = v.get("inputSchema").cloned().unwrap_or_else(|| json!({"type": "object"}));
         let sanitized_schema = sanitize_schema(&input_schema);
         let flag = |k: &str| annotations.and_then(|a| a.get(k)).and_then(Value::as_bool);
-        let read_only = flag("readOnlyHint").unwrap_or(false);
+        let read_only = flag("readOnlyHint") == Some(true) && flag("destructiveHint") != Some(true);
         let destructive = !read_only && flag("destructiveHint").unwrap_or(true);
         let chars = name.len() + description.as_deref().map_or(0, str::len) + sanitized_schema.to_string().len();
         Some(RawTool {
@@ -196,11 +196,9 @@ fn read_only_access(cfg: &McpServerToml) -> bool {
         .is_some_and(|a| matches!(a.trim().to_lowercase().as_str(), "read_only" | "read-only" | "readonly"))
 }
 
-/// Is the tool offered? The tool filters decide, and on a read-only server so does what the
-/// tool does: one the server marks as read-only, or (many servers mark nothing) one whose name
-/// starts with a verb that only reads.
+/// A tool name alone never qualifies a tool for a read-only connector.
 fn tool_offered(cfg: &McpServerToml, name: &str, read_only_hint: bool) -> bool {
-    tool_enabled(cfg, name) && (!read_only_access(cfg) || read_only_hint || crate::scope::reads_only(name))
+    tool_enabled(cfg, name) && (!read_only_access(cfg) || read_only_hint)
 }
 
 /// Fields whose change requires reconnecting (everything but tool filters).
@@ -1180,12 +1178,17 @@ mod tests {
         assert!(!tool_enabled(&cfg, "b"));
         assert!(!tool_enabled(&cfg, "c"));
         assert!(tool_enabled(&McpServerToml::default(), "anything"));
-        // a read-only server offers what reads: by the server's own hint, else by the tool's name
+        // Only annotated reads are eligible, subject to the configured tool list.
         let ro = McpServerToml { access: Some("read_only".into()), ..Default::default() };
-        assert!(tool_offered(&ro, "list_events", false) && tool_offered(&ro, "search-mail", false));
+        assert!(!tool_offered(&ro, "list_events", false) && !tool_offered(&ro, "search-mail", false));
         assert!(tool_offered(&ro, "odd_name", true), "the server says it only reads");
         assert!(!tool_offered(&ro, "send_email", false) && !tool_offered(&ro, "delete_event", false));
-        assert!(!tool_offered(&ro, "get_and_delete", false), "a write verb anywhere in the name counts");
+        assert!(!tool_offered(&ro, "get_and_delete", false));
+        let contradictory = RawTool::parse(&json!({
+            "name": "get", "annotations": {"readOnlyHint":true,"destructiveHint":true}
+        }))
+        .unwrap();
+        assert!(!contradictory.read_only);
         assert!(tool_offered(&McpServerToml::default(), "send_email", false));
         let star = McpServerToml { disabled_tools: vec!["*".into()], ..Default::default() };
         assert!(!tool_enabled(&star, "a"));
