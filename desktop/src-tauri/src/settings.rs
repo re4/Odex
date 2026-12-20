@@ -24,7 +24,7 @@ fn defaults() -> SettingsMap {
         "followUpBehavior": "queue",
         "terminalLocation": "bottom",
         "defaultTerminalShell": shell,
-        "notifyTurnComplete": "background",
+        "notifyTurnComplete": if cfg!(windows) { "always" } else { "background" },
         "notifyApprovals": true,
         "keepAwake": false,
         "keepRunningInTray": true,
@@ -65,6 +65,7 @@ pub fn window_state_file() -> std::path::PathBuf {
 
 pub struct Settings {
     cache: RwLock<SettingsMap>,
+    save: std::sync::Mutex<()>,
 }
 
 impl Settings {
@@ -75,7 +76,7 @@ impl Settings {
                 m.extend(saved);
             }
         }
-        Self { cache: RwLock::new(m) }
+        Self { cache: RwLock::new(m), save: Default::default() }
     }
 
     pub fn all(&self) -> SettingsMap {
@@ -84,13 +85,21 @@ impl Settings {
 
     /// Merge `patch` into the settings and save them. Returns the new settings.
     pub fn patch(&self, patch: SettingsMap) -> SettingsMap {
+        // Serialize patches and disk writes together. Otherwise a slow older
+        // write can roll back preferences after another window changes them.
+        let _save = self.save.lock().unwrap();
         let next = {
             let mut c = self.cache.write().unwrap();
+            if patch.iter().all(|(k, v)| c.get(k) == Some(v)) {
+                return c.clone();
+            }
             c.extend(patch);
             c.clone()
         };
-        if let Ok(text) = serde_json::to_string_pretty(&Value::Object(next.clone())) {
-            let _ = paths::write_atomic(&file(), text.as_bytes());
+        if let Ok(bytes) = serde_json::to_vec_pretty(&next) {
+            if let Err(e) = paths::write_atomic(&file(), &bytes) {
+                tracing::warn!("could not save desktop settings: {e}");
+            }
         }
         next
     }

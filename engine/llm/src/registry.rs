@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -64,19 +64,25 @@ impl ModelHandle {
     }
 }
 
+struct TokenizerEntry {
+    stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    loaded: Arc<OnceLock<crate::tokenizer::Loaded>>,
+}
+
 pub struct ModelRegistry {
     settings: RwLock<(Settings, Arc<Presets>)>,
     clients: RwLock<BTreeMap<String, Arc<LlmClient>>>,
     state: RwLock<BTreeMap<String, ProviderState>>,
     cache: RwLock<ModelsCache>,
     cache_path: Option<PathBuf>,
+    cache_dirty: AtomicBool,
+    cache_writer: Mutex<()>,
     secrets: RwLock<BTreeMap<String, String>>,
     /// Probes started so far: each `refresh` takes the next number.
     probes: AtomicU64,
     estimators: Mutex<HashMap<String, TokenEstimator>>,
-    /// Tokenizers loaded for `tokenizer_path`, by path. An error is a file that failed to load:
-    /// it is reported once and not tried again until the settings change.
-    tokenizers: Mutex<HashMap<PathBuf, crate::tokenizer::Loaded>>,
+    /// Single-flight loading per path and file revision, including failed loads.
+    tokenizers: Mutex<HashMap<PathBuf, TokenizerEntry>>,
 }
 
 pub fn secret_key_for_provider(id: &str) -> String {
@@ -96,6 +102,8 @@ impl ModelRegistry {
             state: RwLock::new(BTreeMap::new()),
             cache: RwLock::new(cache),
             cache_path,
+            cache_dirty: AtomicBool::new(false),
+            cache_writer: Mutex::new(()),
             secrets: RwLock::new(BTreeMap::new()),
             probes: AtomicU64::new(0),
             estimators: Mutex::new(HashMap::new()),
@@ -118,10 +126,14 @@ impl ModelRegistry {
     }
 
     pub fn update_catalog(&self, settings: Settings, presets: Arc<Presets>) {
+        let paths: std::collections::HashSet<_> =
+            settings.models.values().filter_map(|m| m.tokenizer_path.clone()).collect();
         *self.settings.write().unwrap() = (settings, presets);
         self.rebuild_clients();
-        // a tokenizer file that failed before gets another try (it may have been fixed)
-        self.tokenizers.lock().unwrap().retain(|_, t| t.is_ok());
+        self.tokenizers
+            .lock()
+            .unwrap()
+            .retain(|path, entry| paths.contains(path) && !matches!(entry.loaded.get(), Some(Err(_))));
     }
 
     /// Replace the secrets. Returns whether an endpoint's API key changed: what the last probe
@@ -212,6 +224,7 @@ impl ModelRegistry {
         cache.base_urls = urls.clone();
         drop(cache);
         if changed {
+            self.cache_dirty.store(true, Ordering::Release);
             self.save_cache();
         }
     }
@@ -263,12 +276,17 @@ impl ModelRegistry {
                 EndpointHealth::Healthy
             };
             for m in &p.models {
-                let entry = cache.providers.entry(id.clone()).or_default().entry(m.id.clone()).or_default();
-                if m.max_model_len.is_some() {
+                let entry = cache.providers.entry(id.clone()).or_default().entry(m.id.clone()).or_insert_with(|| {
+                    self.cache_dirty.store(true, Ordering::Release);
+                    CachedModel::default()
+                });
+                if m.max_model_len.is_some() && entry.max_model_len != m.max_model_len {
                     entry.max_model_len = m.max_model_len;
+                    self.cache_dirty.store(true, Ordering::Release);
                 }
-                if p.version.is_some() {
+                if p.version.is_some() && p.version != entry.server_version {
                     entry.server_version = p.version.clone();
+                    self.cache_dirty.store(true, Ordering::Release);
                 }
             }
             state.insert(
@@ -282,10 +300,25 @@ impl ModelRegistry {
     }
 
     pub fn save_cache(&self) {
-        if let Some(path) = &self.cache_path {
-            if let Ok(text) = serde_json::to_string_pretty(&*self.cache.read().unwrap()) {
-                let _ = std::fs::write(path, text);
-            }
+        use std::io::Write;
+        let Some(path) = &self.cache_path else { return };
+        // Take a fresh snapshot *after* acquiring the writer lock. A slow write
+        // must never replace a newer probe or truncate the last good cache.
+        let _writer = self.cache_writer.lock().unwrap();
+        if !self.cache_dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let persist = || -> std::io::Result<()> {
+            let bytes = serde_json::to_vec_pretty(&*self.cache.read().unwrap())?;
+            let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(&bytes)?;
+            tmp.persist(path).map_err(|e| e.error)?;
+            Ok(())
+        };
+        if let Err(e) = persist() {
+            self.cache_dirty.store(true, Ordering::Release);
+            tracing::warn!("could not write the models cache: {e}");
         }
     }
 
@@ -306,6 +339,7 @@ impl ModelRegistry {
             e.structured_output =
                 Some(if structured_ok { StructuredOutputMode::JsonSchema } else { StructuredOutputMode::None });
             e.doctor = Some(report.clone());
+            self.cache_dirty.store(true, Ordering::Release);
         }
         self.save_cache();
     }
@@ -578,16 +612,29 @@ impl ModelRegistry {
     /// estimated, as they are without one).
     pub fn tokenizer(&self, key: &str) -> Option<crate::tokenizer::Loaded> {
         let path = self.settings.read().unwrap().0.models.get(key).and_then(|m| m.tokenizer_path.clone())?;
-        let mut loaded = self.tokenizers.lock().unwrap();
-        if let Some(t) = loaded.get(&path) {
-            return Some(t.clone());
-        }
-        let t = crate::tokenizer::load(&path);
-        if let Err(e) = &t {
-            tracing::warn!(model = key, "tokenizer_path could not be used, estimating token counts instead: {e}");
-        }
-        loaded.insert(path, t.clone());
-        Some(t)
+        let file = crate::tokenizer::tokenizer_file(&path);
+        let stamp = file.metadata().ok().map(|m| (m.len(), m.modified().ok()));
+        let slot = {
+            let mut loaded = self.tokenizers.lock().unwrap();
+            let entry = loaded.entry(path).or_insert_with(|| TokenizerEntry { stamp, loaded: Default::default() });
+            if entry.stamp != stamp {
+                *entry = TokenizerEntry { stamp, loaded: Default::default() };
+            }
+            entry.loaded.clone()
+        };
+        Some(
+            slot.get_or_init(|| {
+                let t = crate::tokenizer::load(&file);
+                if let Err(e) = &t {
+                    tracing::warn!(
+                        model = key,
+                        "tokenizer_path could not be used, estimating token counts instead: {e}"
+                    );
+                }
+                t
+            })
+            .clone(),
+        )
     }
 
     pub fn calibrate(&self, key: &str, chars: usize, tokens: u32) {
@@ -599,13 +646,16 @@ impl ModelRegistry {
         };
         if let Some(h) = self.resolve(key) {
             let mut cache = self.cache.write().unwrap();
-            cache
+            let entry = cache
                 .providers
                 .entry(h.model.provider_id.clone())
                 .or_default()
                 .entry(h.model.model_id.clone())
-                .or_default()
-                .chars_per_token = Some(ratio);
+                .or_default();
+            if entry.chars_per_token != Some(ratio) {
+                entry.chars_per_token = Some(ratio);
+                self.cache_dirty.store(true, Ordering::Release);
+            }
         }
     }
 }
@@ -638,6 +688,26 @@ mod tokenizer_tests {
         let presets = Presets::builtin();
         let home = odex_config::OdexHome::at(dir.join("home"));
         ModelRegistry::new(Settings::resolve(&cfg, &presets, &home), presets, None)
+    }
+
+    #[test]
+    fn cache_persists_changes_and_retries_failed_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = registry(dir.path(), "missing.json");
+        let path = dir.path().join("settings").join("models_cache.json");
+        reg.cache_path = Some(path.clone());
+        reg.calibrate("exact", 8000, 1000);
+        reg.save_cache();
+        assert!(reg.cache_dirty.load(Ordering::Acquire));
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        reg.save_cache();
+        let cache: ModelsCache = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(cache.providers["local"]["m"].chars_per_token.is_some());
+        assert!(!reg.cache_dirty.load(Ordering::Acquire));
+        // A clean save must not overwrite another process's changes.
+        std::fs::write(&path, "{}").unwrap();
+        reg.save_cache();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{}");
     }
 
     #[test]
@@ -675,10 +745,12 @@ mod tokenizer_tests {
         assert!(est.text("hello hello hello") > 0);
         let why = reg.tokenizer("exact").expect("a path is configured").err().expect("it does not load");
         assert!(why.contains("missing.json"), "{why}");
-        // the failure is remembered: writing the file later does not change this registry...
+        // Repairing a missing or broken file takes effect without a settings reload.
         std::fs::write(dir.path().join("missing.json"), TOKENIZER).unwrap();
+        assert!(reg.estimator("exact").is_exact());
+        std::fs::write(dir.path().join("missing.json"), "invalid").unwrap();
         assert!(!reg.estimator("exact").is_exact());
-        // ...until the settings are applied again
+        std::fs::write(dir.path().join("missing.json"), TOKENIZER).unwrap();
         reg.update_settings(reg.settings());
         assert!(reg.estimator("exact").is_exact());
     }

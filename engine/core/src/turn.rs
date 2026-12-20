@@ -817,6 +817,7 @@ async fn run_turn(
         ctx.push(entry, &est, settings.context.max_images);
     }
     rt.arg_failures.lock().unwrap().clear();
+    *rt.missing_command.lock().unwrap() = None;
     rt.loop_guard.lock().unwrap().reset();
     announce_mcp(engine, &rt, &turn.id, crate::extensions::activate_mcp_for_input(engine, &rt, &t0, &text, &input));
 
@@ -835,6 +836,8 @@ async fn run_turn(
     let mut status = TurnStatus::Completed;
     let mut error: Option<TurnError> = None;
     let mut steps = 0u32;
+    // Keep the prompt prefix stable while commands update the project cache.
+    let mut tool_summary = None;
 
     'outer: loop {
         if cancel.is_cancelled() {
@@ -874,7 +877,10 @@ async fn run_turn(
                 push_nudge(engine, &rt, &turn.id, turn_index, &messages).await;
             }
         }
-        let system = engine.system_parts(&t, &s, mode);
+        let mut system = engine.system_parts(&t, &s, mode);
+        if tools.iter().any(|spec| spec.name == "project_tools") {
+            system.extra.push_str(tool_summary.get_or_insert_with(|| crate::toolchain::prompt(engine, &t, &s)));
+        }
         let pinned = engine.pinned(&rt, &s);
         let est = engine.registry.estimator(&handle.model.key);
         let inputs = PromptInputs {
@@ -886,15 +892,17 @@ async fn run_turn(
             current_turn: turn_index,
         };
         // context management before every model call
-        let (messages, prompt_est, raw_est) = {
+        let (messages, context, raw_est) = {
             let mut ctx = rt.ctx.lock().await;
             if !manage_context(engine, &rt, &turn.id, &handle, &inputs, &mut ctx, None).await {
                 tracing::warn!(thread = %rt.id, "context still over budget after all tiers");
             }
             let msgs = ctx.build_messages(&inputs);
-            (msgs, ctx.estimate(&inputs), ctx.raw_estimate(&inputs))
+            let (context, raw) = engine.context_for_prompt(&rt, &ctx, &s, Some(&handle), &inputs);
+            (msgs, context, raw)
         };
-        engine.emit_context(&rt).await;
+        let prompt_est = context.used;
+        engine.emitter().context_updated(&rt.id, context);
         let budget = Budget::new(handle.context_window, handle.model.max_output_tokens, &s.context);
         let mut max_tokens = budget.max_tokens_for(prompt_est, handle.model.max_output_tokens);
         if let Some(cap) = max_tokens_cap {
@@ -1311,6 +1319,9 @@ async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished, swarm: Opti
         t.last_error = last_error.clone();
     });
     engine.emitter().turn_completed(&rt.id, &turn);
+    // Persist fresh usage calibration once per turn, off the streaming path.
+    let registry = engine.registry.clone();
+    tokio::task::spawn_blocking(move || registry.save_cache());
     engine.emit_context(&rt).await;
 
     // diff stats for the review pane

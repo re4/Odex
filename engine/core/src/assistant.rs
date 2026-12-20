@@ -211,7 +211,7 @@ pub fn clear_activity(engine: &Engine) {
 pub fn log_tool(engine: &Engine, rt: &ThreadRt, call: &ToolCall, out: &ToolOutcome) {
     let name = call.name.as_str();
     let title = match name {
-        "shell" | "exec_command" => "Ran a command".to_string(),
+        "shell" | "exec_command" | "run_task" => "Ran a command".to_string(),
         "apply_patch" | "edit_file" | "write_file" => "Changed a file".to_string(),
         "generate_image" | "generate_3d" => "Generated media".to_string(),
         "spawn_agent" => "Started a helper agent".to_string(),

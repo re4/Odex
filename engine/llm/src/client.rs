@@ -413,19 +413,36 @@ impl LlmClient {
                     }
                 }
                 Ok(Some(Ok(bytes))) => {
-                    utf8_buf.extend_from_slice(&bytes);
-                    // decode only complete UTF-8 sequences
-                    let valid_up_to = match std::str::from_utf8(&utf8_buf) {
-                        Ok(_) => utf8_buf.len(),
-                        Err(e) => e.valid_up_to(),
+                    // Borrow ordinary network chunks directly. Carry only a split
+                    // UTF-8 sequence into the next read.
+                    let data = if utf8_buf.is_empty() {
+                        &bytes[..]
+                    } else {
+                        utf8_buf.extend_from_slice(&bytes);
+                        &utf8_buf
                     };
-                    let text = String::from_utf8_lossy(&utf8_buf[..valid_up_to]).to_string();
-                    utf8_buf.drain(..valid_up_to);
-                    for payload in sse.feed(&text) {
+                    let payloads = match std::str::from_utf8(data) {
+                        Ok(text) => {
+                            let payloads = sse.feed(text);
+                            utf8_buf.clear();
+                            payloads
+                        }
+                        Err(e) => {
+                            let end = if e.error_len().is_none() { e.valid_up_to() } else { data.len() };
+                            let payloads = sse.feed(&String::from_utf8_lossy(&data[..end]));
+                            utf8_buf = data[end..].to_vec();
+                            payloads
+                        }
+                    };
+                    for payload in payloads {
+                        let translated;
                         let chunks = match responses.as_mut() {
-                            None => vec![payload],
+                            None => std::slice::from_ref(&payload),
                             Some(translator) => match translator.translate(&payload) {
-                                Ok(chunks) => chunks,
+                                Ok(chunks) => {
+                                    translated = chunks;
+                                    translated.as_slice()
+                                }
                                 Err(message) => {
                                     return Attempt::Retry {
                                         reason: format!("the server reported an error mid-stream: {message}"),
@@ -436,7 +453,7 @@ impl LlmClient {
                             },
                         };
                         for chunk in chunks {
-                            for ev in asm.push(&chunk) {
+                            for ev in asm.push(chunk) {
                                 if ttft.is_none()
                                     && matches!(
                                         ev,

@@ -11,54 +11,49 @@ use crate::types::{ChatEvent, ChatResponse, FinishReason, ToolCall};
 #[derive(Default)]
 pub struct SseDecoder {
     buf: String,
-    data: Vec<String>,
+    data: Option<String>,
 }
 
 impl SseDecoder {
-    /// Feed bytes, returning complete event payloads (`data:` joined by `\n`).
+    /// Keep only an unfinished line across reads. A network read may contain
+    /// hundreds of events, so never shift its remainder for each data line.
     pub fn feed(&mut self, chunk: &str) -> Vec<String> {
-        self.buf.push_str(chunk);
         let mut out = Vec::new();
-        while let Some(pos) = self.buf.find('\n') {
-            let mut line = self.buf[..pos].to_string();
-            self.buf.drain(..=pos);
-            if line.ends_with('\r') {
-                line.pop();
-            }
+        for part in chunk.split_inclusive('\n') {
+            let Some(line) = part.strip_suffix('\n') else {
+                self.buf.push_str(part);
+                break;
+            };
+            let line = if self.buf.is_empty() {
+                line
+            } else {
+                self.buf.push_str(line);
+                &self.buf
+            };
+            let line = line.strip_suffix('\r').unwrap_or(line);
             if line.is_empty() {
-                if !self.data.is_empty() {
-                    out.push(self.data.join("\n"));
-                    self.data.clear();
+                if let Some(data) = self.data.take() {
+                    out.push(data);
                 }
-                continue;
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                let value = rest.strip_prefix(' ').unwrap_or(rest);
+                if let Some(data) = &mut self.data {
+                    data.push('\n');
+                    data.push_str(value);
+                } else {
+                    self.data = Some(value.to_owned());
+                }
             }
-            if line.starts_with(':') {
-                continue; // comment / keepalive
-            }
-            if let Some(rest) = line.strip_prefix("data:") {
-                self.data.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
-            }
-            // event:, id:, retry: are ignored
+            self.buf.clear();
         }
         out
     }
 
     /// Flush a trailing event without a blank line.
     pub fn finish(&mut self) -> Option<String> {
-        if !self.buf.trim().is_empty() {
-            let line = std::mem::take(&mut self.buf);
-            if let Some(rest) = line.trim_end().strip_prefix("data:") {
-                self.data.push(rest.trim_start().to_string());
-            }
-        }
-        if self.data.is_empty() {
-            None
-        } else {
-            Some(std::mem::take(&mut self.data).join("\n"))
-        }
+        self.feed("\n\n").into_iter().next()
     }
 }
-
 #[derive(Debug, Clone, Default)]
 struct PartialCall {
     id: String,
@@ -94,6 +89,8 @@ pub struct Assembler {
     pending: String,
     /// Content streamed to the UI so far (for fallback suppression).
     emitted_len: usize,
+    /// Only whitespace has been sent so far.
+    at_start: bool,
     /// Tool-call markup detected in content: stop streaming content.
     suppress: bool,
     tools_offered: bool,
@@ -121,6 +118,7 @@ impl Assembler {
             strip_think,
             pending: String::new(),
             emitted_len: 0,
+            at_start: true,
             suppress: false,
             tools_offered,
             tool_format: None,
@@ -247,7 +245,7 @@ impl Assembler {
     }
 
     fn on_content(&mut self, c: &str, ev: &mut Vec<ChatEvent>) {
-        if self.strip_think && !self.server_reasoning {
+        if self.strip_think && !self.server_reasoning && self.think != ThinkState::Content {
             self.pending.push_str(c);
             self.drain_pending(ev, false);
         } else {
@@ -331,29 +329,23 @@ impl Assembler {
         if self.suppress {
             return;
         }
+        let pending = &self.content[self.emitted_len..];
+        let mut safe = pending.len();
         if self.tools_offered && self.calls.is_empty() {
-            if let Some(m) = fallback::marker_start_as(&self.content, self.tool_format.as_deref()) {
-                // stream only up to the marker; hold the rest
-                if m > self.emitted_len {
-                    let safe = self.content[self.emitted_len..m].to_string();
-                    self.emitted_len = m;
-                    ev.push(ChatEvent::ContentDelta(safe));
-                }
-                // a complete marker means real tool markup: suppress for good
-                let tail = &self.content[m..];
-                if tail.len() >= 12 || !could_be_partial_marker(tail) {
-                    self.suppress = true;
-                }
-                return;
+            if let Some((offset, complete)) =
+                fallback::stream_marker(pending, self.tool_format.as_deref(), self.at_start)
+            {
+                safe = offset;
+                self.suppress = complete;
             }
         }
-        if self.content.len() > self.emitted_len {
-            let s = self.content[self.emitted_len..].to_string();
-            self.emitted_len = self.content.len();
-            ev.push(ChatEvent::ContentDelta(s));
+        if safe != 0 {
+            let text = &pending[..safe];
+            self.at_start = self.at_start && text.trim().is_empty();
+            self.emitted_len += safe;
+            ev.push(ChatEvent::ContentDelta(text.to_owned()));
         }
     }
-
     /// Finish the stream: flush pending text, apply fallback parsing.
     pub fn finish(mut self, tools: &[crate::types::ToolSpec]) -> (ChatResponse, Vec<ChatEvent>) {
         let mut ev = Vec::new();
@@ -371,7 +363,9 @@ impl Assembler {
                 let thought = self.content[..i].trim_start_matches("<think>").to_string();
                 self.reasoning.push_str(&thought);
             }
-            self.content = self.content[i + 8..].trim_start().to_string();
+            let visible = self.content[i + 8..].trim_start();
+            self.emitted_len = self.emitted_len.saturating_sub(self.content.len() - visible.len());
+            self.content = visible.to_string();
         }
         let mut calls: Vec<ToolCall> = self
             .calls
@@ -397,7 +391,7 @@ impl Assembler {
                 fallback_parsed = true;
             }
         }
-        if !fallback_parsed && self.suppress && content.len() > self.emitted_len {
+        if !fallback_parsed && content.len() > self.emitted_len {
             // markup turned out not to be a tool call: release the held text
             ev.push(ChatEvent::ContentDelta(content[self.emitted_len..].to_string()));
         }
@@ -429,10 +423,6 @@ fn partial_suffix_len(s: &str, marker: &str) -> usize {
         }
     }
     0
-}
-
-fn could_be_partial_marker(tail: &str) -> bool {
-    tail.len() < 12 && fallback::MARKERS.iter().any(|m| m.starts_with(tail))
 }
 
 pub fn parse_usage(u: &Value) -> TokenUsage {
@@ -472,6 +462,53 @@ mod tests {
         let mut got = d.feed("data: {\"a\":1}\n\nda");
         got.extend(d.feed("ta: [DONE]\r\n\r\n: keepalive\n\n"));
         assert_eq!(got, vec!["{\"a\":1}".to_string(), "[DONE]".to_string()]);
+    }
+
+    #[test]
+    fn sse_arbitrary_boundaries_and_final_line() {
+        let mut d = SseDecoder::default();
+        let mut got = vec![];
+        for c in ": ignore\r\ndata: α\r\ndata: β\r\n\r\ndata:\n\ndata:  last  ".chars() {
+            got.extend(d.feed(&c.to_string()));
+        }
+        assert_eq!(got, ["α\nβ", ""]);
+        assert_eq!(d.finish().as_deref(), Some(" last  "));
+        assert_eq!(d.finish(), None);
+    }
+
+    #[test]
+    fn incremental_prose_does_not_restart_bare_call_detection() {
+        let mut a = Assembler::new(false, true).with_tool_format(Some("llama3_json"));
+        let mut evs = Vec::new();
+        for part in ["星 ", "{\"name\": 1} ", "<|tool_calls_section_beg", "X!", " <"] {
+            a.emit_content(part, &mut evs);
+        }
+        assert!(!a.suppress);
+        assert_eq!(a.emitted_len, a.content.len() - 1);
+        let (r, tail) = a.finish(&[]);
+        evs.extend(tail);
+        let streamed: String = evs
+            .into_iter()
+            .filter_map(|e| match e {
+                ChatEvent::ContentDelta(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed, r.content);
+    }
+
+    #[test]
+    fn tool_markers_are_held_even_when_split_into_characters() {
+        for marker in fallback::MARKERS.iter().copied().chain(["{\"name\""]) {
+            let mut a = Assembler::new(false, true);
+            let mut evs = vec![];
+            a.emit_content(" ", &mut evs);
+            evs.clear();
+            for c in marker.chars() {
+                a.emit_content(&c.to_string(), &mut evs);
+            }
+            assert!(evs.is_empty() && a.suppress, "{marker}");
+        }
     }
 
     #[test]

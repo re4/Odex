@@ -227,6 +227,18 @@
   font-family: var(--font-code);
   font-size: calc(var(--font-size) - 1px);
 }
+.command-head {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  width: 100%;
+  text-align: left;
+}
+.cell-body .raw-command {
+  background: var(--bg-hover);
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-muted);
+}
 .cell-body {
   border-top: 1px solid var(--border);
   max-height: 420px;
@@ -521,11 +533,60 @@
 .composer-options .chip {
   color: var(--fg-subtle);
 }
+.composer-submit {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  gap: 5px;
+}
+.composer-submit .voice-mic {
+  color: var(--fg);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+.composer-bar.dictating > :not(.composer-submit) {
+  display: none;
+}
+.dictating .composer-submit,
+.voice-controls {
+  flex: 1;
+  min-width: 0;
+}
+.voice-controls {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  gap: 10px;
+  font-size: var(--font-size-sm);
+}
+.voice-controls canvas {
+  flex: 1;
+  min-width: 0;
+  height: 25px;
+  color: var(--accent);
+}
+.voice-time {
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+}
+.voice-controls .spinner {
+  margin-left: auto;
+}
+/* Let long model and effort names ellipsize before the counter pushes Send
+   onto another line. Very narrow split panes can still wrap the whole group. */
+@container chat (min-width: 390px) {
+  .composer-bar:has(.ctx-ring) {
+    flex-wrap: nowrap;
+  }
+  .composer-bar .chip:not([data-chip]) {
+    flex: none;
+  }
+}
 .send-btn {
   flex: none;
   width: 34px;
   height: 34px;
-  margin-left: auto;
   border-radius: 50%;
   border: none;
   background: linear-gradient(150deg, #ffffff26, transparent), var(--accent);
@@ -601,17 +662,46 @@
 }
 .ctx-ring {
   position: relative;
-  width: 22px;
-  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: var(--row-h);
+  border: none;
+  border-radius: var(--radius);
+  background: transparent;
+  padding: 0 3px 0 7px;
   cursor: pointer;
   flex: none;
+}
+.ctx-count {
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+.ctx-limit {
+  color: var(--fg-subtle);
+}
+@container chat (max-width: 620px) {
+  .ctx-limit,
+  .composer-bar .swarm-chip span {
+    display: none;
+  }
+}
+@container chat (max-width: 460px) {
+  .composer-bar .chip {
+    gap: 4px;
+  }
+}
+.ctx-ring:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
 }
 .ctx-ring svg {
   transform: rotate(-90deg);
 }
 .ctx-tip {
   position: absolute;
-  bottom: 30px;
+  bottom: calc(100% + 4px);
   right: -8px;
   z-index: 50;
   width: 250px;
@@ -623,7 +713,7 @@
   font-size: var(--font-size-xs);
   display: none;
 }
-.ctx-ring:hover .ctx-tip {
+.ctx-ring:is(:hover, :focus-visible) .ctx-tip {
   display: block;
 }
 .mention-menu {

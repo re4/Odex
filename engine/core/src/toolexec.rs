@@ -19,6 +19,7 @@ use odex_tools::{output, specs};
 use crate::approval::{self, ExecCtx, ExecPlan};
 use crate::engine::Engine;
 use crate::thread::ThreadRt;
+use crate::toolchain::{self, Environment};
 use crate::turn::complete_item;
 
 pub struct TurnCtx {
@@ -43,6 +44,7 @@ pub struct ToolOutcome {
 
 const READ_ONLY_TOOLS: &[&str] = &[
     "shell",
+    "project_tools",
     "read_file",
     "list_dir",
     "grep",
@@ -128,6 +130,7 @@ struct Out<'a> {
     call: &'a ToolCall,
     args: Value,
     summary: String,
+    native_task: Option<Vec<String>>,
 }
 
 impl Out<'_> {
@@ -242,14 +245,63 @@ pub async fn run_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &Too
             };
         }
     };
-    // PreToolUse hooks may block or rewrite the input
     let mut args = args;
+    // A task is a structured spelling of a shell command. Resolve it before
+    // hooks, so shell rules and the approval dialog see the actual invocation.
+    let mut native_task = None;
+    let hook_name = if call.name == "run_task" {
+        let t = rt.thread();
+        let dir = task_dir(&t, &args);
+        let command = if dir.is_dir() && approval::within_roots(&dir, &engine.writable_roots(&t, &tctx.settings)) {
+            let mut env = Environment::load(
+                engine,
+                &t,
+                &tctx.settings,
+                &dir,
+                t.permission_mode != PermissionMode::FullAccess && args["escalated"] != true,
+                false,
+            );
+            let kind = shell_kind(&tctx.settings);
+            // Resolve native tools against the actual Windows sandbox. Do this
+            // lazily on the first task, outside the first-token path.
+            if env.needs_probe(kind) {
+                let mut req = sandbox_request(engine, rt, &tctx.settings, true, true);
+                req.cwd = dir;
+                if let Err(e) = env.inspect(engine, req, tctx.cancel.clone()).await {
+                    tracing::debug!("could not inspect sandbox PATH: {e}");
+                }
+            }
+            env.task(&args, kind)
+        } else {
+            Err("Set workdir to an existing directory inside the workspace.".to_string())
+        };
+        match command {
+            Ok(task) => {
+                args.as_object_mut()
+                    .unwrap()
+                    .retain(|key, _| matches!(key.as_str(), "workdir" | "timeout_ms" | "escalated" | "justification"));
+                args["command"] = task.command.into();
+                native_task = task.native;
+            }
+            Err(msg) => {
+                return ToolOutcome {
+                    text: format!("Error: {msg}"),
+                    meta: ToolMeta { tool: call.name.clone(), call_id: call.id.clone(), ..Default::default() },
+                    ..Default::default()
+                }
+            }
+        }
+        "shell"
+    } else {
+        &call.name
+    };
+    // PreToolUse hooks may block or rewrite the input
     let pre = crate::hooks_rt::run(
         engine,
         rt,
         HookEvent::PreToolUse,
-        json!({"tool_name": call.name, "tool_input": args}),
-        Some(&call.name),
+        json!({"tool_name": hook_name, "tool_input": args}),
+        Some(hook_name),
     )
     .await;
     if pre.blocked {
@@ -261,9 +313,10 @@ pub async fn run_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &Too
     }
     if let Some(m) = pre.modified_input.filter(|m| m.is_object()) {
         args = m;
+        native_task = None;
     }
     let summary = odex_tools::args_summary(&call.name, &args);
-    let o = Out { engine, rt, tctx, call, args, summary };
+    let o = Out { engine, rt, tctx, call, args, summary, native_task };
     let assistant = crate::assistant::is_assistant(&rt.thread());
     let mut out = match assistant.then(|| crate::assistant::run_tool(engine, rt, call, &o.args, &o.summary)).flatten() {
         Some(out) => out,
@@ -272,12 +325,20 @@ pub async fn run_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &Too
     if assistant {
         crate::assistant::log_tool(engine, rt, call, &out);
     }
+    if out.meta.success
+        && matches!(
+            call.name.as_str(),
+            "shell" | "run_task" | "exec_command" | "apply_patch" | "edit_file" | "write_file" | "project_tools"
+        )
+    {
+        *rt.missing_command.lock().unwrap() = None;
+    }
     let post = crate::hooks_rt::run(
         engine,
         rt,
         HookEvent::PostToolUse,
-        json!({"tool_name": call.name, "tool_input": o.args, "tool_response": out.text}),
-        Some(&call.name),
+        json!({"tool_name": hook_name, "tool_input": o.args, "tool_response": out.text}),
+        Some(hook_name),
     )
     .await;
     for c in post.additional_context {
@@ -292,7 +353,8 @@ pub async fn run_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &Too
 async fn dispatch(o: &Out<'_>) -> ToolOutcome {
     let (engine, rt, tctx, call) = (o.engine, o.rt, o.tctx, o.call);
     match call.name.as_str() {
-        "shell" => shell(o).await,
+        "shell" | "run_task" => shell(o).await,
+        "project_tools" => project_tools(o).await,
         "exec_command" => exec_command(o).await,
         "write_stdin" => write_stdin(o).await,
         "apply_patch" => {
@@ -327,6 +389,32 @@ async fn dispatch(o: &Out<'_>) -> ToolOutcome {
 
 fn shell_kind(s: &Settings) -> ShellKind {
     ShellKind::from_name(&s.default_shell)
+}
+
+fn task_dir(t: &Thread, args: &Value) -> PathBuf {
+    let cwd = PathBuf::from(&t.cwd);
+    args["workdir"].as_str().map(|w| odex_tools::edit::resolve(&cwd, w)).unwrap_or(cwd)
+}
+
+async fn project_tools(o: &Out<'_>) -> ToolOutcome {
+    let t = o.rt.thread();
+    let s = &o.tctx.settings;
+    let dir = task_dir(&t, &o.args);
+    if !dir.is_dir() || !approval::within_roots(&dir, &o.engine.writable_roots(&t, s)) {
+        return o.err("Set workdir to an existing directory inside the workspace.");
+    }
+    o.start_generic();
+    let sandboxed = t.permission_mode != PermissionMode::FullAccess;
+    let mut env = Environment::load(o.engine, &t, s, &dir, sandboxed, true);
+    let mut req = sandbox_request(o.engine, o.rt, s, sandboxed, true);
+    req.cwd = dir;
+    let result = env.inspect(o.engine, req, o.tctx.cancel.clone()).await;
+    let mut text = env.summary();
+    if let Err(reason) = result {
+        text.push_str(&format!("\nCould not verify runtime visibility: {reason}"));
+    }
+    o.done_generic(true, &text);
+    ToolOutcome { text, meta: o.meta(true), ..Default::default() }
 }
 
 fn sandbox_request(
@@ -485,13 +573,8 @@ async fn approve_exec(
 
 async fn shell(o: &Out<'_>) -> ToolOutcome {
     let mut command = o.args["command"].as_str().unwrap_or("").to_string();
-    let cwd = o.cwd();
-    let workdir = o
-        .args
-        .get("workdir")
-        .and_then(|v| v.as_str())
-        .map(|w| odex_tools::edit::resolve(&cwd, w))
-        .unwrap_or(cwd.clone());
+    let thread = o.rt.thread();
+    let workdir = task_dir(&thread, &o.args);
     if !workdir.is_dir() {
         return o.err(format!("workdir does not exist: {}", workdir.display()));
     }
@@ -502,9 +585,13 @@ async fn shell(o: &Out<'_>) -> ToolOutcome {
     }
     let timeout_ms = o.args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(120_000).clamp(1000, 3_600_000);
     let escalated = o.args.get("escalated").and_then(|v| v.as_bool()).unwrap_or(false);
+    let fingerprint = hash_of(&(&o.tctx.turn_id, &workdir, &command, escalated, thread.permission_mode.as_str()));
+    if *o.rt.missing_command.lock().unwrap() == Some(fingerprint) {
+        return o.err("This exact command already failed to locate its runtime. Inspect the environment or choose another installed runtime before retrying.");
+    }
     let justification = o.args.get("justification").and_then(|v| v.as_str()).map(String::from);
     let item_id = format!("item_{}", o.call.id);
-    let (mut sandboxed, replaced, feedback) =
+    let (mut sandboxed, replaced, mut feedback) =
         match approve_exec(o, &command, &workdir, escalated, justification, &item_id).await {
             Ok(x) => x,
             Err(mut out) => {
@@ -525,6 +612,7 @@ async fn shell(o: &Out<'_>) -> ToolOutcome {
                 return out;
             }
         };
+    let mut edited = replaced.is_some();
     if let Some(c) = replaced {
         command = c;
     }
@@ -534,9 +622,12 @@ async fn shell(o: &Out<'_>) -> ToolOutcome {
     loop {
         attempt += 1;
         let result = run_command(o, &command, &workdir, sandboxed, readonly, timeout_ms, &item_id).await;
-        let (out, exit_code, duration, timed_out, denied) = match result {
+        let (mut out, exit_code, duration, timed_out, denied) = match result {
             Ok(r) => r,
             Err(e) if e.contains("sandbox unavailable") && sandboxed => {
+                if readonly || o.tctx.settings.raw.approval_policy == Some(ApprovalPolicy::Never) {
+                    return o.err(e);
+                }
                 // never silently run unsandboxed: ask
                 let kind = ApprovalKind::Exec {
                     command: command.clone(),
@@ -571,26 +662,57 @@ async fn shell(o: &Out<'_>) -> ToolOutcome {
             }
             Err(e) => return o.err(e),
         };
-        // sandbox denied something → offer to retry unsandboxed (on-failure)
-        if denied
+        let invocation = toolchain::invocation(&command, shell_kind(&o.tctx.settings));
+        let missing = !timed_out && invocation.as_ref().is_some_and(|cmd| cmd.missing(&out, exit_code));
+        let mut host_only = false;
+        if let Some(cmd) = &invocation {
+            let cacheable = cmd.on_path
+                || o.native_task
+                    .as_ref()
+                    .is_some_and(|args| !edited && Path::new(&args[0]).is_absolute() && o.args["command"] == command);
+            if missing || (cacheable && exit_code == Some(0) && !timed_out) {
+                let mut env = Environment::load(o.engine, &thread, &o.tctx.settings, &workdir, sandboxed, false);
+                host_only = cfg!(windows) && cacheable && sandboxed && missing && env.host_has(cmd.name);
+                if cacheable {
+                    env.observe(o.engine, cmd, &out, missing);
+                }
+            }
+        }
+        if missing && toolchain::missing_dll(exit_code, &out) {
+            out = "Windows could not load a required DLL (0xC0000135). The runtime may be incomplete or inaccessible in this environment.".into();
+        }
+        // Windows can hide per-user interpreters from an AppContainer. Offer
+        // the same explicit retry as for access denied, never change the backend.
+        if (denied || host_only)
             && sandboxed
             && attempt == 1
+            && !readonly
+            && !o.tctx.cancel.is_cancelled()
             && o.rt.thread().permission_mode == PermissionMode::Auto
             && o.tctx.settings.raw.approval_policy != Some(ApprovalPolicy::Never)
         {
             let kind = ApprovalKind::Exec {
                 command: command.clone(),
                 cwd: workdir.to_string_lossy().to_string(),
-                justification: Some(
-                    "The command failed inside the sandbox (access denied). Retry without the sandbox?".into(),
-                ),
+                justification: Some(if host_only {
+                    "The runtime is installed on the host but could not be launched inside the Windows sandbox. Retry this command outside the sandbox?".into()
+                } else {
+                    "The command failed inside the sandbox (access denied). Retry without the sandbox?".into()
+                }),
                 reason: "sandboxFailure".into(),
                 prefix: vec![],
                 sandbox_output: Some(out.chars().rev().take(2000).collect::<String>().chars().rev().collect()),
             };
             match approval::request(o.engine, o.rt, &o.tctx.turn_id, Some(item_id.clone()), kind, &o.tctx.cancel).await
             {
-                ApprovalDecision::Approve | ApprovalDecision::ApproveForSession | ApprovalDecision::Custom { .. } => {
+                ApprovalDecision::Approve | ApprovalDecision::ApproveForSession => {
+                    sandboxed = false;
+                    continue;
+                }
+                ApprovalDecision::Custom { command: Some(revised), feedback: note } => {
+                    command = revised;
+                    feedback = note.or(feedback);
+                    edited = true;
                     sandboxed = false;
                     continue;
                 }
@@ -602,8 +724,13 @@ async fn shell(o: &Out<'_>) -> ToolOutcome {
                         ..Default::default()
                     }
                 }
-                ApprovalDecision::Deny { .. } => {}
+                ApprovalDecision::Deny { feedback: note } | ApprovalDecision::Custom { feedback: note, .. } => {
+                    feedback = note.or(feedback);
+                }
             }
+        }
+        if host_only {
+            out.push_str("\nOdex found the launcher or interpreter on the host. Windows could not run it in the sandbox. No outside retry was approved.");
         }
         let mut meta = o.meta(exit_code == Some(0));
         meta.exit_code = exit_code;
@@ -616,7 +743,25 @@ async fn shell(o: &Out<'_>) -> ToolOutcome {
         if timed_out {
             text.push_str(&format!("Timed out after {}s (process tree killed).\n", timeout_ms / 1000));
         }
-        if denied && sandboxed {
+        if missing {
+            if !edited {
+                *o.rt.missing_command.lock().unwrap() = Some(fingerprint);
+            }
+            if host_only {
+                text.push_str("Do not repeat this command or bypass the sandbox. ");
+            } else {
+                text.push_str(
+                    "Runtime unavailable. Check PATH, project dependencies and the selected interpreter version. ",
+                );
+            }
+            if o.tctx.tools.iter().any(|tool| tool.name == "project_tools") {
+                text.push_str("Use project_tools to check visibility. ");
+                if !host_only && o.tctx.tools.iter().any(|tool| tool.name == "run_task") {
+                    text.push_str("Use run_task for the project's interpreter. ");
+                }
+            }
+            text.push('\n');
+        } else if denied && sandboxed {
             text.push_str("Note: the sandbox blocked an operation. If this command legitimately needs it, retry with escalated=true and a justification.\n");
         }
         text.push_str("Output:\n");
@@ -679,7 +824,8 @@ async fn run_command(
 ) -> RunResult {
     let s = &o.tctx.settings;
     let mut req = sandbox_request(o.engine, o.rt, s, sandboxed, readonly);
-    req.argv = odex_sandbox::shell_argv(&s.default_shell, command);
+    let native = o.native_task.as_ref().filter(|_| o.args["command"] == command);
+    req.argv = native.cloned().unwrap_or_else(|| odex_sandbox::shell_argv(&s.default_shell, command));
     req.cwd = workdir.to_path_buf();
     req.timeout = Some(Duration::from_millis(timeout_ms));
     let started = command_item(item_id, command, workdir, ItemStatus::InProgress, None, None, "", None, sandboxed);
@@ -698,8 +844,18 @@ async fn run_command(
             },
         );
     };
+    let start = std::time::Instant::now();
     match odex_sandbox::exec(req, on_output, o.tctx.cancel.clone()).await {
         Ok(r) => Ok((r.aggregated, r.exit_code, r.duration, r.timed_out, r.sandbox_denied)),
+        Err(odex_sandbox::SandboxError::Spawn(e)) if native.is_some() => {
+            let denied = e.kind() == std::io::ErrorKind::PermissionDenied;
+            let error = if e.kind() == std::io::ErrorKind::NotFound {
+                format!("{}: not found ({e})", native.unwrap()[0])
+            } else {
+                format!("Could not start the runtime: {e}")
+            };
+            Ok((error, Some(1), start.elapsed(), false, denied))
+        }
         Err(odex_sandbox::SandboxError::Unavailable(m)) => Err(format!("sandbox unavailable: {m}")),
         Err(e) => Err(e.to_string()),
     }

@@ -84,6 +84,8 @@ pub struct ThreadRt {
     pub original_task: Mutex<Option<String>>,
     /// Validation failures per tool in the current turn (capped retries).
     pub arg_failures: Mutex<HashMap<String, u32>>,
+    /// Fingerprint only. Do not retain raw commands or credentials.
+    pub missing_command: Mutex<Option<u64>>,
     /// MCP tools activated through `search_tools` (lazy loading).
     pub active_mcp_tools: Mutex<HashSet<String>>,
     /// On-demand MCP servers brought into this thread: by a message or project that matches
@@ -125,6 +127,7 @@ impl ThreadRt {
             override_next_denial: AtomicBool::new(false),
             original_task: Mutex::new(None),
             arg_failures: Mutex::new(HashMap::new()),
+            missing_command: Mutex::new(None),
             active_mcp_tools: Mutex::new(HashSet::new()),
             active_mcp_servers: Mutex::new(HashSet::new()),
             turn_counter: AtomicU32::new(n),

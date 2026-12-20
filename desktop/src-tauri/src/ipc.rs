@@ -318,6 +318,13 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 /// Commands that can take time.
 async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult {
     match cmd {
+        #[cfg(windows)]
+        "speech:transcribe" => crate::speech::transcribe(a.str(0)?).await.map(Value::String).map_err(CallError::new),
+        #[cfg(windows)]
+        "notifications:test" => {
+            blocking(crate::notify::test_notification).await?.map_err(CallError::new)?;
+            Ok(Value::Null)
+        }
         "odex:request" => {
             let method = a.str(0)?.to_string();
             let params = match a.get(1) {

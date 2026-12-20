@@ -179,6 +179,8 @@ const api = {
     clearData: () => call<void>('browser:clearData'),
     onState: (cb: Listener<any>) => on('odex:browser-state', cb),
   },
+  transcribe: (pcm: string) => call<string>('speech:transcribe', pcm),
+  testNotification: () => call<void>('notifications:test'),
   dialog: {
     openFolder: (opts?: { multi?: boolean }) => call<string[]>('dialog:openFolder', opts),
     openFiles: () => call<string[]>('dialog:openFiles'),

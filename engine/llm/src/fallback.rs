@@ -51,50 +51,49 @@ pub(crate) const MARKERS: &[&str] = &[
 /// object. For a model that declares one of them, a reply that opens like a call is held back
 /// until it can be parsed, so raw call text is never streamed as prose.
 pub fn marker_start_as(content: &str, preferred: Option<&str>) -> Option<usize> {
-    if let Some(i) = marker_start(content) {
-        return Some(i);
-    }
-    let t = content.trim_start();
-    let opens_like_a_call = match preferred.map(str::trim) {
-        Some("pythonic") => t.starts_with('['),
-        Some("llama3_json") | Some("inkling") => t.starts_with('{'),
-        _ => false,
-    };
-    opens_like_a_call.then(|| content.len() - t.len())
+    stream_marker(content, preferred, true).map(|(offset, _)| offset)
 }
 
-/// Byte offset where tool-call markup starts, or where a *possible* marker
-/// prefix begins at the end of the buffer (so streaming can hold it back).
+/// Byte offset of a tool marker or a trailing possible marker prefix.
 pub fn marker_start(content: &str) -> Option<usize> {
-    let mut best: Option<usize> = None;
-    for m in MARKERS {
-        if let Some(i) = content.find(m) {
-            best = Some(best.map_or(i, |b: usize| b.min(i)));
+    marker_start_as(content, None)
+}
+
+/// Inspect just the uncommitted suffix. Only consider bare calls at the start
+/// of the reply. The flag is true once the marker can no longer be ordinary text.
+pub(crate) fn stream_marker(s: &str, preferred: Option<&str>, at_start: bool) -> Option<(usize, bool)> {
+    if at_start {
+        let t = s.trim_start();
+        let lead = s.len() - t.len();
+        if !t.is_empty() {
+            match preferred.map(str::trim) {
+                Some("pythonic") if t.starts_with('[') => return Some((lead, true)),
+                Some("llama3_json" | "inkling") if t.starts_with('{') => return Some((lead, true)),
+                _ => {}
+            }
+            for opener in ["{\"name\"", "{ \"name\"", "```json\n{\"name\""] {
+                if t.starts_with(opener) {
+                    return Some((lead, true));
+                }
+                if opener.starts_with(t) {
+                    return Some((lead, false));
+                }
+            }
         }
     }
-    if best.is_some() {
-        return best;
-    }
-    // whole-content JSON call (Llama-3 style) or pythonic list at the start
-    let t = content.trim_start();
-    let lead = content.len() - t.len();
-    if t.starts_with("{\"name\"") || t.starts_with("{ \"name\"") || t.starts_with("```json\n{\"name\"") {
-        return Some(lead);
-    }
-    // partial marker at the very end (e.g. "<tool_ca")
-    for m in MARKERS {
-        for k in (1..m.len()).rev() {
-            if !m.is_char_boundary(k) {
-                continue;
+    for (offset, _) in s.match_indices(['<', '[', ']']) {
+        let tail = &s[offset..];
+        for marker in MARKERS {
+            if tail.starts_with(marker) {
+                return Some((offset, true));
             }
-            if content.ends_with(&m[..k]) {
-                return Some(content.len() - k);
+            if marker.starts_with(tail) {
+                return Some((offset, false));
             }
         }
     }
     None
 }
-
 /// Every format, in the order they are tried. The names are the values a model's
 /// `tool_call_format` may take.
 const PARSERS: &[(&str, ParserFn)] = &[

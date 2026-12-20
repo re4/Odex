@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Moon, PanelLeft, PanelRight, SquareTerminal, Sun } from 'lucide-react'
 import { afterReady, isRunning, useApp } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
@@ -10,11 +10,8 @@ import { ThreadHeader, ThreadView } from '@/views/ThreadView'
 import { HomeView, RecentThreads } from '@/views/HomeView'
 import { ServerRequests } from '@/views/ServerRequests'
 import { Onboarding } from '@/views/Onboarding'
-import { SettingsView } from '@/views/settings/SettingsView'
-import { SidePanel } from '@/panels/SidePanel'
 import { DetachedReview } from '@/panels/ReviewPanel'
 import { openReview } from '@/panels/gitShared'
-import { BottomPanel } from '@/panels/BottomPanel'
 import { CommandPalette } from '@/views/CommandPalette'
 import { ContextView } from '@/views/ContextView'
 import { ActivityView } from '@/views/ActivityView'
@@ -28,6 +25,12 @@ import { DoctorHost } from '@/views/DoctorModal'
 import { UpdatePrompt } from '@/views/UpdatePrompt'
 import { handleDeepLink } from '@/lib/deeplinks'
 import { REMOTE_HOST } from '@/lib/remote'
+import '@/styles/sidepanel.css'
+
+// A chat-only session needn't load the terminal emulator or settings panels.
+const SettingsView = lazy(async () => ({ default: (await import('@/views/settings/SettingsView')).SettingsView }))
+const SidePanel = lazy(async () => ({ default: (await import('@/panels/SidePanel')).SidePanel }))
+const BottomPanel = lazy(async () => ({ default: (await import('@/panels/BottomPanel')).BottomPanel }))
 
 function applyTheme(): void {
   const s = useApp.getState().settings
@@ -362,6 +365,7 @@ export function App() {
     )
   }
   const showSide = ui.sidePanelOpen && (ui.view === 'thread' || ui.view === 'home')
+  const fullSide = ui.sidePanelLayout === 'full'
   return (
     <div className="app workspace">
       <TitleBar homeToolsRef={setHomeTools} />
@@ -401,7 +405,9 @@ export function App() {
           <div className={`center-split ${showSide && ui.sidePanelSwap && ui.sidePanelLayout !== 'full' ? 'swapped' : ''}`}>
             <div className={`center-main ${showSide && ui.sidePanelLayout === 'full' ? 'chat-hidden' : ''}`}>
               {ui.view === 'settings' ? (
-                <SettingsView />
+                <Suspense fallback={<span className="spinner" aria-label="Opening settings" />}>
+                  <SettingsView />
+                </Suspense>
               ) : ui.view === 'activity' ? (
                 <ActivityView />
               ) : ui.view === 'automations' ? (
@@ -421,14 +427,24 @@ export function App() {
                 {ui.sidePanelLayout !== 'full' && (
                   <ResizeHandle axis="x" invert={!ui.sidePanelSwap} value={ui.sidePanelWidth} min={300} max={Math.max(320, window.innerWidth - 420)} onChange={(v) => setUi({ sidePanelWidth: v })} label="Resize side panel" />
                 )}
-                <SidePanel width={ui.sidePanelWidth} full={ui.sidePanelLayout === 'full'} />
+                <aside
+                  aria-label="Side panel"
+                  className={`side-panel ${fullSide ? 'side-panel-full' : ''} ${ui.sidePanelSwap && !fullSide ? 'side-panel-left' : ''}`}
+                  style={fullSide ? undefined : { width: ui.sidePanelWidth }}
+                >
+                  <Suspense fallback={<span className="spinner" aria-label="Opening side panel" />}>
+                    <SidePanel width={ui.sidePanelWidth} full={fullSide} />
+                  </Suspense>
+                </aside>
               </>
             )}
           </div>
           {ui.bottomOpen && (
             <>
               <ResizeHandle axis="y" invert value={ui.bottomHeight} min={120} max={Math.max(140, window.innerHeight - 260)} onChange={(v) => setUi({ bottomHeight: v })} label="Resize bottom panel" />
-              <BottomPanel height={ui.bottomHeight} />
+              <Suspense fallback={<div aria-busy="true" style={{ height: ui.bottomHeight }} />}>
+                <BottomPanel height={ui.bottomHeight} />
+              </Suspense>
             </>
           )}
         </div>

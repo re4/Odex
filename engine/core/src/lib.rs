@@ -29,6 +29,7 @@ pub mod subagents;
 pub mod summarizer;
 pub mod swarm;
 pub mod thread;
+mod toolchain;
 pub mod toolexec;
 mod transfer;
 pub mod turn;

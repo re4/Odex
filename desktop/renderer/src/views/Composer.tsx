@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { AppWindow, ArrowUp, Atom, Boxes, ChartNoAxesColumnIncreasing, ChevronDown, Code2, FileText, Folder, GitBranch, ListChecks, MessageSquare, Monitor, Network, Package, Plug, Plus, ScrollText, ShieldCheck, Sparkles, Square, SquareSlash, X } from 'lucide-react'
 import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, PluginCommandInfo, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
 import { isRemote } from '@/lib/remote'
+import { Dictation } from './Dictation'
 import { isRunning, useApp, useRemovedServed, type Attachment } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
@@ -152,12 +153,14 @@ export function IdeChip({ threadId, cwd }: { threadId: string | null; cwd?: stri
   )
 }
 
-/** Ring showing how full the context window is. */
+/** Current context tokens and the model's full window, using the engine's latest count. */
 export function ContextRing({ threadId }: { threadId: string }) {
   const ctx = useApp((s) => s.threads[threadId]?.context)
   const setUi = useApp((s) => s.setUi)
   if (!ctx) return null
   const pct = Math.min(1, ctx.used / Math.max(1, ctx.window))
+  const percent = Math.round(pct * 100)
+  const counts = `${ctx.used.toLocaleString()} / ${ctx.window.toLocaleString()}`
   const ofBudget = ctx.used / Math.max(1, ctx.budget)
   const color = ofBudget >= ctx.compactAt ? 'var(--danger)' : ofBudget >= ctx.pruneAt ? 'var(--warning)' : 'var(--accent)'
   const r = 8
@@ -175,14 +178,21 @@ export function ContextRing({ threadId }: { threadId: string }) {
     ['Images', b.images],
   ]
   return (
-    <button className="ctx-ring" aria-label={`Context ${Math.round(pct * 100)}% used`} onClick={() => setUi({ contextViewOpen: true })} style={{ background: 'none', border: 'none', padding: 0 }}>
-      <svg width="22" height="22" viewBox="0 0 22 22">
+    <button
+      className="ctx-ring"
+      aria-label={`Context ${percent}% used, ${ctx.exact ? '' : 'estimated '}${counts} tokens`}
+      onClick={() => setUi({ contextViewOpen: true })}
+    >
+      <span className="ctx-count">
+        {ctx.exact ? '' : '≈'}{formatTokens(ctx.used)}<span className="ctx-limit"> / {formatTokens(ctx.window)}</span> tok
+      </span>
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
         <circle cx="11" cy="11" r={r} fill="none" stroke="var(--border-strong)" strokeWidth="2.5" />
         <circle cx="11" cy="11" r={r} fill="none" stroke={color} strokeWidth="2.5" strokeDasharray={`${c * pct} ${c}`} strokeLinecap="round" />
       </svg>
       <div className="ctx-tip" role="tooltip">
         <div style={{ fontWeight: 600, marginBottom: 4 }}>
-          Context {Math.round(pct * 100)}% · {formatTokens(ctx.used)} / {formatTokens(ctx.window)}
+          Context {percent}% · {counts}
           {ctx.exact ? '' : ' (est.)'}
         </div>
         {rows
@@ -288,6 +298,21 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   const perm: PermissionMode = thread?.permissionMode ?? homePerm
   const project = projects.find((p) => p.id === (thread ? thread.projectId : ui.newThreadProjectId))
   const ta = useRef<HTMLTextAreaElement>(null)
+  const [dictating, setDictating] = useState(false)
+  function insertSpeech(text: string) {
+    const field = ta.current
+    if (!field) return
+    const current = draftRef.current
+    const left = current.slice(0, field.selectionStart)
+    const right = current.slice(field.selectionEnd)
+    const before = left + (left && !/\s$/.test(left) ? ' ' : '') + text
+    setDraft(before + (right && !/^[\s.,!?]/.test(right) ? ' ' : '') + right)
+    requestAnimationFrame(() => {
+      if (ta.current !== field) return
+      field.focus()
+      field.setSelectionRange(before.length, before.length)
+    })
+  }
   const menuRef = useRef<HTMLDivElement>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   const [menuPlace, setMenuPlace] = useState<{ below: boolean; maxHeight: number } | null>(null)
@@ -769,7 +794,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
 
   const submitting = useRef(false)
   async function submit(invert = false) {
-    if (submitting.current) return
+    if (dictating || submitting.current) return
     submitting.current = true
     try {
       await submitOnce(invert)
@@ -1162,7 +1187,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
             }
           }}
         />
-        <div className="composer-bar">
+        <div className={dictating ? 'composer-bar dictating' : 'composer-bar'}>
           <button
             className="icon-btn"
             aria-label="Attach files"
@@ -1188,17 +1213,19 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
               <Network size={14} /><span>Swarm</span>
             </button>
           )}
-          <span className="spacer" />
-          {threadId && <ContextRing threadId={threadId} />}
-          {running && !canSend ? (
-            <button className="send-btn stop" aria-label="Stop" title="Stop (Esc)" onClick={() => threadId && void A.interrupt(threadId)}>
-              <Square size={12} fill="currentColor" />
-            </button>
-          ) : (
-            <button className="send-btn" aria-label={swarmSetup ? 'Start swarm from composer' : 'Send'} title={swarmSetup ? 'Start swarm' : running ? (settings?.followUpBehavior === 'steer' ? 'Steer (Enter) · Queue (Ctrl+Shift+Enter)' : 'Queue (Enter) · Steer (Ctrl+Shift+Enter)') : 'Send (Enter)'} disabled={!canSend} onClick={() => void submit()}>
-              <ArrowUp size={18} />
-            </button>
-          )}
+          <div className="composer-submit">
+            {threadId && !dictating && <ContextRing threadId={threadId} />}
+            {window.odex.platform === 'win32' && <Dictation key={threadId ?? 'home'} onActive={setDictating} onText={insertSpeech} />}
+            {running && (!canSend || dictating) ? (
+              <button className="send-btn stop" aria-label="Stop" title="Stop (Esc)" onClick={() => threadId && void A.interrupt(threadId)}>
+                <Square size={12} fill="currentColor" />
+              </button>
+            ) : dictating ? null : (
+              <button className="send-btn" aria-label={swarmSetup ? 'Start swarm from composer' : 'Send'} title={swarmSetup ? 'Start swarm' : running ? (settings?.followUpBehavior === 'steer' ? 'Steer (Enter) · Queue (Ctrl+Shift+Enter)' : 'Queue (Enter) · Steer (Ctrl+Shift+Enter)') : 'Send (Enter)'} disabled={!canSend} onClick={() => void submit()}>
+                <ArrowUp size={18} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
       <div className="composer-options">
