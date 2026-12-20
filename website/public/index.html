@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Odex — A desktop coding agent for models you host</title>
+  <meta name="description" content="Connect Odex to vLLM or an OpenAI-compatible endpoint. Plan a fix, edit files, and review the Git diff beside the conversation. Free and open source.">
+  <meta name="theme-color" content="#060711">
+  <link rel="canonical" href="https://getodex.app/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://getodex.app/">
+  <meta property="og:title" content="Odex — Your code. Your models.">
+  <meta property="og:description" content="An open-source desktop coding agent for models you host. See a real patch from prompt to review.">
+  <meta property="og:image" content="https://getodex.app/images/review.png">
+  <meta property="og:image:alt" content="Odex showing the conversation and two Git diffs for a bookshop checkout fix.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="odex.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="github" viewBox="0 0 24 24">
+      <path stroke="none" fill="currentColor" d="M12 .5a11.8 11.8 0 0 0-3.74 23c.6.11.82-.26.82-.58v-2.2c-3.34.72-4.04-1.42-4.04-1.42-.55-1.37-1.34-1.73-1.34-1.73-1.09-.74.08-.73.08-.73 1.21.09 1.84 1.23 1.84 1.23 1.07 1.81 2.81 1.29 3.5.98.11-.76.42-1.28.76-1.58-2.66-.3-5.46-1.32-5.46-5.88 0-1.3.47-2.36 1.23-3.2-.12-.3-.54-1.51.12-3.16 0 0 1.01-.32 3.3 1.22a11.52 11.52 0 0 1 6.02 0c2.29-1.54 3.3-1.22 3.3-1.22.66 1.65.24 2.86.12 3.16.77.84 1.23 1.9 1.23 3.2 0 4.57-2.81 5.58-5.48 5.87.43.37.81 1.1.81 2.21v3.25c0 .32.22.69.83.57A11.8 11.8 0 0 0 12 .5Z"/>
+    </symbol>
+    <symbol id="windows" viewBox="0 0 24 24">
+      <path stroke="none" fill="currentColor" d="M1.5 1.5h9.7v9.7H1.5zM12.8 1.5h9.7v9.7h-9.7zM1.5 12.8h9.7v9.7H1.5zM12.8 12.8h9.7v9.7h-9.7z"/>
+    </symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="get" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M5 4.6c0-1.5 1.5-2.3 2.8-1.6l13 7.4a1.86 1.86 0 0 1 0 3.2l-13 7.4C6.5 21.7 5 21 5 19.4Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M7.5 5v14m9-14v14"/></symbol>
+    <symbol id="right" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M14 4h6v6m-10 10H4v-6M20 4l-6 6m-4 4-6 6"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="m2 6 2 2 4-4m-6 13 2 2 4-4m4-9h10M12 17h10"/></symbol>
+    <symbol id="diff" viewBox="0 0 24 24"><path d="M4 3h16v18H4zM9 9h6m-3-3v6m-3 4h6"/></symbol>
+    <symbol id="network" viewBox="0 0 24 24"><path d="M9 2h6v5H9zM2 16h6v6H2zm14 0h6v6h-6zM12 7v4m-7 5v-5h14v5"/></symbol>
+    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 4v-.2A1.8 1.8 0 0 0 14.2 2H4a2 2 0 0 0-2 2v10.2A1.8 1.8 0 0 0 3.8 16H4"/></symbol>
+    <symbol id="done" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m3 5 7 7-7 7m10 0h8"/></symbol>
+  </svg>
+
+  <a class="skip" href="#overview">Skip to content</a>
+  <header class="header shell">
+    <a class="brand" href="#top" aria-label="Odex home"><img src="odex.svg" alt="" width="32" height="32">Odex</a>
+    <nav id="links" aria-label="Main">
+      <a href="#overview">Overview</a>
+      <a href="#swarm">Swarm Mode</a>
+      <a href="#setup">Setup</a>
+      <a href="{{repo}}#get-started">Docs <svg class="icon"><use href="#external"/></svg></a>
+    </nav>
+    <div class="actions">
+      <a class="github" href="{{repo}}" aria-label="GitHub repository"><svg class="icon"><use href="#github"/></svg></a>
+      <a class="button small" href="#download">Get Odex <svg class="icon"><use href="#get"/></svg></a>
+      <button class="menu icon-button" type="button" aria-controls="links" aria-label="Toggle navigation" aria-expanded="false">
+        <svg class="icon" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main id="overview">
+    <section class="hero" aria-labelledby="title">
+      <div class="sky" aria-hidden="true">
+        <div class="horizon"></div>
+        <canvas id="stars"></canvas>
+      </div>
+      <div class="intro">
+        <div class="orbit" aria-hidden="true">
+          <img src="images/orbit.webp" width="1720" height="432" alt="" fetchpriority="high">
+        </div>
+        <h1 id="title">Your code. <span>Your models.</span></h1>
+        <p>An open-source desktop coding agent. Plan changes, edit files,<br class="wide"> and review diffs with models you host.</p>
+        <div class="ctas">
+          <a class="button primary" href="{{installer}}"><svg class="icon"><use href="#windows"/></svg>Download for Windows</a>
+          <button class="button secondary" type="button" data-tour="0"><svg class="icon"><use href="#play"/></svg>Watch demo</button>
+        </div>
+        <div class="meta"><a href="{{repo}}/releases/tag/v{{version}}">v{{version}}</a><i></i>Windows x64<i></i><a href="{{repo}}/blob/main/LICENSE">Apache 2.0</a></div>
+      </div>
+
+      <figure class="showcase shell" id="showcase">
+        <button class="window" type="button" aria-label="Enlarge the Odex screenshot" aria-haspopup="dialog">
+          <img class="screen" src="images/review.png" width="2440" height="1520" fetchpriority="high" alt="Odex fixing the free shipping cutoff in shipping.py and adding a test beside the conversation.">
+          <span class="enlarge"><svg class="icon"><use href="#expand"/></svg></span>
+        </button>
+        <figcaption>
+          <div class="switcher" role="group" aria-label="Explore the Odex interface">
+            <button type="button" data-view="1" aria-pressed="false"><svg class="icon"><use href="#list"/></svg>Plan</button>
+            <button type="button" data-view="2" aria-pressed="true"><svg class="icon"><use href="#diff"/></svg>Review</button>
+            <button type="button" data-view="3" aria-pressed="false"><svg class="icon"><use href="#network"/></svg>Swarm</button>
+          </div>
+          <p id="caption" aria-live="polite">See each edit beside the conversation. Stage a change, revert it, or leave a comment on a line.</p>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section class="section split shell" id="swarm">
+      <div class="prose">
+        <div class="eyebrow"><svg class="icon"><use href="#network"/></svg> Swarm Mode <span>{{swarm}}</span></div>
+        <h2>One question.<br><span>Three agents.</span></h2>
+        <p>Why does a $5 coupon leave the order total unchanged? Ask one agent to trace checkout, another to read the cart, and a third to check the tests.</p>
+        <p>Give each worker its own model. The lead brings their findings back to your chat.</p>
+        <div class="inline-links">
+          <button class="text-link" type="button" data-tour="3">See the result <svg class="icon"><use href="#right"/></svg></button>
+          <a class="text-link subtle" href="{{repo}}/blob/main/docs/swarm.md">Swarm guide <svg class="icon"><use href="#external"/></svg></a>
+        </div>
+      </div>
+      <div class="flow" aria-label="Example Swarm reports" role="group">
+        <div class="lead">
+          <div class="core"><img src="odex.svg" width="46" height="46" alt=""></div>
+          <span>Team lead</span>
+        </div>
+        <div class="beams" aria-hidden="true">
+          <svg viewBox="0 0 137 216" preserveAspectRatio="none">
+            <defs>
+              <path id="branch" d="M0 108C71 108 57 16 121 16H137M0 108H137M0 108C71 108 57 200 121 200H137"/>
+            </defs>
+            <use href="#branch"/>
+            <use class="signal" href="#branch"/>
+          </svg>
+        </div>
+        <div class="workers">
+          <button type="button" aria-pressed="true" data-report="The coupon brings $52 down to $47. Below $50, checkout adds $5 for shipping.">
+            <svg class="icon" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18"/></svg>Checkout
+            <svg class="icon"><use href="#done"/></svg>
+          </button>
+          <button type="button" aria-pressed="false" data-report="The cart promises free shipping at $50. It never says the threshold applies after discounts.">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M4 3h16l2 7H2zm0 7v11h16V10M9 21v-6h6v6"/></svg>Storefront
+            <svg class="icon"><use href="#done"/></svg>
+          </button>
+          <button type="button" aria-pressed="false" data-report="The tests cover the $50 cutoff. A coupon that takes an order below it still needs a test.">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v7L4 19a1.5 1.5 0 0 0 1 2h14a1.5 1.5 0 0 0 1-2l-6-9V3m-7 12h10"/></svg>Tests
+            <svg class="icon"><use href="#done"/></svg>
+          </button>
+        </div>
+        <div class="report" aria-live="polite">
+          <strong>Checkout report</strong>
+          <p>The coupon brings $52 down to $47. Below $50, checkout adds $5 for shipping.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section split shell" id="setup">
+      <div class="prose">
+        <div class="eyebrow"><svg class="icon"><use href="#terminal"/></svg> Setup</div>
+        <h2>Connect your <span>model.</span></h2>
+        <p>Already running an OpenAI-compatible Chat Completions server? Enter its base URL in Odex, choose a model, and run Doctor to check tool calls.</p>
+        <p>For a new server, install vLLM on Linux or WSL2 and run the command for your model. Odex looks for it at <code>http://localhost:8000/v1</code>.</p>
+        <div class="inline-links">
+          <a class="text-link" href="{{repo}}/blob/main/docs/vllm-setup.md">vLLM setup guide <svg class="icon"><use href="#right"/></svg></a>
+          <a class="text-link subtle" href="{{repo}}/blob/main/docs/config.md">Configuration <svg class="icon"><use href="#external"/></svg></a>
+        </div>
+      </div>
+      <div class="terminal">
+        <div class="terminal-bar"><svg class="icon"><use href="#terminal"/></svg> Bash <span>vLLM</span>
+          <button type="button" id="copy" aria-label="Copy command"><svg class="icon"><use href="#copy-icon"/></svg><span aria-live="polite">Copy</span></button>
+        </div>
+        <div class="model-options" role="group" aria-label="Model command">
+          <button type="button" aria-pressed="true" data-model="qwen">Qwen3-Coder</button>
+          <button type="button" aria-pressed="false" data-model="gpt">gpt-oss</button>
+          <button type="button" aria-pressed="false" data-model="devstral">Devstral</button>
+        </div>
+        <pre tabindex="0" aria-label="Launch command"><code id="command"><b>vllm serve</b> <em>Qwen/Qwen3-Coder-30B-A3B-Instruct</em> \
+  --enable-auto-tool-choice \
+  --tool-call-parser qwen3_coder \
+  --max-model-len 131072 \
+  --enable-prefix-caching</code></pre>
+      </div>
+    </section>
+
+    <section class="section shell faq" id="faq">
+      <h2>Common questions</h2>
+      <div>
+        <details>
+          <summary>Is Odex free?</summary>
+          <p>Yes. Odex is open source under the <a href="{{repo}}/blob/main/LICENSE">Apache 2.0 license</a>. You supply the model server. Hardware and hosting costs depend on your setup.</p>
+        </details>
+        <details>
+          <summary>Where does my code go?</summary>
+          <p>Odex sends prompts and relevant project context to the model endpoints you configure. You can run a model locally. When you use a remote model, that server receives the context too. Check the endpoints for each <a href="{{repo}}/blob/main/docs/config.md#roles">model role</a> and any tools you connect.</p>
+        </details>
+        <details>
+          <summary>Can I use macOS or Linux?</summary>
+          <p>The prebuilt installer is for Windows x64. For Linux or macOS, follow the <a href="{{repo}}/blob/main/docs/development.md">source build instructions</a>. You can also run the Rust engine on its own from the terminal.</p>
+        </details>
+        <details>
+          <summary>How do I try Swarm Mode?</summary>
+          <p>Swarm Mode is in the <a href="{{repo}}/blob/main/docs/development.md">0.2.7 source build</a>. Open a project, choose Swarm beside Plan, or start a message with <code>/swarm</code>. Workers start read-only. If you allow edits, each editor gets a separate Git worktree. <a href="{{repo}}/blob/main/docs/swarm.md">Read the guide</a>.</p>
+        </details>
+        <details>
+          <summary>What am I seeing in the demo?</summary>
+          <p>These are screenshots of Odex 0.2.7 using a sample bookshop. The model replies are scripted. The code edits and Git diffs are real. <a href="{{repo}}#why-did-a-50-order-cost-55">Explore the example on GitHub</a>.</p>
+        </details>
+      </div>
+    </section>
+
+    <section class="download" id="download">
+      <img src="images/orbit.webp" width="1720" height="432" alt="" loading="lazy">
+      <h2>Get Odex</h2>
+      <p>Open a repository. Give your model its first task.</p>
+      <a class="button primary" href="{{installer}}"><svg class="icon"><use href="#windows"/></svg>Download for Windows</a>
+      <div class="meta">v{{version}}<i></i>Windows x64<i></i><a href="{{repo}}/releases">All releases <svg class="icon"><use href="#external"/></svg></a></div>
+      <a class="text-link subtle" href="{{repo}}/blob/main/docs/development.md">Build from source <svg class="icon"><use href="#right"/></svg></a>
+    </section>
+  </main>
+
+  <footer class="shell">
+    <a class="brand" href="#top"><img src="odex.svg" width="28" height="28" alt="">Odex</a>
+    <nav aria-label="More links">
+      <a href="{{repo}}">GitHub</a>
+      <a href="{{repo}}#get-started">Docs</a>
+      <a href="{{repo}}/releases">Releases</a>
+      <a href="{{repo}}/issues">Issues</a>
+      <a href="{{repo}}/blob/main/LICENSE">License</a>
+    </nav>
+  </footer>
+
+  <dialog id="tour" aria-labelledby="tour-title">
+    <div class="tour-body">
+      <div class="tour-bar">
+        <img alt="" width="21" height="21" src="odex.svg">
+        <span>Odex 0.2.7</span><span class="demo-note">Bookshop demo · Scripted replies</span>
+        <a class="icon-button" id="full" title="Open original screenshot" aria-label="Open original screenshot" href="images/review.png" target="_blank" rel="noopener"><svg class="icon"><use href="#expand"/></svg></a>
+        <button class="icon-button" id="dismiss" aria-label="Close demo" autofocus><svg class="icon"><use href="#close"/></svg></button>
+      </div>
+      <div class="film"><img id="shot" alt=""></div>
+      <div class="timeline" aria-hidden="true"><div></div></div>
+      <div class="tour-details">
+        <div aria-live="polite">
+          <h3 id="tour-title"></h3>
+          <p id="tour-copy"></p>
+        </div>
+        <div class="controls">
+          <button class="icon-button" id="prev" aria-label="Previous step"><svg class="icon"><use href="#right"/></svg></button>
+          <button class="icon-button" id="playback" aria-label="Pause demo"><svg class="icon"><use href="#pause"/></svg></button>
+          <button class="icon-button" id="next" aria-label="Next step"><svg class="icon"><use href="#right"/></svg></button>
+          <span id="counter"></span>
+        </div>
+      </div>
+    </div>
+  </dialog>
+</body>
+</html>
