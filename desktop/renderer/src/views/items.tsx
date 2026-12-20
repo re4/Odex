@@ -103,27 +103,56 @@ function FileChanges({ changes, status, error }: { changes: FileChange[]; status
   )
 }
 
+// Label only simple invocations. Keep pipelines, substitutions and compound
+// commands verbatim, and always show the exact command when expanded.
+function commandTitle(item: Extract<ThreadItem, { type: 'commandExecution' }>) {
+  if (item.sessionId || item.status === 'declined') return
+  const line = item.command.trim().replace(/^&\s+/, '')
+  if (/[;&|<>$\x60\r\n(){}]/.test(line)) return
+  const match = /^(?:'([^']+)'|"([^"]+)"|([^\s'"]+))(?:\s+(.*))?$/.exec(line)
+  if (!match) return
+  const exe = (match[1] || match[2] || match[3]).split(/[\\/]/).pop()?.toLowerCase().replace(/\.(exe|cmd)$/, '')
+  let args = match[4] || ''
+  let label: string
+  if (exe === 'py' || exe === 'python' || exe === 'python3') {
+    const version = exe === 'py' && /^-(?:V:)?(\d+(?:\.\d+)*)(?:\s+|$)/.exec(args)
+    label = version ? 'Python ' + version[1] : exe === 'python3' ? 'Python 3' : 'Python'
+    if (version) args = args.slice(version[0].length)
+  } else if (exe === 'node') {
+    label = 'Node.js'
+  } else if (exe && /^(cargo|npm|pnpm|bun|yarn|go|uv)$/.test(exe) && /^(run|build|test|check)(\s|$)/.test(args)) {
+    label = exe + ' ' + args
+    args = ''
+  } else return
+  const action = item.status === 'inProgress' ? 'Running' : 'Ran'
+  return action + ' ' + label + (args ? ' · ' + args : '')
+}
+
 function Command({ item }: { item: Extract<ThreadItem, { type: 'commandExecution' }> }) {
+  const title = commandTitle(item)
   const [open, setOpen] = useState(item.status === 'inProgress' || item.status === 'failed')
   useEffect(() => {
     if (item.status === 'failed') setOpen(true)
   }, [item.status])
   return (
     <div className="cell">
-      <div className="cell-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <button type="button" className="cell-head command-head" onClick={() => setOpen(!open)} aria-expanded={open}>
         {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         <Status status={item.status} />
         <Terminal size={13} className="subtle" />
-        <span className="cmd ellipsis grow" title={item.command}>
-          {item.command}
+        <span className={title ? 'ellipsis grow' : 'cmd ellipsis grow'} title={item.command}>
+          {title ?? item.command}
         </span>
         {item.sandboxed && <span className="badge" title="Ran inside the sandbox">sandbox</span>}
         {item.sessionId && <span className="badge accent">session {item.sessionId}</span>}
         {item.exitCode != null && <span className={`badge ${item.exitCode === 0 ? 'success' : 'danger'}`}>exit {item.exitCode}</span>}
-        {item.durationMs != null && <span className="xs subtle">{(item.durationMs / 1000).toFixed(1)}s</span>}
-      </div>
+        {item.durationMs != null && (
+          <span className="xs subtle">{item.durationMs < 1000 ? item.durationMs + ' ms' : (item.durationMs / 1000).toFixed(1) + 's'}</span>
+        )}
+      </button>
       {open && (
         <div className="cell-body">
+          {title && <pre className="raw-command">{item.command}</pre>}
           <pre>{item.output || (item.status === 'inProgress' ? '…' : '(no output)')}</pre>
           {item.outputRef && <div className="xs subtle" style={{ padding: '0 10px 6px' }}>full output: {item.outputRef}</div>}
         </div>

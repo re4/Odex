@@ -24,6 +24,7 @@ mod secrets;
 mod settings;
 mod shell;
 mod shortcuts;
+mod speech;
 mod terminals;
 mod tray;
 mod updater;
@@ -38,6 +39,8 @@ use tauri::{AppHandle, RunEvent};
 pub struct ThreadStatus {
     pub status: String,
     pub name: String,
+    pub subagent: bool,
+    pub attention: notify::Attention,
 }
 
 /// Everything the host keeps, shared by every module.

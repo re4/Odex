@@ -34,6 +34,36 @@ pub fn shell(windows: bool) -> ToolSpec {
     )
 }
 
+pub fn project_tools() -> ToolSpec {
+    spec(
+        "project_tools",
+        "Check project runtimes, package manager, versions and sandbox visibility without executing project code.",
+        json!({"type":"object","properties":{"workdir":{"type":"string"}}}),
+    )
+}
+
+pub fn run_task() -> ToolSpec {
+    spec(
+        "run_task",
+        "Run a project test, build, package script, Python or Node command. Pass literal args, no shell quoting. Uses the project manager or virtualenv. Specify runner in mixed projects.",
+        json!({
+            "type": "object",
+            "properties": {
+                "task": {"type":"string","enum":["test","build","script","python","node"]},
+                "runner": {"type":"string","enum":["cargo","npm","pnpm","yarn","bun","python","uv","go"]},
+                "script": {"type":"string","description":"Package script name for task=script."},
+                "args": {"type":"array","items":{"type":"string"}},
+                "workdir": {"type":"string"},
+                "timeout_ms": {"type":"integer"},
+                "escalated": {"type":"boolean"},
+                "justification": {"type":"string"}
+            },
+            "required": ["task"],
+            "additionalProperties": false
+        }),
+    )
+}
+
 pub fn exec_command() -> ToolSpec {
     spec(
         "exec_command",
@@ -402,6 +432,8 @@ pub fn builtin(profile: ToolProfile, windows: bool) -> Vec<ToolSpec> {
         ToolProfile::Minimal => vec![shell(windows), read_file(), edit_file(), update_plan()],
         ToolProfile::Extended => vec![
             shell(windows),
+            project_tools(),
+            run_task(),
             exec_command(),
             write_stdin(),
             apply_patch(),
@@ -452,7 +484,7 @@ mod tests {
         let names = |p| builtin(p, true).into_iter().map(|t| t.name).collect::<Vec<_>>();
         assert_eq!(names(ToolProfile::Minimal), vec!["shell", "read_file", "edit_file", "update_plan"]);
         assert_eq!(names(ToolProfile::Codex).len(), 6);
-        assert_eq!(names(ToolProfile::Extended).len(), 14);
+        assert_eq!(names(ToolProfile::Extended).len(), 16);
         // deterministic serialization
         let a = serde_json::to_string(
             &builtin(ToolProfile::Extended, true).iter().map(|t| t.to_wire()).collect::<Vec<_>>(),

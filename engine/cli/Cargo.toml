@@ -3,6 +3,8 @@ name = "odex-engine"
 description = "Odex engine binary: `app-server` (JSON-RPC over stdio), `exec` (headless), `doctor`, `generate-ts`"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 license.workspace = true
 
 [[bin]]

@@ -62,6 +62,7 @@ pub struct EngineInner {
     emitter: RwLock<Emitter>,
     pub policy: RwLock<odex_execpolicy::Policy>,
     pub sessions: Sessions,
+    pub(crate) toolchains: crate::toolchain::Cache,
     pub secrets: RwLock<BTreeMap<String, String>>,
     pub kill_switch: AtomicBool,
     pub subagents: crate::subagents::SubagentHub,
@@ -105,6 +106,7 @@ impl Engine {
             emitter: RwLock::new(Emitter::new(Arc::new(NullSink))),
             policy: RwLock::new(policy),
             sessions: Sessions::default(),
+            toolchains: Default::default(),
             secrets: RwLock::new(BTreeMap::new()),
             kill_switch: AtomicBool::new(false),
             subagents: Default::default(),
@@ -537,27 +539,15 @@ impl Engine {
         let t = rt.thread();
         let s = self.thread_settings(&t);
         let handle = self.main_model(&t).ok();
-        let (window, max_out, key, est, reasoning_history, profile) = match &handle {
-            Some(h) => (
-                h.context_window,
-                h.model.max_output_tokens,
-                Some(h.model.key.clone()),
-                self.registry.estimator(&h.model.key),
-                h.model.reasoning_history,
-                h.model.tool_profile,
-            ),
-            None => (
-                odex_llm::registry::FALLBACK_CONTEXT_WINDOW,
-                8192,
-                None,
-                Default::default(),
-                ReasoningHistory::CurrentTurn,
-                ToolProfile::Extended,
-            ),
+        let (est, reasoning_history, profile) = match &handle {
+            Some(h) => (self.registry.estimator(&h.model.key), h.model.reasoning_history, h.model.tool_profile),
+            None => (Default::default(), ReasoningHistory::CurrentTurn, ToolProfile::Extended),
         };
-        let budget = odex_context::Budget::new(window, max_out, &s.context);
-        let system = self.system_parts(&t, &s, TurnMode::Default);
+        let mut system = self.system_parts(&t, &s, TurnMode::Default);
         let tools = crate::toolexec::tool_specs(self, rt, &t, &s, handle.as_ref(), profile, TurnMode::Default);
+        if tools.iter().any(|spec| spec.name == "project_tools") {
+            system.extra.push_str(&crate::toolchain::prompt(self, &t, &s));
+        }
         let pinned = self.pinned(rt, &s);
         let inputs = PromptInputs {
             system: &system,
@@ -567,10 +557,26 @@ impl Engine {
             reasoning_history,
             current_turn: rt.turn_counter.load(std::sync::atomic::Ordering::SeqCst),
         };
-        let breakdown = ctx.breakdown(&inputs);
+        self.context_for_prompt(rt, ctx, &s, handle.as_ref(), &inputs).0
+    }
+
+    pub(crate) fn context_for_prompt(
+        &self,
+        rt: &ThreadRt,
+        ctx: &ContextState,
+        s: &Settings,
+        handle: Option<&ModelHandle>,
+        inputs: &PromptInputs,
+    ) -> (ContextStatus, u32) {
+        let window = handle.map_or(odex_llm::registry::FALLBACK_CONTEXT_WINDOW, |h| h.context_window);
+        let max_out = handle.map_or(8192, |h| h.model.max_output_tokens);
+        let budget = odex_context::Budget::new(window, max_out, &s.context);
+        let raw = ctx.raw_breakdown(inputs);
+        let raw_est = raw.total();
+        let breakdown = ctx.correct_breakdown(raw);
         let used = ctx.last_exact.unwrap_or_else(|| breakdown.total());
-        ContextStatus {
-            model: key,
+        let status = ContextStatus {
+            model: handle.map(|h| h.model.key.clone()),
             window,
             budget: budget.budget(),
             used,
@@ -581,8 +587,9 @@ impl Engine {
             breakdown,
             compactions: ctx.compactions.clone(),
             prunes: ctx.prunes,
-            lazy_tools: crate::extensions::mcp_lazy_for_thread(self, rt, &s, handle.as_ref()),
-        }
+            lazy_tools: crate::extensions::mcp_lazy_for_thread(self, rt, s, handle),
+        };
+        (status, raw_est)
     }
 
     pub async fn emit_context(&self, rt: &ThreadRt) {

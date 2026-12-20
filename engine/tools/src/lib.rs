@@ -41,7 +41,8 @@ pub fn clip(s: &str, n: usize) -> String {
 pub fn args_summary(tool: &str, args: &Value) -> String {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match tool {
-        "shell" | "exec_command" => clip(&s("command"), 160),
+        "shell" | "exec_command" | "run_task" => clip(&s("command"), 160),
+        "project_tools" => format!("Project tools {}", s("workdir")).trim_end().to_owned(),
         "read_file" => {
             let mut x = s("path");
             if let Some(o) = args.get("offset").and_then(|v| v.as_u64()) {

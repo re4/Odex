@@ -6,7 +6,7 @@ The [Tauri shell](../desktop/src-tauri) embeds the Rust engine and displays the 
 
 ## Desktop
 
-Install [stable Rust](https://rustup.rs) and Node.js 22.13 or later. CI uses Node.js 24. The packaged desktop app runs without Node.js.
+Install [stable Rust](https://rustup.rs) and Node.js 22.13 or later. The repository selects the stable Rust channel. Run `rustup update stable` to update an existing toolchain. CI uses Node.js 24. The packaged desktop app runs without Node.js.
 
 - On Windows, use the MSVC Rust toolchain and the Visual Studio C++ build tools. The app uses WebView2.
 - On Linux, install the webview and tray libraries. The Debian and Ubuntu package names are `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` and `libxdo-dev`. CI also installs `bubblewrap` for the sandbox.

@@ -197,7 +197,7 @@ match = ['regex:^lab/(code|chat)-\d+$', 'local-coder-*']
 | `reasoning_effort_map` | table: effort → table | preset values | For each effort level, JSON merged into the request body. Examples: `high = { reasoning_effort = "high" }` (gpt-oss), or `none = { chat_template_kwargs = { enable_thinking = false } }` (Qwen3, GLM). The levels listed here become the model's [thinking modes](#thinking-modes). |
 | `default_reasoning_effort` | effort | preset value | Effort used when the thread doesn't choose one. |
 | `thinking` | `"auto"` \| `"enable_thinking"` \| `"thinking"` \| `"reasoning_effort"` \| `"template_effort"` \| `"always"` \| `"none"` | `"auto"` | How this model's thinking is switched, for a model whose preset has it wrong or that has no preset. See [Thinking modes](#thinking-modes). |
-| `tool_profile` | `"codex"` \| `"extended"` \| `"minimal"` | `"extended"` | `codex`: core tools only (shell, exec sessions, `apply_patch`, `update_plan`, `view_image`). `extended`: core plus `read_file`, `list_dir`, `grep`, `glob`, `edit_file`, `write_file`, `read_output` and `recall`. `minimal`: shell, edit, read and plan, for small models. Models with a window ≤ 8,192 tokens always get the compact 7-tool set (D-014). |
+| `tool_profile` | `"codex"` \| `"extended"` \| `"minimal"` | `"extended"` | The `codex` profile includes shell, exec sessions, `apply_patch`, `update_plan` and `view_image`. The `extended` profile adds [project tools](#project-tools), `read_file`, `list_dir`, `grep`, `glob`, `edit_file`, `write_file`, `read_output` and `recall`. The `minimal` profile offers shell, edit, read and plan. Models with a window ≤ 8,192 tokens always get the compact 7-tool set (D-014). |
 | `reasoning_history` | `"drop"` \| `"current_turn"` \| `"all"` | `"current_turn"` | How much earlier reasoning is sent back. Interleaved-thinking models (Kimi-K2-Thinking, MiniMax-M2) need `all`. |
 | `coordinate_space` | `"pixels"` \| `"normalized_1000"` \| `"normalized_1"` | `"pixels"` | How a vision model expresses screen coordinates in computer use. Qwen-VL and GLM-V use `normalized_1000`. |
 | `structured_output` | `"auto"` \| `"json_schema"` \| `"guided_json"` \| `"none"` | `"auto"` | How compaction summaries, commit messages, reviews and auto-review verdicts are constrained. `auto` and `json_schema` send `response_format: {type: "json_schema"}`. `guided_json` is the legacy vLLM field, which v0.12 and later ignore **silently**; only use it for old servers. `none` sends no constraint and repairs JSON on the client. |
@@ -226,6 +226,20 @@ model = "Qwen/Qwen3-VL-30B-A3B-Instruct"
 capabilities = { tools = true, vision = true, parallel_tools = true, reasoning = false }
 coordinate_space = "normalized_1000"
 ```
+
+### Project tools
+
+With the default extended profile, Odex gives the model a short inventory of the project and tools on the host PATH. A Python launcher on Windows can be visible even when its interpreter is inaccessible. Ask Odex to check the project tools to see which executables are visible inside the sandbox. The `project_tools` check reads filenames and version metadata without executing the project's scripts. A successful command provides stronger evidence that its runtime works.
+
+`run_task` accepts `test`, `build`, `script`, `python` or `node` and a list of literal arguments. Set `workdir` to the folder containing the manifest. For example, to run a package script in a subfolder the model can send
+
+```json
+{"task":"script","script":"lint","workdir":"desktop","args":["src/file name.ts"]}
+```
+
+Odex prefers a local `.venv` for Python, recognizes uv projects, and checks `packageManager` before lockfiles for npm, pnpm, Yarn and Bun. It also recognizes Cargo and Go projects. If several projects share one directory, set `runner` explicitly. The model sees the available runners in `project_tools`.
+
+The resolved command goes through the same `shell` hooks, sandbox and approval rules as a typed command. Plan and review turns omit `run_task`. Click a command in the thread to see the exact invocation and its output. Odex caches runtime names and numeric versions in memory per working directory and execution environment. Calling `project_tools` refreshes the inventory.
 
 ### Thinking modes
 
@@ -528,13 +542,21 @@ The in-app browser and browser-use tools.
 | `generate` | bool | same as `enabled` | Have the `utility` model propose memories when a thread ends. Proposals wait for approval in Settings → Memories. |
 | `max_tokens` | integer | `1500` | Token cap for memories in the prompt. The smaller of this and `context.memories_max_tokens` applies. |
 
+## Windows dictation
+
+Select the microphone beside Send and allow microphone access. Speak for up to one minute, then select the check mark to insert the transcript at the cursor. Review the draft before sending. Press Escape or select the X to discard it.
+
+Odex passes the recording in memory to the [Windows desktop speech recognizer](https://learn.microsoft.com/en-us/dotnet/api/system.speech.recognition.dictationgrammar?view=netframework-4.8.1) on this PC. It uses an installed speech language matching the Windows interface language when available, otherwise the first installed recognizer. Audio stays on the PC and Odex does not save a recording. If the recognizer is missing, check **Windows Settings → Time & language → Speech**.
+
 ## `[notifications]`
 
-Overrides for the desktop app's notification settings. The app keeps its own preferences in `~/.odex/desktop.json` (Settings → General): turn-complete alerts (`background`, `always` or `never`), approval alerts, and keeping the computer awake while threads run. A key set here wins over the matching setting, so a profile or a hand-written config can pin it; Settings then shows the control as fixed and says which key set it. Keys that are not set change nothing. The values come from the effective config (user file, then the active profile), and are re-read when the engine starts and when the config is saved from the app.
+Open **Settings → General** to choose when Odex alerts you. Windows defaults to **Always** for new profiles. You can choose **When in background** or **Never** and control approval alerts separately. Select **Send test notification** on Windows to check delivery. Click a task alert to open its conversation.
+
+Odex announces completed replies, questions, proposed plans, and failed tasks. Interrupted turns and individual subagent completions stay quiet. The desktop saves preferences in `~/.odex/desktop.json`. A setting under `[notifications]` overrides the matching preference, and the control in Settings shows which key set it.
 
 | Key | Type | Description |
 |---|---|---|
-| `turn_complete` | bool | `false` turns turn-complete notifications off. `true` turns them on: "when in background", or "always" if that is what Settings says. |
+| `turn_complete` | bool | `false` disables completion alerts. `true` enables background alerts and keeps **Always** if selected. |
 | `approval_needed` | bool | Whether to notify when a thread waits for an approval. |
 | `keep_awake` | bool | Whether to keep the computer awake while threads run. |
 

@@ -138,6 +138,45 @@ async fn shell_runs_in_sandbox_and_streams_output() {
 }
 
 #[tokio::test]
+async fn project_tasks_show_actual_command_and_respect_denial() {
+    let h = harness(32768, "").await;
+    std::fs::write(h.work.path().join("package.json"), r#"{"packageManager":"pnpm@10.1.0"}"#).unwrap();
+    *h.sink.decide.lock().unwrap() = Box::new(|_| ApprovalDecision::Deny { feedback: Some("skip this".into()) });
+    h.server.push_all([
+        MockReply::tool("run_task", json!({"task":"test","args":["a b"],"escalated":true,"justification":"test"})),
+        MockReply::text("ok"),
+    ]);
+    let tid = h.thread(PermissionMode::Auto).await;
+    let turn = h.run(&tid, "test").await;
+    assert_eq!(turn.status, TurnStatus::Completed);
+    let approvals = h.sink.approvals.lock().unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert!(matches!(&approvals[0].approval, ApprovalKind::Exec { command, .. } if command == "pnpm run test 'a b'"));
+    let req = h.server.last_request().unwrap();
+    assert!(req.all_text().contains("skip this"));
+    assert!(req.all_text().contains("pnpm@10.1.0"));
+    assert!(h
+        .sink
+        .items()
+        .iter()
+        .any(|item| matches!(item, ThreadItem::CommandExecution { status: ItemStatus::Declined, .. })));
+}
+
+#[tokio::test]
+async fn project_tools_checks_sandbox_without_running_scripts() {
+    let h = harness(32768, "").await;
+    std::fs::write(h.work.path().join("uv.lock"), "").unwrap();
+    std::fs::write(h.work.path().join(".python-version"), "3.13").unwrap();
+    h.server.push_all([MockReply::tool("project_tools", json!({})), MockReply::text("ok")]);
+    let tid = h.thread(PermissionMode::Auto).await;
+    h.run(&tid, "inspect").await;
+    let last = h.server.last_request().unwrap();
+    let result = last.messages().iter().find(|m| m["role"] == "tool").unwrap()["content"].to_string();
+    assert!(result.contains("Sandbox PATH") && result.contains("python@3.13") && result.contains("uv"), "{result}");
+    assert!(h.sink.approvals.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn escalation_asks_and_deny_reaches_model() {
     let h = harness(32768, "").await;
     *h.sink.decide.lock().unwrap() = Box::new(|_| ApprovalDecision::Deny { feedback: Some("not now".into()) });
@@ -369,6 +408,8 @@ async fn plan_mode_is_read_only_and_proposes_plan() {
     // write tools are not even offered in plan mode
     let first = &h.server.requests()[0];
     assert!(!first.tool_names().contains(&"write_file".to_string()));
+    assert!(!first.tool_names().contains(&"run_task".to_string()));
+    assert!(first.tool_names().contains(&"project_tools".to_string()));
     assert!(h
         .sink
         .items()

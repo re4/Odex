@@ -52,6 +52,35 @@ async fn run(
 }
 
 #[tokio::test]
+#[ignore = "Manual loopback timing. Run in release mode with --ignored --nocapture"]
+async fn stream_replay_timing() {
+    // The mock streams eight characters per event with no model or artificial delay.
+    // Compare wall times on the same machine, never infer model tokens/s from this.
+    let (server, client, model) = setup(131072).await;
+    for chunks in [256, 2048, 8192] {
+        let text = "ab < cd ".repeat(chunks);
+        let mut timings = Vec::new();
+        for _ in 0..5 {
+            server.push(MockReply::text(&text));
+            let start = std::time::Instant::now();
+            let (response, events) = run(&client, &model, &req("replay")).await;
+            timings.push(start.elapsed());
+            assert_eq!(response.unwrap().content, text);
+            let streamed: String = events
+                .into_iter()
+                .filter_map(|ev| match ev {
+                    ChatEvent::ContentDelta(s) => Some(s),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(streamed, text);
+        }
+        timings.sort();
+        println!("{chunks} events, median of five: {:?}", timings[2]);
+    }
+}
+
+#[tokio::test]
 async fn streams_text_with_usage() {
     let (server, client, model) = setup(32768).await;
     server.push(MockReply::text("Hello from the mock server, streaming in chunks."));

@@ -22,6 +22,7 @@ regex.workspace = true
 once_cell.workspace = true
 rand.workspace = true
 uuid.workspace = true
+tempfile.workspace = true
 chrono.workspace = true
 base64.workspace = true
 async-trait.workspace = true
@@ -34,5 +35,4 @@ hf-tokenizer = ["dep:tokenizers"]
 
 [dev-dependencies]
 odex-mock-vllm.workspace = true
-tempfile.workspace = true
 pretty_assertions.workspace = true

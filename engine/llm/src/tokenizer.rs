@@ -50,19 +50,46 @@ mod hf {
 
     /// Texts shorter than this are cheap to encode again; longer ones are remembered.
     const CACHE_MIN_BYTES: usize = 256;
-    /// Remembered counts before the cache starts over.
+    /// Two bounded generations keep frequently reused prompts warm at capacity.
     const CACHE_MAX_ENTRIES: usize = 4096;
+
+    type Key = (usize, u64);
+
+    #[derive(Default)]
+    struct Counts {
+        recent: HashMap<Key, u32>,
+        previous: HashMap<Key, u32>,
+    }
+
+    impl Counts {
+        fn get(&mut self, key: Key) -> Option<u32> {
+            if let Some(&n) = self.recent.get(&key) {
+                return Some(n);
+            }
+            let n = self.previous.remove(&key)?;
+            self.insert(key, n);
+            Some(n)
+        }
+
+        fn insert(&mut self, key: Key, count: u32) {
+            if self.recent.len() >= CACHE_MAX_ENTRIES / 2 {
+                std::mem::swap(&mut self.recent, &mut self.previous);
+                self.recent.clear();
+            }
+            self.recent.insert(key, count);
+        }
+    }
 
     pub(super) struct Counter {
         tok: tokenizers::Tokenizer,
         /// (length, hash) of a text → its count. A thread's history is counted again before
         /// every model call, and nearly all of it is unchanged since the last time.
-        seen: Mutex<HashMap<(usize, u64), u32>>,
+        seen: Mutex<Counts>,
     }
 
     impl Counter {
         pub(super) fn new(tok: tokenizers::Tokenizer) -> Self {
-            Self { tok, seen: Mutex::new(HashMap::new()) }
+            Self { tok, seen: Mutex::default() }
         }
 
         fn encode(&self, text: &str) -> u32 {
@@ -82,17 +109,27 @@ mod hf {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             text.hash(&mut h);
             let key = (text.len(), h.finish());
-            if let Some(n) = self.seen.lock().unwrap().get(&key) {
-                return *n;
+            if let Some(n) = self.seen.lock().unwrap().get(key) {
+                return n;
             }
             let n = self.encode(text);
-            let mut seen = self.seen.lock().unwrap();
-            if seen.len() >= CACHE_MAX_ENTRIES {
-                seen.clear();
-            }
-            seen.insert(key, n);
+            self.seen.lock().unwrap().insert(key, n);
             n
         }
+    }
+
+    #[test]
+    fn hot_counts_survive_rotation_while_cold_counts_expire() {
+        let mut seen = Counts::default();
+        seen.insert((0, 0), 17);
+        for i in 1..CACHE_MAX_ENTRIES * 2 {
+            seen.insert((i, 0), 1);
+            if i % 100 == 0 {
+                assert_eq!(seen.get((0, 0)), Some(17));
+            }
+            assert!(seen.recent.len() + seen.previous.len() <= CACHE_MAX_ENTRIES);
+        }
+        assert_eq!(seen.get((1, 0)), None);
     }
 }
 

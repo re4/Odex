@@ -298,7 +298,11 @@ impl ContextState {
 
     /// Corrected breakdown (scaled so the total matches calibrated estimates).
     pub fn breakdown(&self, p: &PromptInputs) -> ContextBreakdown {
-        let raw = self.raw_breakdown(p);
+        self.correct_breakdown(self.raw_breakdown(p))
+    }
+
+    /// Apply calibration to an existing count without tokenizing the prompt again.
+    pub fn correct_breakdown(&self, raw: ContextBreakdown) -> ContextBreakdown {
         let c = self.correction;
         let scale = |x: u32| (x as f64 * c).round() as u32;
         ContextBreakdown {

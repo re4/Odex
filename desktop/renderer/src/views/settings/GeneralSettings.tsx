@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { RotateCcw } from 'lucide-react'
 import type { DesktopSettings, NotificationsToml } from '@shared/index'
 import { useApp } from '@/store/app'
+import { toast } from '@/lib/rpc'
 import { Toggle } from '@/components/ui'
 import { useEngineConfig } from '@/views/settings/ConfigSettings'
 
@@ -117,7 +118,7 @@ function NotificationRows({ s, set }: { s: DesktopSettings; set: (patch: Partial
   const turnShown = turn === false ? 'never' : turn === true && s.notifyTurnComplete === 'never' ? 'background' : s.notifyTurnComplete
   return (
     <>
-      <Row label="Notify when a turn completes" hint={turn == null ? undefined : from('turn_complete', turn)}>
+      <Row label="Notify when a reply or task is ready" hint={turn == null ? 'Includes questions, plans for review and failed tasks.' : from('turn_complete', turn)}>
         <Select
           label="Turn notifications"
           value={turnShown}
@@ -126,6 +127,13 @@ function NotificationRows({ s, set }: { s: DesktopSettings; set: (patch: Partial
           onChange={(v) => set({ notifyTurnComplete: v })}
         />
       </Row>
+      {window.odex.platform === 'win32' && (
+        <Row label="Windows notifications" hint="Click an alert to return to its conversation.">
+          <button className="btn btn-sm" onClick={() => void window.odex.testNotification().catch((e: Error) => toast(e.message, 'error'))}>
+            Send test notification
+          </button>
+        </Row>
+      )}
       <Row label="Notify when approval is needed" hint={fixed.approval_needed == null ? undefined : from('approval_needed', fixed.approval_needed)}>
         <Toggle checked={fixed.approval_needed ?? s.notifyApprovals} disabled={fixed.approval_needed != null} onChange={(v) => set({ notifyApprovals: v })} label="Approval notifications" />
       </Row>

@@ -118,14 +118,14 @@ impl EngineHost {
             let mut batch: Vec<(String, Value)> = Vec::new();
             while let Some(first) = rx.recv().await {
                 batch.push(first);
-                while batch.len() < 512 {
+                for _ in 1..512 {
                     match rx.try_recv() {
-                        Ok(m) => batch.push(m),
+                        Ok(m) => push_notification(&mut batch, m),
                         Err(_) => break,
                     }
                 }
                 let d = desktop();
-                let out: Vec<Value> =
+                let out: Vec<UiNotification> =
                     batch.drain(..).filter_map(|(method, params)| on_notification(&d, method, params)).collect();
                 d.hub.emit_many("odex:notification", &out);
             }
@@ -281,8 +281,38 @@ fn teardown(running: Arc<Running>, grace: Duration) {
 
 // ------------------------------------------------------------- notifications
 
+/// Combine only consecutive text already waiting in the queue. Never wait for
+/// another token, or move text across a lifecycle, retry or tool event.
+fn push_notification(batch: &mut Vec<(String, Value)>, next: (String, Value)) {
+    let (method, params) = &next;
+    if method == "item/delta" && matches!(params["delta"]["type"].as_str(), Some("agentMessage" | "reasoning")) {
+        if let Some((prev_method, prev)) = batch.last_mut() {
+            if prev_method == method
+                && ["threadId", "turnId", "itemId"].iter().all(|&k| params[k].is_string() && prev[k] == params[k])
+                && prev["delta"]["type"] == params["delta"]["type"]
+            {
+                if let (Some(Value::String(text)), Some(more)) =
+                    (prev["delta"].get_mut("text"), params["delta"]["text"].as_str())
+                {
+                    text.push_str(more);
+                    return;
+                }
+            }
+        }
+    }
+    batch.push(next);
+}
+
+// Move the original payload into the batch. Converting it to another JSON
+// value first would copy every string, including full tool outputs.
+#[derive(serde::Serialize)]
+struct UiNotification {
+    method: String,
+    params: Value,
+}
+
 /// Host-side effects of an engine notification. Returns what to forward to the UI.
-fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Value> {
+fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<UiNotification> {
     match method.as_str() {
         "openUrl" => {
             let source = params.get("source").and_then(Value::as_str).unwrap_or("");
@@ -310,7 +340,9 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Va
                 if archived {
                     threads.remove(&id);
                 } else {
-                    threads.insert(id, crate::ThreadStatus { status, name });
+                    let subagent = t["kind"] == "subagent";
+                    let attention = threads.remove(&id).map(|t| t.attention).unwrap_or_default();
+                    threads.insert(id, crate::ThreadStatus { status, name, subagent, attention });
                 }
                 drop(threads);
                 tray::schedule_refresh();
@@ -322,21 +354,31 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Va
                 tray::schedule_refresh();
             }
         }
+        "item/completed" => {
+            if let (Some(thread), Some(turn)) = (params["threadId"].as_str(), params["turnId"].as_str()) {
+                if let Some(t) = d.threads.lock().unwrap().get_mut(thread) {
+                    t.attention.observe(turn, &params["item"]);
+                }
+            }
+        }
         "turn/completed" => {
             tray::schedule_usage_refresh(2000);
             let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or("").to_string();
             let overrides = *d.notify.lock().unwrap();
             let pref = overrides.turn_complete_pref(&d.settings.str("notifyTurnComplete"));
             if pref == "always" || (pref == "background" && !windows::any_focused(d)) {
-                let failed = params.pointer("/turn/status").and_then(Value::as_str) == Some("failed");
-                let name = d
+                let id = params["turn"]["id"].as_str().unwrap_or("");
+                let status = params["turn"]["status"].as_str().unwrap_or("");
+                let alert = d
                     .threads
                     .lock()
                     .unwrap()
-                    .get(&thread_id)
-                    .map(|t| t.name.clone())
-                    .unwrap_or_else(|| "Thread".into());
-                notify::show(d, if failed { "Turn failed" } else { "Turn complete" }, &name, Some(thread_id));
+                    .get_mut(&thread_id)
+                    .filter(|t| !t.subagent)
+                    .and_then(|t| t.attention.finish(id, status).map(|title| (title, t.name.clone())));
+                if let Some((title, name)) = alert {
+                    notify::show(d, title, &name, Some(thread_id));
+                }
             }
         }
         // a reminder fell due, or the assistant has news: always shown, it is what the user asked for
@@ -351,7 +393,7 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Va
         }
         _ => {}
     }
-    Some(json!({ "method": method, "params": params }))
+    Some(UiNotification { method, params })
 }
 
 pub fn is_http(url: &str) -> bool {
@@ -494,7 +536,8 @@ async fn server_request(method: &str, params: Value) -> anyhow::Result<Value> {
         }
         "approval/request" => {
             let overrides = *d.notify.lock().unwrap();
-            if overrides.approvals(d.settings.bool("notifyApprovals")) && !windows::any_focused(&d) {
+            let always = overrides.turn_complete_pref(&d.settings.str("notifyTurnComplete")) == "always";
+            if overrides.approvals(d.settings.bool("notifyApprovals")) && (always || !windows::any_focused(&d)) {
                 let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or("").to_string();
                 let name = d
                     .threads
@@ -536,6 +579,28 @@ pub async fn toggle_kill_switch(d: &Arc<Desktop>, force: Option<bool>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_consecutive_text_for_the_same_item_is_combined() {
+        let mut batch = vec![];
+        let delta = |id: &str, kind: &str, text: &str| {
+            (
+                "item/delta".into(),
+                json!({
+                    "threadId":"t","turnId":"turn","itemId":id,"delta":{"type":kind,"text":text}
+                }),
+            )
+        };
+        push_notification(&mut batch, delta("1", "agentMessage", "a"));
+        push_notification(&mut batch, delta("1", "agentMessage", "🪐"));
+        push_notification(&mut batch, delta("2", "agentMessage", "b"));
+        push_notification(&mut batch, delta("2", "reasoning", "why"));
+        push_notification(&mut batch, ("item/completed".into(), json!({})));
+        push_notification(&mut batch, delta("2", "reasoning", "next"));
+        assert_eq!(batch.len(), 5);
+        assert_eq!(batch[0].1["delta"]["text"], "a🪐");
+        assert_eq!(batch[4].1["delta"]["text"], "next");
+    }
 
     #[test]
     fn config_notifications_override_the_desktop_settings() {

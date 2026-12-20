@@ -26,7 +26,6 @@ import { FilesPanel } from '@/panels/FilesPanel'
 import { BrowserPanel } from '@/panels/BrowserPanel'
 import { GitPanel } from '@/panels/GitPanel'
 import { TerminalPanel } from '@/panels/TerminalPanel'
-import '@/styles/sidepanel.css'
 
 const TABS: Array<{ id: SidePanelTab; label: string; icon: React.ReactNode }> = [
   { id: 'review', label: 'Review', icon: <ClipboardCheck size={13} /> },
@@ -120,7 +119,7 @@ export function SidePanel({ width, full }: { width?: number; full?: boolean }) {
   ]
 
   return (
-    <aside className={`side-panel ${full ? 'side-panel-full' : ''} ${ui.sidePanelSwap && !full ? 'side-panel-left' : ''}`} style={full ? undefined : { width }} aria-label="Side panel">
+    <>
       <div className="sp-header">
         <div
           className="tabs sp-tabs"
@@ -211,6 +210,6 @@ export function SidePanel({ width, full }: { width?: number; full?: boolean }) {
         {tab === 'terminal' && <TerminalPanel key={terminalKey} />}
       </div>
       {plusAnchor && <Menu anchor={plusAnchor} items={plusItems} onClose={() => setPlusAnchor(null)} minWidth={190} />}
-    </aside>
+    </>
   )
 }
