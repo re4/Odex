@@ -501,12 +501,12 @@ async fn approve_exec(
     escalated: bool,
     justification: Option<String>,
     item_id: &str,
-) -> Result<(bool, Option<String>, Option<String>), ToolOutcome> {
+) -> Result<(bool, Option<String>, Option<String>), Box<ToolOutcome>> {
     let s = &o.tctx.settings;
     let t = o.rt.thread();
     let eval = o.engine.exec_policy_eval(&t, command, shell_kind(s));
     if o.tctx.swarm.is_some() && t.permission_mode == PermissionMode::ReadOnly && !eval.known_safe {
-        return Err(o.err("This worker can only run read-only commands."));
+        return Err(Box::new(o.err("This worker can only run read-only commands.")));
     }
     let argv_list = eval.commands.clone().unwrap_or_default();
     // persisted "Always allow" rules count like a session approval (Auto mode only)
@@ -523,7 +523,7 @@ async fn approve_exec(
         policy: s.raw.approval_policy.unwrap_or_default(),
     });
     match plan {
-        ExecPlan::Refuse(msg) => Err(o.err(msg)),
+        ExecPlan::Refuse(msg) => Err(Box::new(o.err(msg))),
         ExecPlan::Run { sandbox } => Ok((sandbox, None, None)),
         ExecPlan::Ask { reason, unsandboxed_if_approved } => {
             let prefix = argv_list.first().map(|a| odex_execpolicy::approval_prefix(a)).unwrap_or_default();
@@ -551,7 +551,7 @@ async fn approve_exec(
                     Ok((sandboxed_after, None, None))
                 }
                 ApprovalDecision::Custom { command: c, feedback } => Ok((sandboxed_after, c, feedback)),
-                ApprovalDecision::Deny { feedback } => Err(ToolOutcome {
+                ApprovalDecision::Deny { feedback } => Err(Box::new(ToolOutcome {
                     text: format!(
                         "The user denied this command{}.{}",
                         if reason == "network" { " (it needs network access)" } else { "" },
@@ -559,13 +559,13 @@ async fn approve_exec(
                     ),
                     meta: o.meta(false),
                     ..Default::default()
-                }),
-                ApprovalDecision::Abort => Err(ToolOutcome {
+                })),
+                ApprovalDecision::Abort => Err(Box::new(ToolOutcome {
                     text: "The user stopped the turn.".into(),
                     meta: o.meta(false),
                     abort_turn: true,
                     ..Default::default()
-                }),
+                })),
             }
         }
     }
@@ -609,7 +609,7 @@ async fn shell(o: &Out<'_>) -> ToolOutcome {
                 o.engine.emitter().item_started(&o.rt.id, &o.tctx.turn_id, &item);
                 complete_item(o.engine, o.rt, &o.tctx.turn_id, item);
                 out.meta.exit_code = None;
-                return out;
+                return *out;
             }
         };
     let mut edited = replaced.is_some();
@@ -870,7 +870,7 @@ async fn exec_command(o: &Out<'_>) -> ToolOutcome {
     let item_id = format!("item_{}", o.call.id);
     let (sandboxed, replaced, _fb) = match approve_exec(o, &command, &workdir, false, None, &item_id).await {
         Ok(x) => x,
-        Err(out) => return out,
+        Err(out) => return *out,
     };
     let command = replaced.unwrap_or(command);
     let readonly = o.rt.thread().permission_mode == PermissionMode::ReadOnly;
@@ -982,18 +982,20 @@ async fn approve_writes(
     paths: &[PathBuf],
     changes: &[FileChange],
     item_id: &str,
-) -> Result<(), ToolOutcome> {
+) -> Result<(), Box<ToolOutcome>> {
     let t = o.rt.thread();
     if o.tctx.mode != TurnMode::Default {
-        return Err(o.err("this turn is read-only (planning/review mode); describe the change instead of making it"));
+        return Err(Box::new(
+            o.err("this turn is read-only (planning/review mode); describe the change instead of making it"),
+        ));
     }
     if o.tctx.swarm.is_some() {
         let Some(wt) = &t.worktree else {
-            return Err(o.err("This worker has no editing worktree."));
+            return Err(Box::new(o.err("This worker has no editing worktree.")));
         };
         let root = [PathBuf::from(&wt.path)];
         if paths.iter().any(|p| !approval::within_roots(p, &root)) {
-            return Err(o.err("Swarm file edits must stay inside the assigned worktree."));
+            return Err(Box::new(o.err("Swarm file edits must stay inside the assigned worktree.")));
         }
     }
     let roots = o.engine.writable_roots(&t, &o.tctx.settings);
@@ -1015,20 +1017,20 @@ async fn approve_writes(
             o.rt.session_allow.lock().unwrap().patch_outside_workspace = true;
             Ok(())
         }
-        ApprovalDecision::Deny { feedback } => Err(ToolOutcome {
+        ApprovalDecision::Deny { feedback } => Err(Box::new(ToolOutcome {
             text: format!(
                 "The user rejected this change.{}",
                 feedback.map(|f| format!(" Feedback: {f}")).unwrap_or_default()
             ),
             meta: o.meta(false),
             ..Default::default()
-        }),
-        ApprovalDecision::Abort => Err(ToolOutcome {
+        })),
+        ApprovalDecision::Abort => Err(Box::new(ToolOutcome {
             text: "The user stopped the turn.".into(),
             meta: o.meta(false),
             abort_turn: true,
             ..Default::default()
-        }),
+        })),
     }
 }
 
@@ -1067,7 +1069,7 @@ async fn apply_patch(o: &Out<'_>, patch_text: &str, dir: Option<PathBuf>) -> Too
             &o.tctx.turn_id,
             file_change_item(&item_id, changes, ItemStatus::Declined, Some(out.text.clone())),
         );
-        return out;
+        return *out;
     }
     match odex_apply_patch::apply(&patch, &cwd) {
         Ok(applied) => {
@@ -1133,7 +1135,7 @@ async fn edit_or_write(o: &Out<'_>) -> ToolOutcome {
             &o.tctx.turn_id,
             file_change_item(&item_id, vec![w.change.clone()], ItemStatus::Declined, Some(out.text.clone())),
         );
-        return out;
+        return *out;
     }
     if let Err(e) = odex_tools::edit::commit(&w) {
         complete_item(
@@ -1414,7 +1416,7 @@ async fn generate(o: &Out<'_>) -> ToolOutcome {
     };
     if let Err(out) = approve_writes(o, &[odex_tools::edit::resolve(&cwd, &planned)], &[change], &item_id).await {
         o.done_generic(false, &out.text);
-        return out;
+        return *out;
     }
     let fail = |msg: String| {
         o.done_generic(false, &msg);
