@@ -13,7 +13,6 @@ const fields = {
   repo,
   version,
   installer: `${repo}/releases/download/v${version}/${installer}`,
-  swarm: version.localeCompare('0.2.7', 'en', { numeric: true }) < 0 ? '0.2.7 preview' : 'Since 0.2.7',
 }
 
 await mkdir('dist', { recursive: true })
@@ -27,10 +26,6 @@ for (const file of ['index.html', '404.html']) {
   await writeFile(`dist/${file}`, html)
 }
 
-// Keep the site and the project README on the same high-resolution screenshots.
-for (const view of ['review', 'swarm']) {
-  await cp(`../docs/images/${view}-dark.png`, `dist/images/${view}.png`)
-}
 await cp('../desktop/renderer/src/assets/orbit-dark.webp', 'dist/images/orbit.webp')
 
 for (const family of ['geist', 'geist-mono']) {

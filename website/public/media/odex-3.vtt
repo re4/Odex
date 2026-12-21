@@ -1,0 +1,40 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:04.750
+In Starfall, a restart sends the player
+back to the gate. We want the last checkpoint.
+
+00:00:04.750 --> 00:00:08.150
+Open Goal and turn on Persistent mode.
+Choose three Swarm workers.
+
+00:00:08.150 --> 00:00:12.000
+Give the team one hour and 100,000 tokens.
+Select Start goal.
+
+00:00:12.000 --> 00:00:15.800
+The team inspects the project.
+The lead updates the spawn logic.
+
+00:00:15.800 --> 00:00:19.000
+Open the Swarm board to see the Explorer,
+Verifier and Reviewer finish their checks.
+
+00:00:19.000 --> 00:00:22.950
+Pause the goal. Open its saved checkpoint.
+The next step is to test both paths.
+
+00:00:22.950 --> 00:00:25.000
+Close and reopen Odex.
+
+00:00:25.000 --> 00:00:28.200
+The goal is still paused.
+Select Resume to continue the work.
+
+00:00:28.200 --> 00:00:31.000
+The lead adds a test for restarting
+from a saved position.
+
+00:00:31.000 --> 00:00:36.000
+Both tests pass. The diff shows the checkpoint
+fix and the test that protects it.

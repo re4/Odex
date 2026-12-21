@@ -35,35 +35,31 @@ document.addEventListener('focusin', event => {
   if (!event.target.closest('.header')) setMenu(false)
 })
 
-// The gallery and the guided demo share the same real desktop captures.
+// These screenshots come from the same Starfall project as the video.
+const screenImage = select('.screen')
 const steps = [
   {
-    file: 'home', focus: '59% 54%', title: 'Start with the bug',
-    copy: 'The bookshop offers free shipping from $50. A customer with exactly $50 in the cart still pays $5.',
-    alt: 'The bookshop project open in Odex with a prompt to fix the shipping cutoff.'
+    file: 'plan', title: 'Plan the fix',
+    caption: 'Check the proposed changes and tests before the first edit. Adjust the plan or approve it.',
+    alt: 'A three-step plan to restore player progress, with options to approve, edit or dismiss the plan.'
   },
   {
-    file: 'plan', focus: '39% 40%', title: 'Check the plan',
-    copy: 'The tests cover $49.99 and $50.01. Odex proposes a test for exactly $50 before changing the comparison.',
-    alt: 'A proposed plan to fix free shipping at exactly $50 with Approve and run, Edit plan, and Dismiss controls.',
-    caption: 'Look over the proposed files and tests. Edit the plan or approve it before Odex changes anything.'
+    file: 'goal', title: 'Set a persistent goal',
+    caption: 'Give the team an hour and 100,000 tokens to restore the player’s last checkpoint.',
+    alt: 'The Starfall goal editor in Odex. Persistent mode is on and three workers share the budget.'
   },
   {
-    file: 'review', focus: '79% 53%', title: 'Review the patch',
-    copy: 'One character fixes the cutoff. The new test checks that a subtotal of 5,000 cents ships for free.',
-    alt: select('.screen').alt,
-    caption: select('#caption').textContent
+    file: 'swarm', title: 'Follow the team',
+    caption: 'Open the Swarm board to see the assignments, inspect reports or visit a worker’s chat.',
+    alt: 'The Explorer, Verifier and Reviewer have finished their assignments in the Swarm board.'
   },
   {
-    file: 'swarm', focus: '39% 52%', title: 'Follow up with Swarm',
-    copy: 'A $5 coupon drops the order below $50. Three workers trace the code, cart, and tests. Shipping cancels out the discount.',
-    alt: 'Odex shows the reports from three workers alongside the total with and without the coupon.',
-    caption: 'Follow each worker in a separate thread. The lead collects the findings in your chat. Preview in 0.2.7.'
+    file: 'review', title: 'Review the patch',
+    caption: select('#caption').textContent, alt: screenImage.alt
   }
 ]
 
-let selected = 2
-const screenImage = select('.screen')
+let selected = Number(select('[data-view][aria-pressed="true"]').dataset.view)
 for (const button of document.querySelectorAll('[data-view]')) {
   button.addEventListener('click', () => {
     const index = Number(button.dataset.view)
@@ -78,107 +74,113 @@ for (const button of document.querySelectorAll('[data-view]')) {
   })
 }
 
+const goalScreen = select('#goal-screen')
+const goalSetup = goalScreen.alt
+for (const button of document.querySelectorAll('[data-goal]')) {
+  button.addEventListener('click', () => {
+    if (button.getAttribute('aria-pressed') === 'true') return
+    choose(button)
+    goalScreen.src = 'images/' + button.dataset.goal + '.png'
+    goalScreen.alt = button.dataset.goal === 'editor' ? goalSetup
+      : 'The paused goal records that the spawn logic is updated and the next task is to test both paths.'
+    reveal(goalScreen)
+  })
+}
+
 const tour = select('#tour')
 const shot = select('#shot')
-const playback = select('#playback')
-const timeline = select('.timeline div')
-const duration = 6200
-let current, elapsed, lastTime, frame, playing, zoom
-
-function play(active) {
-  cancelAnimationFrame(frame)
-  playing = active
-  playback.setAttribute('aria-label', active ? 'Pause demo' : 'Play demo')
-  playback.querySelector('use').setAttribute('href', active ? '#pause' : '#play')
-  if (active) {
-    lastTime = performance.now()
-    zoom?.play()
-    frame = requestAnimationFrame(tick)
-  } else {
-    zoom?.pause()
-  }
-}
-
-function tick(time) {
-  elapsed += Math.max(0, time - lastTime)
-  lastTime = time
-  if (elapsed >= duration) {
-    if (current < steps.length - 1) {
-      showStep(current + 1, true)
-    } else {
-      timeline.style.transform = 'scaleX(1)'
-      play(false)
-    }
-    return
-  }
-  timeline.style.transform = 'scaleX(' + ((current + elapsed / duration) / steps.length) + ')'
-  frame = requestAnimationFrame(tick)
-}
-
-function showStep(index, autoplay) {
+let current
+function showStep(index) {
   current = (index + steps.length) % steps.length
-  elapsed = 0
   const step = steps[current]
-  zoom?.cancel()
   shot.src = 'images/' + step.file + '.png'
   shot.alt = step.alt
   select('#full').href = shot.src
   select('#tour-title').textContent = step.title
-  select('#tour-copy').textContent = step.copy
+  select('#tour-copy').textContent = step.caption
   select('#counter').textContent = (current + 1) + ' / ' + steps.length
-  timeline.style.transform = 'scaleX(' + (current / steps.length) + ')'
-
-  if (!reduced.matches) {
-    shot.style.transformOrigin = step.focus
-    const scale = matchMedia('(max-width: 610px)').matches ? 2.05 : 1.22
-    zoom = shot.animate([
-      { transform: 'none', offset: 0 },
-      { transform: 'none', offset: .07 },
-      { transform: 'scale(' + scale + ')', offset: .7 },
-      { transform: 'scale(' + scale + ')' }
-    ], { duration, easing: 'ease-in-out', fill: 'forwards' })
-  } else {
-    zoom = null
-  }
-  play(autoplay)
 }
-
-function openTour(index, autoplay) {
+function openTour(index) {
+  showStep(index)
   tour.showModal()
-  showStep(index, autoplay && !reduced.matches)
-  // Wait until a visitor opens the tour before loading the remaining screens.
-  for (const step of steps) {
-    const img = new Image()
-    img.src = 'images/' + step.file + '.png'
+}
+select('.window').addEventListener('click', () => openTour(selected))
+for (const button of document.querySelectorAll('[data-shot]')) {
+  button.addEventListener('click', () => openTour(Number(button.dataset.shot)))
+}
+select('#prev').addEventListener('click', () => showStep(current - 1))
+select('#next').addEventListener('click', () => showStep(current + 1))
+tour.addEventListener('keydown', event => {
+  if (event.key === 'ArrowLeft') showStep(current - 1)
+  if (event.key === 'ArrowRight') showStep(current + 1)
+})
+
+// Leave playback, seeking, fullscreen and caption selection to the native player.
+const walkthrough = select('#walkthrough')
+const movie = walkthrough.querySelector('video')
+const chapters = [...walkthrough.querySelectorAll('[data-time]')]
+for (const dialog of [tour, walkthrough]) {
+  dialog.querySelector('.tour-bar button').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) dialog.close()
+  })
+}
+function activeChapter(button) {
+  for (const chapter of chapters) {
+    if (chapter === button) chapter.setAttribute('aria-current', 'true')
+    else chapter.removeAttribute('aria-current')
   }
 }
-for (const button of document.querySelectorAll('[data-tour]')) {
-  button.addEventListener('click', () => openTour(Number(button.dataset.tour), true))
+// Pages dev and some static hosts return the whole MP4 for a range request.
+// Use that response as a seekable media source. Range-capable hosts can stream.
+async function prepareMovie() {
+  if (location.protocol === 'file:') return
+  const source = movie.querySelector('source')
+  try {
+    const probe = await fetch(source.src, { headers: { Range: 'bytes=0-0' } })
+    if (probe.status === 200) movie.src = URL.createObjectURL(await probe.blob())
+  } catch {
+    // The native source and direct download still work if the probe fails.
+  }
 }
-select('.window').addEventListener('click', () => openTour(selected, false))
-select('#dismiss').addEventListener('click', () => tour.close())
-select('#prev').addEventListener('click', () => showStep(current - 1, playing))
-select('#next').addEventListener('click', () => showStep(current + 1, playing))
-playback.addEventListener('click', () => {
-  if (elapsed >= duration) showStep(0, true)
-  else play(!playing)
+let movieReady, startAt = 0
+async function playChapter(chapter) {
+  activeChapter(chapter)
+  startAt = Number(chapter.dataset.time)
+  if (!movieReady) {
+    walkthrough.setAttribute('aria-busy', 'true')
+    movieReady = prepareMovie().finally(() => walkthrough.removeAttribute('aria-busy'))
+  }
+  await movieReady
+  if (!walkthrough.open || document.hidden) return
+  if (movie.readyState) movie.currentTime = startAt
+  movie.play().catch(error => {
+    if (error.name === 'NotSupportedError') select('.movie-status').hidden = false
+  })
+}
+movie.addEventListener('loadedmetadata', () => { movie.currentTime = startAt })
+movie.addEventListener('timeupdate', () => {
+  const match = chapters.findLast(chapter => movie.currentTime >= Number(chapter.dataset.time))
+  if (match && !match.hasAttribute('aria-current')) activeChapter(match)
 })
-tour.addEventListener('keydown', event => {
-  if (event.key === 'ArrowLeft') showStep(current - 1, playing)
-  if (event.key === 'ArrowRight') showStep(current + 1, playing)
-})
-tour.addEventListener('click', event => {
-  if (event.target === tour) tour.close()
-})
-tour.addEventListener('close', () => {
-  play(false)
-  zoom?.cancel()
-})
+for (const target of [movie, movie.querySelector('source')]) {
+  target.addEventListener('error', () => { select('.movie-status').hidden = false })
+}
+for (const link of document.querySelectorAll('[data-movie]')) {
+  link.addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    if (!movie.poster) movie.poster = 'images/home.png'
+    walkthrough.showModal()
+    playChapter(chapters[Number(link.dataset.movie)])
+  })
+}
+for (const chapter of chapters) {
+  chapter.addEventListener('click', () => playChapter(chapter))
+}
+walkthrough.addEventListener('close', () => movie.pause())
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden && tour.open) play(false)
-})
-reduced.addEventListener('change', () => {
-  if (tour.open) showStep(current, false)
+  if (document.hidden && walkthrough.open) movie.pause()
 })
 
 // Worker report selection.

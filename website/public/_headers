@@ -1,10 +1,13 @@
 /*
-  Content-Security-Policy: default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; img-src 'self'; font-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'
+  Content-Security-Policy: default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; img-src 'self'; media-src 'self' blob:; font-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
 
 /images/*
+  Cache-Control: public, max-age=86400
+
+/media/*
   Cache-Control: public, max-age=86400
 
 /fonts/*
