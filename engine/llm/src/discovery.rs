@@ -110,6 +110,9 @@ pub async fn tokenize_messages(
     if let Some(t) = tools {
         body["tools"] = t.clone();
     }
+    if c.images.enabled() && messages.iter().any(|m| m.image_count() != 0) {
+        body = c.images.prepare(body, &tokio_util::sync::CancellationToken::new()).await?.0;
+    }
     tokenize_body(c, body).await
 }
 

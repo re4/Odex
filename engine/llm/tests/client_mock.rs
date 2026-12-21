@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use odex_config::{Presets, ResolvedModel, ResolvedProvider};
 use odex_llm::types::*;
 use odex_llm::{LlmClient, LlmError};
@@ -93,6 +94,66 @@ async fn streams_text_with_usage() {
     let body = server.last_request().unwrap().body;
     assert_eq!(body["stream_options"]["include_usage"], json!(true));
     assert_eq!(body["tool_choice"], json!("auto"));
+}
+
+fn screenshot(width: u32, minimum_bytes: usize) -> String {
+    let image = image::DynamicImage::new_rgb8(width, 64);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut bytes = png.into_inner();
+    bytes.resize(bytes.len().max(minimum_bytes), 0);
+    format!("data:image/png;base64,{}", STANDARD.encode(bytes))
+}
+
+#[tokio::test]
+async fn rogue_fits_saved_images_before_tokenization_and_chat() {
+    let (server, _, model) = setup(32768).await;
+    let p = ModelProviderToml { base_url: Some(server.url.clone()), ..Default::default() };
+    let client = LlmClient::new(ResolvedProvider::from_toml(odex_config::ROGUE_PROVIDER_ID, &p), None);
+    let mut r = req("Look at this");
+    let original = ContentPart::ImageUrl { url: screenshot(4096, 2 * 1024 * 1024 + 1) };
+    r.messages[0].content.push(original.clone());
+    r.messages.push(ChatMessage::user("Continue."));
+    // The mock's HTTP limit is 2 MiB for the entire body, including base64.
+    odex_llm::discovery::tokenize_messages(&client, "mock-coder", &r.messages, None).await.unwrap();
+    server.push(MockReply::text("I see it."));
+    assert_eq!(run(&client, &model, &r).await.0.unwrap().retries, 0);
+    let body = server.last_request().unwrap().body;
+    let url = body["messages"][0]["content"][1]["image_url"]["url"].as_str().unwrap();
+    let bytes = STANDARD.decode(url.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+    assert!(bytes.len() <= 2 * 1024 * 1024);
+    let image = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((image.width(), image.height()), (2048, 32));
+    assert_eq!(r.messages[0].content[1], original);
+}
+
+#[tokio::test]
+async fn custom_endpoint_keeps_original_until_a_specific_image_error_then_learns_the_limit() {
+    let (server, client, model) = setup(32768).await;
+    let mut r = req("Look at this");
+    let original = screenshot(4096, 0);
+    r.messages[0].content.push(ContentPart::ImageUrl { url: original.clone() });
+    server.push(MockReply::error(400, "Each image must be between 1 byte and 2 MiB."));
+    server.push(MockReply::text("ok"));
+    server.push(MockReply::text("ok again"));
+    assert_eq!(run(&client, &model, &r).await.0.unwrap().retries, 1);
+    assert_eq!(run(&client, &model, &r).await.0.unwrap().retries, 0);
+    let calls = server.requests();
+    assert_eq!(calls.len(), 3);
+    let url = |i: usize| &calls[i].body["messages"][0]["content"][1]["image_url"]["url"];
+    assert_eq!(url(0), &original);
+    assert_ne!(url(1), &original);
+    assert_eq!(url(1), url(2));
+}
+
+#[tokio::test]
+async fn image_error_does_not_replay_an_unchanged_request() {
+    let (server, client, model) = setup(32768).await;
+    let mut r = req("Look at this");
+    r.messages[0].content.push(ContentPart::ImageUrl { url: screenshot(32, 0) });
+    server.push(MockReply::error(400, "Each image must be between 1 byte and 2 MiB."));
+    assert!(matches!(run(&client, &model, &r).await.0, Err(LlmError::BadRequest(_))));
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[tokio::test]
