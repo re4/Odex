@@ -135,6 +135,10 @@ You are a careful pair programmer working in the user's project through tools.
 
 ## `[model_providers.<id>]`
 
+For hosted models, open **Settings → Models & Endpoints → Connect RogueIntelligence** in a local desktop window. Sign in on `rogueintelligence.lol` and approve the request on the same computer. Odex adds `rogue-account`, discovers the available models and encrypts a dedicated API key in its local secret store. Keep that provider ID for the managed account. You can add vLLM servers independently with **Add endpoint**.
+
+Choosing a Rogue model sends its prompt and relevant project context to RogueIntelligence and uses your account balance. **Disconnect** revokes this device’s key and removes its endpoint. To revoke a lost device, use [RogueIntelligence API keys](https://rogueintelligence.lol/keys) and match the **Odex Desktop** name shown in settings. Signing out of the browser alone leaves desktop access active.
+
 One Chat Completions endpoint, usually a vLLM server. You can configure several and use them at the same time, for example a coder model on one GPU box and a vision model on another. When none are configured, Odex uses a provider called `local` at `$ODEX_BASE_URL` (or `odex-engine --base-url`), else `http://localhost:8000/v1`. In that case onboarding runs in the app.
 
 Removing an endpoint in Settings → Models & Endpoints also removes what names it: its stored API key, `[models]` entries with that `provider`, its `hidden_models`, and `roles` (or `model`) that point at one of its models. A role that names a model no endpoint lists (after editing this file by hand, say) is shown as unavailable there. A `main` role that resolves to nothing, because its endpoint is gone, is passed over: the first configured or discovered model stands in, and that is the model the composer shows for a new thread. A thread that names such a model runs on that default too, and says so above its composer.
@@ -366,6 +370,8 @@ api_key_header = "X-API-Key"   # omit for Authorization: Bearer
 ```
 
 ## `[context]`
+
+Some gateways also limit the number of chat messages. Tool calls and results can reach that limit while the token meter still shows free space. Odex reads `max_chat_messages` from `/v1/models` when available. If a gateway first reports its limit in a rejected request, Odex retries the same step once with a local summary of older exchanges. It keeps the current request and recent tool calls with their results. The shorter context takes effect after a successful response. The conversation remains visible in the thread.
 
 Smart context engine settings, also editable in Settings → Context. Ratios are fractions: thresholds are fractions of the **budget**, which is `window − reserved output − margin` (D-013). Out-of-range values are clamped to the range shown.
 

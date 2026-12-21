@@ -60,7 +60,7 @@ test('MCP: sign in to an OAuth server, use it, sign out', async () => {
   // the browser: approve, and follow the redirect back to Odex
   const landed = await fetch(authUrl)
   expect(landed.url).toContain('/callback?code=')
-  expect(await landed.text()).toContain('Odex is connected')
+  expect(await landed.text()).toContain('Sign-in approved')
 
   // signed in: the server connects and lists its tool
   await expect(card.getByTestId('mcp-state')).toHaveText('Ready', { timeout: 30_000 })

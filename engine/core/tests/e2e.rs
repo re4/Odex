@@ -295,6 +295,81 @@ async fn newer_models_raw_tool_calls_execute() {
     }
 }
 
+async fn thread_with_many_messages(h: &Harness) -> String {
+    use odex_context::{EntryKind, HistoryEntry};
+    use odex_llm::ChatMessage;
+    let tid = h.thread(PermissionMode::Auto).await;
+    let rt = h.engine.thread(&tid).unwrap();
+    let mut ctx = rt.ctx.lock().await;
+    for i in 0..267 {
+        for (kind, msg) in [
+            (EntryKind::User, ChatMessage::user(format!("request {i}"))),
+            (EntryKind::Assistant, ChatMessage::assistant(format!("reply {i}"))),
+        ] {
+            ctx.push(HistoryEntry::new("old", i, kind, msg), &Default::default(), 2);
+        }
+    }
+    *rt.original_task.lock().unwrap() = Some("request 0".into());
+    tid
+}
+
+#[tokio::test]
+async fn advertised_and_legacy_message_limits_recover_in_the_same_turn() {
+    for advertised in [Some(128), None] {
+        let h =
+            harness_with(odex_mock_vllm::MockConfig { max_chat_messages: advertised, ..Default::default() }, "").await;
+        let tid = thread_with_many_messages(&h).await;
+        if advertised.is_none() {
+            h.server.push(MockReply::Error {
+                status: 400,
+                body: "Provide between 1 and 512 chat messages.".into(),
+                retry_after: None,
+            });
+        }
+        h.server.push(MockReply::text("completed once"));
+        let turn = h.run(&tid, "finish the task").await;
+        assert_eq!(turn.status, TurnStatus::Completed, "{:?}", turn.error);
+        let requests = h.server.requests();
+        assert_eq!(requests.len(), if advertised.is_some() { 1 } else { 2 });
+        if advertised.is_none() {
+            assert_eq!(requests[0].messages().len(), 536);
+        }
+        let last = requests.last().unwrap();
+        assert!(last.messages().len() <= advertised.unwrap_or(512) as usize);
+        assert!(last.all_text().contains("request 0"));
+        assert!(last.all_text().contains("reply 266"));
+        assert_eq!(last.all_text().matches("finish the task").count(), 1);
+        assert_eq!(last.messages().last().unwrap()["content"], "finish the task");
+        assert!(!last.all_text().contains("Continue."));
+        assert_eq!(h.sink.items().iter().filter(|i| matches!(i, ThreadItem::UserMessage { .. })).count(), 1);
+        let rt = h.engine.thread(&tid).unwrap();
+        assert_eq!(rt.ctx.lock().await.compactions.len(), 1);
+        let follow = h.run(&tid, "what changed?").await;
+        assert_eq!(follow.status, TurnStatus::Completed);
+        assert!(h.server.last_request().unwrap().messages().len() <= advertised.unwrap_or(512) as usize);
+    }
+}
+
+#[tokio::test]
+async fn repeated_message_limit_error_preserves_the_original_history() {
+    let h = harness(32768, "").await;
+    let tid = thread_with_many_messages(&h).await;
+    for limit in [512, 128] {
+        h.server.push(MockReply::Error {
+            status: 400,
+            body: format!("Provide between 1 and {limit} chat messages."),
+            retry_after: None,
+        });
+    }
+    let turn = h.run(&tid, "try once").await;
+    assert_eq!(turn.status, TurnStatus::Failed);
+    assert_eq!(h.server.request_count(), 2);
+    let rt = h.engine.thread(&tid).unwrap();
+    let ctx = rt.ctx.lock().await;
+    assert!(ctx.compactions.is_empty());
+    assert_eq!(ctx.entries.len(), 535);
+}
+
 #[tokio::test]
 async fn overflow_400_recovers_transparently() {
     // The server counts ~2x the tokens we estimate and the very first prompt is

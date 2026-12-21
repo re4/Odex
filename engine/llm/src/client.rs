@@ -45,6 +45,9 @@ impl LlmClient {
         let mut b = reqwest::Client::builder()
             .connect_timeout(provider.connect_timeout)
             .pool_idle_timeout(Duration::from_secs(90));
+        if provider.id == odex_config::ROGUE_PROVIDER_ID {
+            b = b.redirect(reqwest::redirect::Policy::none());
+        }
         if let Some(t) = provider.request_timeout {
             b = b.timeout(t);
         }

@@ -360,6 +360,78 @@ impl ContextState {
         group_starts(&self.entries).last().copied().unwrap_or(0)
     }
 
+    /// Reduce history for a gateway's separate message-count limit. A long run
+    /// of short tool calls can fit the token budget without ever triggering
+    /// token-based compaction. Keep whole groups and leave room for more calls.
+    /// This operates on a candidate so a limit too small for the current step
+    /// cannot damage the original history.
+    pub fn compact_for_message_limit(
+        &self,
+        p: &PromptInputs,
+        limit: usize,
+        turn_id: &str,
+    ) -> Option<(Self, Vec<ChatMessage>)> {
+        let mut groups = group_starts(&self.entries);
+        let last = *groups.last()?;
+        let user = self.entries.iter().rposition(|e| e.kind == EntryKind::User)?;
+        groups.push(self.entries.len());
+        // Reserve the system and summary messages, plus a quarter of the
+        // available slots so the next tool call rarely needs another summary.
+        let target = limit.saturating_sub(2).saturating_sub(limit / 4);
+        let mut remaining = self.entries.len();
+        let mut older = Vec::new();
+        let mut kept = Vec::new();
+        for pair in groups.windows(2) {
+            let start = pair[0];
+            let group = &self.entries[start..pair[1]];
+            let protected = start == last || group.iter().any(|e| e.pinned || (start >= user && e.is_user()));
+            if remaining > target && !protected {
+                older.extend_from_slice(group);
+                remaining -= group.len();
+            } else {
+                kept.extend_from_slice(group);
+            }
+        }
+        if older.is_empty() {
+            return None;
+        }
+        // Use the same local summary as the compactor's offline fallback. No
+        // extra provider call or tool execution is needed to restore a turn.
+        let number = self.summary.as_ref().map_or(1, |s| s.number + 1);
+        let mut data = summary::extractive(&older, self.summary.as_ref().map(|s| &s.data), &p.pinned.plan);
+        // Instructions still in the retained history must not appear a second
+        // time in the summary, especially the request we are about to retry.
+        let mut requirements = self.requirements.clone();
+        for entry in kept.iter().filter(|entry| entry.kind == EntryKind::User) {
+            let text = entry.text();
+            requirements.retain(|r| !text.trim().starts_with(r));
+        }
+        data.ensure_requirements(&requirements);
+        let mut next = Self {
+            entries: kept,
+            summary: Some(StoredSummary { number, data, llm: false }),
+            last_exact: None,
+            compactions: self.compactions.clone(),
+            prunes: self.prunes,
+            correction: self.correction,
+            requirements: self.requirements.clone(),
+        };
+        let messages = next.build_messages(p);
+        if messages.len() > limit {
+            return None;
+        }
+        next.compactions.push(CompactionRecord {
+            summary_number: number,
+            at: chrono::Utc::now().timestamp_millis(),
+            tokens_before: self.estimate(p),
+            tokens_after: next.estimate(p),
+            trigger: CompactionTrigger::Auto,
+            llm: false,
+            turn_id: Some(turn_id.to_owned()),
+        });
+        Some((next, messages))
+    }
+
     fn stub(e: &mut HistoryEntry, est: &TokenEstimator, why: &str) -> bool {
         if e.stubbed || e.pinned || e.kind != EntryKind::ToolResult {
             return false;

@@ -912,6 +912,21 @@ pub async fn provider_upsert(engine: &Engine, p: ProviderUpsertParams) -> EResul
     // endpoint that had this id.
     let user = engine.config.read().unwrap().user.clone();
     if !user.model_providers.contains_key(&p.id) {
+        // A working auto-detected local server otherwise disappears as soon as
+        // the first explicit provider is written. Preserve it alongside Rogue.
+        if p.id == odex_config::ROGUE_PROVIDER_ID && user.model_providers.is_empty() {
+            if let Some(local) = engine
+                .registry
+                .providers()
+                .into_iter()
+                .find(|v| v.id == odex_config::DEFAULT_PROVIDER_ID && (!v.models.is_empty() || v.has_api_key))
+            {
+                edits.push(ConfigEdit {
+                    key_path: format!("model_providers.{}", local.id),
+                    value: json!({"name":local.name, "base_url":local.base_url}),
+                });
+            }
+        }
         let hidden = live_hidden(&user);
         if hidden != user.hidden_models {
             edits.push(ConfigEdit { key_path: "hidden_models".into(), value: json!(hidden) });

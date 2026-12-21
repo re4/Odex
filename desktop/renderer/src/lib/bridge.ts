@@ -10,6 +10,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import type { DesktopSettings, UpdateState } from '@shared/desktop'
 
 type Listener<T> = (payload: T) => void
+export type RogueProfile = { email: string; keyName: string }
 
 interface Boot {
   platform: 'win32' | 'darwin' | 'linux'
@@ -149,6 +150,12 @@ const api = {
   secrets: {
     set: (key: string, value: string | null) => call<void>('secrets:set', key, value),
     has: (key: string) => call<boolean>('secrets:has', key),
+  },
+  rogue: {
+    account: () => call<RogueProfile | null>('rogue:account'),
+    connect: () => call<RogueProfile | null>('rogue:connect'),
+    cancel: () => call<void>('rogue:cancel'),
+    disconnect: () => call<void>('rogue:disconnect'),
   },
   terminals: {
     create: (opts: { threadId?: string | null; cwd?: string; shell?: string; cols?: number; rows?: number; title?: string; env?: Record<string, string> }) =>

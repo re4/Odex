@@ -28,7 +28,7 @@ test('every local destination, image, font and SVG reference exists', () => {
     assert.equal(ids.length, new Set(ids).size)
     for (const [, link] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
       if (link.startsWith('#')) assert(ids.includes(link.slice(1)), link)
-      else if (link.startsWith('https:')) assert(['github.com', 'getodex.app'].includes(new URL(link).hostname))
+      else if (link.startsWith('https:')) assert(['github.com', 'getodex.app', 'rogueintelligence.lol'].includes(new URL(link).hostname))
       else if (link !== '/') assert(files.includes(link.replace(/^\//, '')), link)
     }
   }
@@ -36,6 +36,12 @@ test('every local destination, image, font and SVG reference exists', () => {
   for (const [, step] of read('site.js').matchAll(/file: '(\w+)'/g)) {
     assert(files.includes('images/' + step + '.png'), step)
   }
+})
+
+test('setup offers browser sign-in and a separate local vLLM guide', () => {
+  assert(index.includes('href="https://rogueintelligence.lol/odex/connect"'))
+  assert(index.includes('docs/vllm-setup.md'))
+  assert(index.includes('http://localhost:8000/v1'))
 })
 
 test('both Windows buttons point at the same published installer', () => {

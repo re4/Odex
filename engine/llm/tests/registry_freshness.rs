@@ -42,6 +42,23 @@ fn keys(reg: &ModelRegistry) -> Vec<String> {
     reg.list().into_iter().map(|m| m.key).collect()
 }
 
+#[tokio::test]
+async fn linked_account_does_not_replace_an_existing_vllm_or_send_its_key_elsewhere() {
+    use odex_config::{ROGUE_API, ROGUE_PROVIDER_ID};
+    let local = serving("coder").await;
+    let other = serving("coder").await;
+    let reg = registry(&[(ROGUE_PROVIDER_ID, ROGUE_API)], None);
+    let key = secret_key_for_provider(ROGUE_PROVIDER_ID);
+    assert!(reg.set_secret(&key, Some("dedicated".into())));
+    assert!(reg.providers()[0].has_api_key);
+    reg.update_settings(settings(&[(ROGUE_PROVIDER_ID, &other.url), ("workstation", &local.url)], |_| {}));
+    assert!(!reg.client(ROGUE_PROVIDER_ID).unwrap().has_api_key());
+    reg.refresh().await;
+    assert_eq!(reg.default_main().as_deref(), Some("workstation:coder"));
+    assert_eq!(reg.resolve("coder").unwrap().model.provider_id, "workstation");
+    assert_eq!(reg.resolve("rogue-account:coder").unwrap().model.provider_id, ROGUE_PROVIDER_ID);
+}
+
 /// A Doctor run that found the model cannot call tools.
 fn doctor_found_no_tools(provider: &str, model: &str) -> DoctorReport {
     DoctorReport {

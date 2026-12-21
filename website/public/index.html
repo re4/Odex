@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Odex — A desktop coding agent for models you host</title>
-  <meta name="description" content="Connect Odex to vLLM or an OpenAI-compatible endpoint. Plan a fix, edit files, and review the Git diff beside the conversation. Free and open source.">
+  <title>Odex — A desktop coding agent for RogueIntelligence and vLLM</title>
+  <meta name="description" content="Sign in with RogueIntelligence or connect your own vLLM server. Plan a fix, edit files, and review the Git diff in Odex. Free and open source.">
   <meta name="theme-color" content="#060711">
   <link rel="canonical" href="https://getodex.app/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://getodex.app/">
   <meta property="og:title" content="Odex — Your code. Your models.">
-  <meta property="og:description" content="An open-source desktop coding agent for models you host. See a real patch from prompt to review.">
+  <meta property="og:description" content="Use RogueIntelligence and self-hosted models in one desktop coding agent. See a real patch from prompt to review.">
   <meta property="og:image" content="https://getodex.app/images/review.png">
   <meta property="og:image:alt" content="Odex showing the conversation and two Git diffs for a bookshop checkout fix.">
   <meta name="twitter:card" content="summary_large_image">
@@ -70,7 +70,7 @@
           <img src="images/orbit.webp" width="1720" height="432" alt="" fetchpriority="high">
         </div>
         <h1 id="title">Your code. <span>Your models.</span></h1>
-        <p>An open-source desktop coding agent. Plan changes, edit files,<br class="wide"> and review diffs with models you host.</p>
+        <p>Plan changes, edit files, and review diffs in one desktop app.<br class="wide"> Sign in with RogueIntelligence or use your own server.</p>
         <div class="ctas">
           <a class="button primary" href="{{installer}}"><svg class="icon"><use href="#windows"/></svg>Download for Windows</a>
           <button class="button secondary" type="button" data-tour="0"><svg class="icon"><use href="#play"/></svg>Watch demo</button>
@@ -144,8 +144,9 @@
       <div class="prose">
         <div class="eyebrow"><svg class="icon"><use href="#terminal"/></svg> Setup</div>
         <h2>Connect your <span>model.</span></h2>
-        <p>Already running an OpenAI-compatible Chat Completions server? Enter its base URL in Odex, choose a model, and run Doctor to check tool calls.</p>
-        <p>For a new server, install vLLM on Linux or WSL2 and run the command for your model. Odex looks for it at <code>http://localhost:8000/v1</code>.</p>
+        <p>In Odex, choose <strong>Connect RogueIntelligence</strong> and approve this device in your browser. Odex saves a key for you and lists your models.</p>
+        <p><a class="text-link" href="https://rogueintelligence.lol/odex/connect">Connect your account <svg class="icon"><use href="#right"/></svg></a></p>
+        <p>Running vLLM? Add your server in <strong>Models &amp; Endpoints</strong>. Odex checks <code>http://localhost:8000/v1</code> by default. You can keep both connections.</p>
         <div class="inline-links">
           <a class="text-link" href="{{repo}}/blob/main/docs/vllm-setup.md">vLLM setup guide <svg class="icon"><use href="#right"/></svg></a>
           <a class="text-link subtle" href="{{repo}}/blob/main/docs/config.md">Configuration <svg class="icon"><use href="#external"/></svg></a>
@@ -173,7 +174,7 @@
       <div>
         <details>
           <summary>Is Odex free?</summary>
-          <p>Yes. Odex is open source under the <a href="{{repo}}/blob/main/LICENSE">Apache 2.0 license</a>. You supply the model server. Hardware and hosting costs depend on your setup.</p>
+          <p>Yes. Odex is open source under the <a href="{{repo}}/blob/main/LICENSE">Apache 2.0 license</a>. RogueIntelligence charges for model usage at its <a href="https://rogueintelligence.lol/models">published rates</a>. You can also run your own server.</p>
         </details>
         <details>
           <summary>Where does my code go?</summary>

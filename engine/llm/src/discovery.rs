@@ -51,6 +51,11 @@ pub async fn list_models(c: &LlmClient) -> Result<Vec<DiscoveredModel>, LlmError
                     .or_else(|| m.get("context_window"))
                     .and_then(|x| x.as_u64())
                     .map(|x| x as u32),
+                max_chat_messages: m
+                    .get("max_chat_messages")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .filter(|&v| v > 0),
                 owned_by: m.get("owned_by").and_then(|x| x.as_str()).map(String::from),
                 root: m.get("root").and_then(|x| x.as_str()).map(String::from),
             })

@@ -19,6 +19,7 @@ mod paths;
 mod power;
 mod preview;
 mod remote;
+mod rogue;
 mod scheduler;
 mod secrets;
 mod settings;
