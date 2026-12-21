@@ -541,8 +541,8 @@ impl ContextState {
         }
         // 6. (aggressive) any remaining older tool output
         if aggressive && over(self) {
-            for i in 0..protect_from {
-                if Self::stub(&mut self.entries[i], est, "output pruned (emergency)") {
+            for entry in self.entries.iter_mut().take(protect_from) {
+                if Self::stub(entry, est, "output pruned (emergency)") {
                     rep.stubbed += 1;
                 }
             }

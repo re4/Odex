@@ -209,9 +209,9 @@ fn print_window(hwnd: HWND, w: i32, h: i32) -> Result<Raw> {
 
 /// A capture where every pixel has the same color (PrintWindow failure mode for some GPU apps).
 fn is_blank(raw: &Raw) -> bool {
-    let mut px = raw.bgra.chunks_exact(4);
-    let Some(first) = px.next() else { return true };
-    px.all(|p| p[..3] == first[..3])
+    let (pixels, _) = raw.bgra.as_chunks::<4>();
+    let Some((first, rest)) = pixels.split_first() else { return true };
+    rest.iter().all(|p| p[..3] == first[..3])
 }
 
 fn crop_raw(raw: &Raw, r: RECT) -> Raw {
@@ -235,8 +235,8 @@ fn encode(
 ) -> Result<Screenshot> {
     let (w, h) = (raw.width, raw.height);
     let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
-    for p in raw.bgra.chunks_exact(4) {
-        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
+    for &[b, g, r, _] in raw.bgra.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&[r, g, b]);
     }
     let img = RgbImage::from_raw(w, h, rgb).ok_or_else(|| Error::Other("bad capture buffer".into()))?;
     let (nw, nh) = fit_within(w, h, max_edge_px);
