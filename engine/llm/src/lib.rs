@@ -15,6 +15,7 @@ pub mod discovery;
 pub mod doctor;
 pub mod error;
 pub mod fallback;
+mod images;
 pub mod loopguard;
 pub mod registry;
 pub mod repair;

@@ -13,6 +13,7 @@ use odex_config::{ResolvedModel, ResolvedProvider};
 use odex_protocol::StructuredOutputMode;
 
 use crate::error::{extract_message, hint_for, parse_overflow, LlmError};
+use crate::images::ImagePolicy;
 use crate::stream::{Assembler, SseDecoder};
 use crate::types::{ChatEvent, ChatRequest, ChatResponse};
 
@@ -29,6 +30,7 @@ pub struct LlmClient {
     http: reqwest::Client,
     sem: Arc<Semaphore>,
     pub stats: Arc<EndpointStats>,
+    pub(crate) images: ImagePolicy,
     api_key: RwLock<Option<String>>,
     /// Counts changes of the key, so an answer can be matched to the key it was asked with.
     key_generation: AtomicU64,
@@ -55,6 +57,7 @@ impl LlmClient {
         let key = api_key.or_else(|| provider.api_key.clone());
         Self {
             sem: Arc::new(Semaphore::new(provider.max_concurrent_requests as usize)),
+            images: ImagePolicy::new(&provider),
             provider,
             http,
             stats: Arc::new(EndpointStats::default()),
@@ -250,13 +253,19 @@ impl LlmClient {
         cancel: &CancellationToken,
         on_event: &mut (dyn FnMut(ChatEvent) + Send),
     ) -> Result<ChatResponse, LlmError> {
-        let body = self.build_request(model, req, true);
+        let mut body = self.build_request(model, req, true);
+        let has_images = req.messages.iter().any(|m| m.image_count() != 0);
+        let mut prepared = has_images && self.images.enabled();
+        if prepared {
+            body = self.images.prepare(body, cancel).await?.0;
+        }
         // Any model may leak `<think>` tags; only reasoning models with thinking on
         // get early content held back to detect a prefilled thought.
         let strip_think = true;
         let hold = model.thinks_at(req.effort);
         let mut req_attempts = 0u32;
         let mut stream_attempts = 0u32;
+        let mut retries = 0u32;
         let started = Instant::now();
         loop {
             if cancel.is_cancelled() {
@@ -281,8 +290,20 @@ impl LlmClient {
             match res {
                 Attempt::Ok(mut r) => {
                     r.total_ms = started.elapsed().as_millis() as u64;
-                    r.retries = req_attempts + stream_attempts;
+                    r.retries = retries;
                     return Ok(r);
+                }
+                // A custom gateway URL can reveal Rogue's limits on the first 400.
+                // Only repeat an explicitly rejected request, and only if it changed.
+                Attempt::Fail(e) if has_images && !prepared && self.images.recognize(&e) => {
+                    self.stats.failures.fetch_add(1, Ordering::Relaxed);
+                    let (fitted, changed) = self.images.prepare(body, cancel).await?;
+                    if !changed {
+                        return Err(e);
+                    }
+                    body = fitted;
+                    prepared = true;
+                    retries += 1;
                 }
                 Attempt::Fail(e) => {
                     self.stats.failures.fetch_add(1, Ordering::Relaxed);
@@ -298,11 +319,12 @@ impl LlmClient {
                         (req_attempts, self.provider.request_max_retries)
                     };
                     if n > max {
-                        return Err(LlmError::Exhausted { attempts: req_attempts + stream_attempts, last: reason });
+                        return Err(LlmError::Exhausted { attempts: retries + 1, last: reason });
                     }
+                    retries += 1;
                     let delay = backoff(n, retry_after);
                     on_event(ChatEvent::Retrying {
-                        attempt: req_attempts + stream_attempts,
+                        attempt: retries,
                         reason: reason.clone(),
                         delay_ms: delay.as_millis() as u64,
                     });
