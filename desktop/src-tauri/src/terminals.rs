@@ -49,6 +49,8 @@ pub struct CreateOptions {
     pub env: Option<HashMap<String, String>>,
     /// Open local dev-server URLs printed by this terminal.
     pub detect_urls: Option<bool>,
+    /// Chat, project draft or home, including the remote host when applicable.
+    pub browser_scope: Option<String>,
     /// `term:run` only: the command line to type into the new terminal.
     pub command: Option<String>,
     /// Set by the host for a remote window: the ssh host to open the shell on (`cwd` is a
@@ -63,6 +65,7 @@ struct UrlScan {
 }
 
 pub struct Term {
+    scope: String,
     info: Mutex<TerminalInfo>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     input: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
@@ -190,9 +193,16 @@ impl Term {
                 buf.drain(..cut);
             }
         }
-        let d = desktop();
-        d.hub.emit("odex:terminal-data", &json!({ "id": self.id(), "data": data }));
+        self.emit("odex:terminal-data", &json!({ "id": self.id(), "data": data }));
         self.scan_urls(&data);
+    }
+
+    fn emit(&self, event: &str, payload: &Value) {
+        if let Some(d) = crate::try_desktop() {
+            for window in d.browser.windows_for_scope(&self.scope) {
+                d.hub.emit_to(&window, event, payload);
+            }
+        }
     }
 
     /// Feed output to the URL detector; new ports open in the in-app browser (setting permitting).
@@ -213,12 +223,8 @@ impl Term {
             if !u.seen.insert(port) {
                 continue;
             }
-            // the UI opens `openUrl` notifications with target inApp in the browser panel
             if d.settings.bool("openDevServerUrls") {
-                d.hub.emit(
-                    "odex:notification",
-                    &json!({ "method": "openUrl", "params": { "url": url, "target": "inApp", "source": "devServer" } }),
-                );
+                crate::browser::Browser::open_dev_url(&d, self.scope.clone(), url);
             }
         }
     }
@@ -285,6 +291,7 @@ impl Term {
 impl Terminals {
     /// Spawn a shell in a new pty. Output starts flowing after [`Term::start`].
     pub fn create(&self, opts: CreateOptions, default_shell: &str) -> anyhow::Result<(TerminalInfo, Arc<Term>)> {
+        let scope = opts.browser_scope.ok_or_else(|| anyhow::anyhow!("Missing terminal scope"))?;
         let id = format!("t{}", self.counter.fetch_add(1, Ordering::SeqCst) + 1);
         let cwd =
             opts.cwd.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| {
@@ -353,6 +360,7 @@ impl Terminals {
             exit_code: None,
         };
         let term = Arc::new(Term {
+            scope,
             info: Mutex::new(info.clone()),
             master: Mutex::new(Some(pair.master)),
             input: Mutex::new(Some(tx)),
@@ -376,26 +384,24 @@ impl Terminals {
                 info.running = false;
                 info.exit_code = Some(code);
             }
-            if let Some(d) = crate::try_desktop() {
-                d.hub.emit("odex:terminal-exit", &json!({ "id": waiter.id(), "exitCode": code }));
-            }
+            waiter.emit("odex:terminal-exit", &json!({ "id": waiter.id(), "exitCode": code }));
             waiter.release();
         });
         Ok((info, term))
     }
 
-    fn get(&self, id: &str) -> Option<Arc<Term>> {
-        self.terms.lock().unwrap().get(id).cloned()
+    fn get(&self, scope: &str, id: &str) -> Option<Arc<Term>> {
+        self.terms.lock().unwrap().get(id).filter(|t| t.scope == scope).cloned()
     }
 
-    pub fn write(&self, id: &str, data: &str) {
-        if let Some(t) = self.get(id) {
+    pub fn write(&self, scope: &str, id: &str, data: &str) {
+        if let Some(t) = self.get(scope, id) {
             t.write(data.as_bytes());
         }
     }
 
-    pub fn resize(&self, id: &str, cols: u16, rows: u16) {
-        let Some(t) = self.get(id) else { return };
+    pub fn resize(&self, scope: &str, id: &str, cols: u16, rows: u16) {
+        let Some(t) = self.get(scope, id) else { return };
         if cols == 0 || rows == 0 || !t.info.lock().unwrap().running {
             return;
         }
@@ -405,9 +411,16 @@ impl Terminals {
         }
     }
 
-    pub fn kill(&self, id: &str) {
-        if let Some(t) = self.terms.lock().unwrap().remove(id) {
+    pub fn kill(&self, scope: &str, id: &str) {
+        if let Some(t) = self.get(scope, id) {
+            self.terms.lock().unwrap().remove(id);
             t.kill();
+        }
+    }
+
+    pub fn kill_scope(&self, scope: &str) {
+        for t in self.list(scope) {
+            self.kill(scope, &t.id);
         }
     }
 
@@ -418,25 +431,21 @@ impl Terminals {
         }
     }
 
-    /// Terminals of a thread; `None` lists all of them, `Some(None)` the ones without a thread.
-    pub fn list(&self, thread_id: Option<Option<&str>>) -> Vec<TerminalInfo> {
+    pub fn list(&self, scope: &str) -> Vec<TerminalInfo> {
         let mut out: Vec<TerminalInfo> = self
             .terms
             .lock()
             .unwrap()
             .values()
+            .filter(|t| t.scope == scope)
             .map(|t| t.info.lock().unwrap().clone())
-            .filter(|i| match thread_id {
-                None => true,
-                Some(want) => i.thread_id.as_deref() == want,
-            })
             .collect();
         out.sort_by_key(|i| i.id[1..].parse::<u32>().unwrap_or(0));
         out
     }
 
-    pub fn buffer(&self, id: &str) -> String {
-        self.get(id).map(|t| t.buffer.lock().unwrap().clone()).unwrap_or_default()
+    pub fn buffer(&self, scope: &str, id: &str) -> String {
+        self.get(scope, id).map(|t| t.buffer.lock().unwrap().clone()).unwrap_or_default()
     }
 
     /// `terminal/read` for the agent's read_terminal tool.
@@ -444,10 +453,15 @@ impl Terminals {
         let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or("");
         let want = params.get("terminalId").and_then(Value::as_str);
         let lines = params.get("lines").and_then(Value::as_u64).filter(|n| *n > 0).unwrap_or(200) as usize;
-        let all: Vec<Arc<Term>> = self.terms.lock().unwrap().values().cloned().collect();
-        let mine: Vec<Arc<Term>> =
-            all.iter().filter(|t| t.info.lock().unwrap().thread_id.as_deref() == Some(thread_id)).cloned().collect();
-        let mut pool = if mine.is_empty() { all } else { mine };
+        let scope = crate::browser::thread_scope(thread_id);
+        let mut pool: Vec<Arc<Term>> = self
+            .terms
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|t| !thread_id.is_empty() && t.scope == scope)
+            .cloned()
+            .collect();
         pool.sort_by_key(|t| std::cmp::Reverse(t.last_active.load(Ordering::Relaxed)));
         let pick = match want {
             Some(id) => pool.iter().find(|t| t.id() == id).cloned(),
@@ -477,6 +491,40 @@ impl Terminals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_with_no_terminal_cannot_read_another_chat_even_by_id() {
+        let terms = Terminals::default();
+        let t = Term {
+            scope: "thread:one".into(),
+            info: Mutex::new(TerminalInfo {
+                id: "t1".into(),
+                thread_id: Some("one".into()),
+                title: "first".into(),
+                cwd: "project".into(),
+                shell: "shell".into(),
+                running: true,
+                exit_code: None,
+            }),
+            master: Mutex::new(None),
+            input: Mutex::new(None),
+            killer: Mutex::new(None),
+            reader: Mutex::new(None),
+            buffer: Mutex::new("chat one output".into()),
+            last_active: AtomicU64::new(1),
+            urls: None,
+        };
+        terms.terms.lock().unwrap().insert("t1".into(), Arc::new(t));
+        assert_eq!(terms.read_for_agent(&json!({"threadId":"one"}))["text"], "chat one output");
+        for args in [json!({"threadId":"two"}), json!({"threadId":"two","terminalId":"t1"}), json!({})] {
+            let result = terms.read_for_agent(&args);
+            assert_eq!(result["terminals"], json!([]));
+            assert!(result["terminalId"].is_null());
+        }
+        terms.kill("thread:two", "t1");
+        assert!(terms.buffer("thread:two", "t1").is_empty());
+        assert_eq!(terms.list("thread:one").len(), 1);
+    }
 
     #[test]
     fn finds_dev_server_urls() {

@@ -158,6 +158,9 @@ pub struct OpenUrlNotification {
     /// (the desktop honors its "open dev server URLs" setting for these).
     #[serde(default)]
     pub source: Option<String>,
+    // The chat that started the dev server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

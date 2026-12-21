@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import type { VirtualItem } from '@tanstack/react-virtual'
 import { create } from 'zustand'
 import type {
   AutomationRun,
@@ -25,6 +26,7 @@ import type {
   UpdateState,
 } from '@shared/index'
 import { call, toast } from '@/lib/rpc'
+import { REMOTE_HOST } from '@/lib/remote'
 
 export type { DesktopSettings }
 
@@ -55,7 +57,7 @@ export interface ThreadState {
   queued: UserInput[][]
   draft: string
   attachments: Attachment[]
-  scrollTop?: number
+  readingPosition?: { top: number; measurements: VirtualItem[] }
   /** Review-pane comments waiting to be sent. */
   pendingComments: import('@shared/index').ReviewComment[]
   diffStats?: DiffStats | null
@@ -119,7 +121,8 @@ const emptyHome: HomeDraft = {
 
 interface AppState {
   home: HomeDraft
-  patchHome: (patch: Partial<HomeDraft>) => void
+  homeDrafts: Map<string | null, HomeDraft>
+  patchHome: (patch: Partial<HomeDraft> | ((draft: HomeDraft) => Partial<HomeDraft>), projectId?: string | null) => void
   resetHome: () => void
   engine: { state: string; error?: string | null; init?: InitializeResponse | null }
   settings: DesktopSettings | null
@@ -304,7 +307,14 @@ export const useApp = create<AppState>((set, get) => ({
   update: null,
   ui: loadUi(),
   home: emptyHome,
-  patchHome: (patch) => set((s) => ({ home: { ...s.home, ...patch } })),
+  homeDrafts: new Map(),
+  patchHome: (patch, projectId = get().ui.newThreadProjectId) => set((s) => {
+    // Async file pickers and dictation may finish after the user switched projects.
+    const current = projectId === s.ui.newThreadProjectId
+    const draft = current ? s.home : s.homeDrafts.get(projectId) ?? emptyHome
+    const home = { ...draft, ...(typeof patch === 'function' ? patch(draft) : patch) }
+    return current ? { home } : { homeDrafts: new Map(s.homeDrafts).set(projectId, home) }
+  }),
   resetHome: () => set({ home: emptyHome }),
   fileToOpen: null,
   history: [],
@@ -314,9 +324,18 @@ export const useApp = create<AppState>((set, get) => ({
     const prev = get().ui
     const ui = { ...prev, ...patch }
     if (!ui.sidePanelOpen || ui.sidePanelTab !== 'swarm' || ui.swarmSetup?.threadId !== get().selectedThreadId) ui.swarmSetup = null
-    if (ui.newThreadProjectId !== prev.newThreadProjectId) get().patchHome({ branch: null, environment: null })
-    else if (ui.newThreadRunMode !== prev.newThreadRunMode) get().patchHome({ branch: null })
-    set({ ui })
+    if (ui.newThreadProjectId !== prev.newThreadProjectId) {
+      const s = get()
+      const drafts = new Map(s.homeDrafts)
+      if (s.home !== emptyHome) drafts.set(prev.newThreadProjectId, s.home)
+      const home = drafts.get(ui.newThreadProjectId) ?? emptyHome
+      drafts.delete(ui.newThreadProjectId)
+      if (!s.selectedThreadId) ui.swarmSetup = null
+      set({ ui, home, homeDrafts: drafts, fileToOpen: s.selectedThreadId ? s.fileToOpen : null })
+    } else {
+      if (ui.newThreadRunMode !== prev.newThreadRunMode) get().patchHome({ branch: null })
+      set({ ui })
+    }
     if (IS_POPOUT || IS_QUICKCHAT || ui.popout) return
     try {
       const { view: _v, paletteOpen: _p, contextViewOpen: _c, onboardingOpen: _o, popout: _w, swarmSetup: _swarm, ...persist } = ui
@@ -365,13 +384,13 @@ export const useApp = create<AppState>((set, get) => ({
       const h = [...history.slice(0, historyIndex + 1), id].slice(-100)
       set({ history: h, historyIndex: h.length - 1 })
     }
-    set({ selectedThreadId: id })
+    if (id !== get().selectedThreadId) set({ selectedThreadId: id, fileToOpen: null })
     get().setUi({ view: id ? 'thread' : 'home' })
     if (!id) return
     const ts = get().threads[id]
     if (!ts?.loaded) await get().loadThread(id)
     const t = get().threads[id]?.thread
-    if (t?.unread) {
+    if (get().selectedThreadId === id && t?.unread) {
       void call('thread/update', { threadId: id, unread: false }).catch(() => {})
     }
   },
@@ -382,6 +401,7 @@ export const useApp = create<AppState>((set, get) => ({
     if (cur) get().patchThread(id, { loading: true })
     try {
       const r = await call('thread/resume', { threadId: id })
+      if (cur && !get().threads[id]) return // deleted while opening
       const base = get().threads[id] ?? emptyThreadState(r.thread)
       set({
         threads: {
@@ -435,7 +455,15 @@ export const useApp = create<AppState>((set, get) => ({
       }
       case 'thread/deleted': {
         const { [p.threadId]: _gone, ...rest } = s.threads
-        set({ threads: rest, threadOrder: s.threadOrder.filter((x) => x !== p.threadId), selectedThreadId: s.selectedThreadId === p.threadId ? null : s.selectedThreadId })
+        const selected = s.selectedThreadId === p.threadId
+        const history = s.history.filter((x) => x !== p.threadId)
+        const historyIndex = s.history.slice(0, s.historyIndex + 1).filter((x) => x !== p.threadId).length - 1
+        set({
+          threads: rest, history, historyIndex, threadOrder: s.threadOrder.filter((x) => x !== p.threadId),
+          serverRequests: s.serverRequests.filter((r) => r.params?.threadId !== p.threadId),
+          ...(selected ? { selectedThreadId: null, fileToOpen: null } : {}),
+        })
+        if (selected && s.ui.view === 'thread') get().setUi({ view: 'home', findOpen: false })
         break
       }
       case 'turn/started': {
@@ -565,12 +593,20 @@ export async function afterReady(): Promise<void> {
 }
 
 /** Flatten a thread's turns into renderable rows. */
-export function threadItems(ts: ThreadState | undefined): Array<{ turn: Turn; item: ThreadItem }> {
-  if (!ts) return []
+export function threadItems(turns: ThreadTurn[] | undefined): Array<{ turn: Turn; item: ThreadItem }> {
   const out: Array<{ turn: Turn; item: ThreadItem }> = []
-  for (const turn of ts.turns) for (const item of turn.items) out.push({ turn, item })
+  for (const turn of turns ?? []) for (const item of turn.items) out.push({ turn, item })
   return out
 }
+
+// Shared by the native browser, terminals and renderer panels. A draft belongs
+// to its project until a chat exists. Remote hosts have their own namespace.
+export function sessionScope(s: AppState): string {
+  const local = s.selectedThreadId ? `thread:${s.selectedThreadId}` : s.ui.newThreadProjectId ? `project:${s.ui.newThreadProjectId}` : 'home'
+  return REMOTE_HOST === null ? local : `remote:${JSON.stringify(REMOTE_HOST)}:${local}`
+}
+
+export const browserScope = sessionScope
 
 export function selectedThread(): ThreadState | undefined {
   const s = useApp.getState()

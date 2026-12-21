@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { AlertTriangle, ChevronDown, ChevronUp, ExternalLink, GitBranch, MoreHorizontal, Pause, Pencil, Pin, Play, Target, X } from 'lucide-react'
-import type { Goal, Thread, ThreadItem } from '@shared/index'
+import { AlertTriangle, ArrowDown, ChevronDown, ChevronUp, ExternalLink, GitBranch, MoreHorizontal, Pin, X } from 'lucide-react'
+import type { Thread, ThreadItem } from '@shared/index'
+import { GoalRow } from '@/views/GoalControls'
 import { threadItems, useApp, useRemovedServed } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import { ItemView } from '@/views/items'
@@ -11,135 +12,10 @@ import { RemovedModelsBanner } from '@/views/RemovedModelsBanner'
 import { ProjectActions } from '@/views/ProjectActions'
 import { openReview } from '@/panels/gitShared'
 import { PrBadge } from '@/panels/PrBadge'
-import { Menu, Modal, ProjectFolder } from '@/components/ui'
+import { Menu, ProjectFolder } from '@/components/ui'
 import { threadMenu } from '@/views/Sidebar'
 import * as A from '@/lib/actions'
 import '@/styles/thread-nav.css'
-
-const GOAL_BADGE: Record<string, string> = { active: 'accent', paused: 'warning', done: 'success', blocked: 'danger', budgetExhausted: 'warning' }
-const GOAL_LABEL: Record<string, string> = { budgetExhausted: 'budget used up' }
-
-function goalElapsed(goal: Goal): number | null {
-  if (goal.status === 'active') return Math.max(0, Math.floor((Date.now() - goal.startedAt) / 1000))
-  if (goal.status === 'paused' && goal.pausedAt) return Math.max(0, Math.floor((goal.pausedAt - goal.startedAt) / 1000))
-  return null
-}
-
-function GoalRow({ threadId }: { threadId: string }) {
-  const goal = useApp((s) => s.threads[threadId]?.thread.goal)
-  const [editing, setEditing] = useState(false)
-  const [, tick] = useState(0)
-  const active = goal?.status === 'active'
-  useEffect(() => {
-    if (!active) return
-    const t = setInterval(() => tick((x) => x + 1), 1000)
-    return () => clearInterval(t)
-  }, [active])
-  if (!goal || goal.status === 'cleared') return null
-  const secs = goalElapsed(goal)
-  const run = (m: 'thread/goal/pause' | 'thread/goal/resume' | 'thread/goal/clear') => void call(m, { threadId }).catch((e: Error) => toast(e.message, 'error'))
-  const parts = [
-    secs != null ? `${A.formatDuration(secs)}${goal.timeBudgetSecs ? ` / ${A.formatDuration(goal.timeBudgetSecs)}` : ''}` : goal.timeBudgetSecs ? `${A.formatDuration(goal.timeBudgetSecs)} budget` : '',
-    `${goal.turns} ${goal.turns === 1 ? 'turn' : 'turns'}`,
-    `${A.formatTokenCount(goal.tokensUsed)}${goal.tokenBudget ? ` / ${A.formatTokenCount(goal.tokenBudget)}` : ''} tok`,
-  ].filter(Boolean)
-  return (
-    <div className={`goal-row ${goal.status}`} role="status" aria-label="Goal">
-      <Target size={14} color="var(--accent)" />
-      <span className="ellipsis grow" title={goal.lastUpdate ? `${goal.objective}\n\nLast update: ${goal.lastUpdate}` : goal.objective}>
-        <b>Goal:</b> {goal.objective}
-      </span>
-      <span className={`badge ${GOAL_BADGE[goal.status] ?? ''}`}>{GOAL_LABEL[goal.status] ?? goal.status}</span>
-      <span className="xs subtle" style={{ whiteSpace: 'nowrap' }}>
-        {parts.join(' · ')}
-      </span>
-      <span className="goal-actions">
-        {goal.status === 'active' && (
-          <button className="icon-btn sm" title="Pause goal (stops the turn; resume later)" aria-label="Pause goal" onClick={() => run('thread/goal/pause')}>
-            <Pause size={13} />
-          </button>
-        )}
-        {(goal.status === 'paused' || goal.status === 'blocked') && (
-          <button className="icon-btn sm" title="Resume goal" aria-label="Resume goal" onClick={() => run('thread/goal/resume')}>
-            <Play size={13} />
-          </button>
-        )}
-        <button className="icon-btn sm" title="Edit goal and budgets" aria-label="Edit goal" onClick={() => setEditing(true)}>
-          <Pencil size={13} />
-        </button>
-        <button className="icon-btn sm" title="Clear goal" aria-label="Clear goal" onClick={() => run('thread/goal/clear')}>
-          <X size={13} />
-        </button>
-      </span>
-      {editing && <GoalEditor threadId={threadId} goal={goal} onClose={() => setEditing(false)} />}
-    </div>
-  )
-}
-
-function GoalEditor({ threadId, goal, onClose }: { threadId: string; goal: Goal; onClose: () => void }) {
-  const [objective, setObjective] = useState(goal.objective)
-  const [time, setTime] = useState(goal.timeBudgetSecs ? A.formatDuration(goal.timeBudgetSecs) : '')
-  const [tokens, setTokens] = useState(goal.tokenBudget ? A.formatTokenCount(goal.tokenBudget) : '')
-  const [busy, setBusy] = useState(false)
-  const timeSecs = time.trim() ? A.parseDuration(time) : null
-  const tokenN = tokens.trim() ? A.parseTokenCount(tokens) : null
-  const timeBad = !!time.trim() && timeSecs === null
-  const tokensBad = !!tokens.trim() && tokenN === null
-  const reopens = goal.status === 'done' || goal.status === 'blocked' || goal.status === 'budgetExhausted'
-  const save = async () => {
-    if (!objective.trim() || timeBad || tokensBad) return
-    setBusy(true)
-    try {
-      await call('thread/goal/set', { threadId, objective: objective.trim(), timeBudgetSecs: timeSecs, tokenBudget: tokenN, edit: true })
-      onClose()
-    } catch (e) {
-      toast((e as Error).message, 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-  const secs = goalElapsed(goal)
-  return (
-    <Modal
-      title="Edit goal"
-      onClose={onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="btn btn-primary" disabled={busy || !objective.trim() || timeBad || tokensBad} onClick={() => void save()}>
-            {reopens ? 'Save and resume' : 'Save'}
-          </button>
-        </>
-      }
-    >
-      <div className="goal-form" onKeyDown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && void save()}>
-        <div className="field span2">
-          <label htmlFor="goal-objective">Objective</label>
-          <textarea id="goal-objective" className="textarea" style={{ minHeight: 80 }} value={objective} onChange={(e) => setObjective(e.target.value)} aria-label="Goal objective" />
-        </div>
-        <div className="field">
-          <label htmlFor="goal-time">Time budget</label>
-          <input id="goal-time" className="input" placeholder="none (e.g. 30m, 1h30m)" value={time} onChange={(e) => setTime(e.target.value)} aria-label="Time budget" aria-invalid={timeBad} />
-          {timeBad ? <span className="err">Use a duration like 30m, 1h30m or 90s</span> : <span className="hint">Paused time does not count.</span>}
-        </div>
-        <div className="field">
-          <label htmlFor="goal-tokens">Token budget</label>
-          <input id="goal-tokens" className="input" placeholder="none (e.g. 200k, 1.5m)" value={tokens} onChange={(e) => setTokens(e.target.value)} aria-label="Token budget" aria-invalid={tokensBad} />
-          {tokensBad ? <span className="err">Use a count like 200k or 1.5m</span> : <span className="hint">Total tokens across goal turns.</span>}
-        </div>
-        <div className="goal-progress span2">
-          <span>Status: {GOAL_LABEL[goal.status] ?? goal.status}</span>
-          {secs != null && <span>Elapsed: {A.formatDuration(secs)}</span>}
-          <span>Turns: {goal.turns}</span>
-          <span>Tokens used: {A.formatTokenCount(goal.tokensUsed)}</span>
-        </div>
-        {reopens && <div className="hint span2">Saving reopens the goal and the agent continues working on it.</div>}
-      </div>
-    </Modal>
-  )
-}
 
 /** Warn when the thread's model changed under it (engine check) or is not served right now. */
 function ModelWarning({ threadId }: { threadId: string }) {
@@ -435,29 +311,36 @@ export function ThreadHeader({ thread: t }: { thread: Thread }) {
 
 export function ThreadView({ inlineHeader = false }: { inlineHeader?: boolean }) {
   const id = useApp((s) => s.selectedThreadId)
-  const ts = useApp((s) => (id ? s.threads[id] : undefined))
+  return id ? <Conversation key={id} id={id} inlineHeader={inlineHeader} /> : null
+}
+
+function Conversation({ id, inlineHeader }: { id: string; inlineHeader: boolean }) {
+  const ts = useApp((s) => s.threads[id])
   const requests = useApp((s) => s.serverRequests)
   const ui = useApp((s) => s.ui)
   const setUi = useApp((s) => s.setUi)
-  const patchThread = useApp((s) => s.patchThread)
   const scrollRef = useRef<HTMLDivElement>(null)
-  const stick = useRef(true)
+  const innerRef = useRef<HTMLDivElement>(null)
+  const [saved] = useState(ts?.readingPosition)
+  const stick = useRef(!saved)
+  const [reading, setReading] = useState(!!saved)
+  const turns = ts?.turns
   const [find, setFind] = useState('')
   const [findIdx, setFindIdx] = useState(0)
 
   const rows = useMemo(() => {
     // a plan turn's final message is shown by its proposed-plan card instead
     const planTexts = new Set<string>()
-    for (const t of ts?.turns ?? []) for (const i of t.items) if (i.type === 'proposedPlan') planTexts.add(i.markdown.trim())
+    for (const t of turns ?? []) for (const i of t.items) if (i.type === 'proposedPlan') planTexts.add(i.markdown.trim())
     // a review turn's structured reply is shown by its review card instead
-    const reviewTurns = new Set((ts?.turns ?? []).filter((t) => t.mode === 'review' && t.items.some((i) => i.type === 'review')).map((t) => t.id))
-    const r = threadItems(ts).filter(({ item, turn }) => {
+    const reviewTurns = new Set((turns ?? []).filter((t) => t.mode === 'review' && t.items.some((i) => i.type === 'review')).map((t) => t.id))
+    const r = threadItems(turns).filter(({ item, turn }) => {
       if (item.type === 'agentMessage' && (!item.text.trim() || planTexts.has(item.text.trim()) || reviewTurns.has(turn.id))) return false
       if (item.type === 'reasoning' && !item.text.trim()) return false
       return true
     })
     return r
-  }, [ts])
+  }, [turns])
 
   const matches = useMemo(() => {
     if (!find) return [] as number[]
@@ -473,32 +356,96 @@ export function ThreadView({ inlineHeader = false }: { inlineHeader?: boolean })
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 80,
+    initialOffset: saved?.top ?? 0,
+    initialMeasurementsCache: saved?.measurements ?? [],
     overscan: 8,
     getItemKey: (i) => rows[i].item.id,
   })
 
-  // restore scroll per thread, else stick to bottom
+  // ResizeObserver fires for streaming text, late images, virtual row measurements
+  // and composer resizing. Never enqueue a jump that can outlive user input.
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (!el || !ts) return
-    if (ts.scrollTop != null) {
-      el.scrollTop = ts.scrollTop
-      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-    } else {
-      stick.current = true
-      requestAnimationFrame(() => virt.scrollToIndex(Math.max(0, rows.length - 1), { align: 'end' }))
+    const inner = innerRef.current
+    if (!el || !inner || !ts?.loaded) return
+    if (saved) el.scrollTop = saved.top
+    let previous = el.scrollTop
+    const follow = (value: boolean) => {
+      if (stick.current === value) return
+      stick.current = value
+      setReading(!value)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, ts?.loaded])
-
-  useEffect(() => {
-    if (stick.current && rows.length) {
-      requestAnimationFrame(() => {
-        const el = scrollRef.current
-        if (el) el.scrollTop = el.scrollHeight
+    const onResize = () => {
+      if (!el.clientHeight) return
+      if (el.scrollHeight <= el.clientHeight) follow(true)
+      if (stick.current) {
+        el.scrollTop = el.scrollHeight
+        previous = el.scrollTop
+      }
+    }
+    const onScroll = () => {
+      if (!el.clientHeight) return
+      const bottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 1
+      if (!bottom && el.scrollTop < previous) follow(false)
+      else if (bottom && el.scrollTop > previous) follow(true)
+      previous = el.scrollTop
+    }
+    const onWheel = (e: WheelEvent) => {
+      if (!e.deltaY || e.ctrlKey || e.shiftKey || e.defaultPrevented) return
+      // Let a scrollable tool result consume its wheel until it reaches an edge.
+      for (let n = e.target as HTMLElement | null; n && n !== el; n = n.parentElement) {
+        if (n.scrollHeight <= n.clientHeight || !/auto|scroll/.test(getComputedStyle(n).overflowY)) continue
+        if (e.deltaY < 0 ? n.scrollTop > 0 : n.scrollTop + n.clientHeight < n.scrollHeight - 1) return
+      }
+      virt.cancelScroll()
+      if (e.deltaY < 0 && el.scrollTop > 0) follow(false)
+      if (e.deltaY > 0 && el.scrollHeight - el.scrollTop - el.clientHeight <= 1) follow(true)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target !== el || e.defaultPrevented || e.shiftKey || e.altKey) return
+      // Native animated Home/End can be cancelled halfway through when a
+      // newly measured row above the viewport changes the scroll offset.
+      if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault()
+        virt.cancelScroll()
+        const end = e.key === 'End' || el.scrollHeight <= el.clientHeight
+        follow(end)
+        el.scrollTop = end ? el.scrollHeight : 0
+        previous = el.scrollTop
+        return
+      }
+      if (['PageUp', 'ArrowUp'].includes(e.key) && el.scrollTop > 0) {
+        virt.cancelScroll()
+        follow(false)
+      }
+    }
+    const resize = new ResizeObserver(onResize)
+    resize.observe(inner)
+    resize.observe(el)
+    el.addEventListener('wheel', onWheel, { passive: true })
+    el.addEventListener('scroll', onScroll)
+    el.addEventListener('keydown', onKey)
+    onResize()
+    return () => {
+      resize.disconnect()
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('keydown', onKey)
+      // No global store updates on every wheel tick. Retain measured heights so
+      // restoring a long, variable-height conversation lands on the same text.
+      if (!stick.current || saved) useApp.getState().patchThread(id, {
+        readingPosition: stick.current ? undefined : { top: previous, measurements: virt.takeSnapshot() },
       })
     }
-  }, [rows, ts?.turns])
+  }, [id, ts?.loaded, saved, virt])
+
+  const jumpToLatest = () => {
+    virt.cancelScroll()
+    stick.current = true
+    setReading(false)
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }
 
   // find: jump between matching rows and highlight the text
   useEffect(() => setFindIdx(0), [find])
@@ -513,12 +460,12 @@ export function ThreadView({ inlineHeader = false }: { inlineHeader?: boolean })
   }, [matches])
   const currentRow = matches.length ? matches[Math.min(findIdx, matches.length - 1)] : null
   useEffect(() => {
-    if (currentRow != null) {
+    if (ui.findOpen && currentRow != null) {
       stick.current = false
+      setReading(true)
       virt.scrollToIndex(currentRow, { align: 'center' })
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentRow])
+  }, [ui.findOpen, currentRow, virt])
   useEffect(() => {
     let raf2 = 0
     // paint after the virtualizer has rendered the target rows
@@ -554,16 +501,12 @@ export function ThreadView({ inlineHeader = false }: { inlineHeader?: boolean })
       <div
         className="thread-scroll"
         ref={scrollRef}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60
-          patchThread(id, { scrollTop: stick.current ? undefined : el.scrollTop })
-        }}
+        tabIndex={0}
         role="log"
         aria-live="polite"
         aria-label="Conversation"
       >
-        <div className="thread-inner">
+        <div className="thread-inner" ref={innerRef}>
           {!ts.loaded && <div className="empty"><span className="spinner" /> Loading…</div>}
           {ts.loaded && rows.length === 0 && <div className="empty">Send a message to start.</div>}
           <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
@@ -595,6 +538,11 @@ export function ThreadView({ inlineHeader = false }: { inlineHeader?: boolean })
         </div>
       </div>
       <div className="composer-area">
+        {reading && (
+          <button className="btn jump-latest" aria-label="Jump to latest" title="Jump to latest" onClick={jumpToLatest}>
+            <ArrowDown size={16} />
+          </button>
+        )}
         <div className="inner">
           <ModelWarning threadId={id} />
           <GoalRow threadId={id} />

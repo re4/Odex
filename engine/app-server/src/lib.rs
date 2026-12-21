@@ -159,7 +159,11 @@ pub async fn dispatch_with(
         m::TURN_INTERRUPT => {
             let ip: ThreadIdParams = params(p)?;
             let rt = engine.thread(&ip.thread_id)?;
-            odex_core::turn::interrupt(&rt);
+            if rt.thread().goal.is_some_and(|g| g.status == "active") {
+                api::goal_pause(engine, ip).await?;
+            } else {
+                odex_core::turn::interrupt(&rt);
+            }
             ok(EmptyResponse {})
         }
         m::REVIEW_START => ok(api::review_start(engine, params(p)?).await?),

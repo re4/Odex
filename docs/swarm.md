@@ -11,6 +11,18 @@ Use a swarm for work you can divide into independent tasks. The current chat bec
 
 The objective is text only. Include the relevant paths and constraints. Workers receive the objective, their assignment and a shared board with other assignments and report excerpts. They do not inherit the full chat transcript. Choose models that can receive this project information.
 
+## Use a team on a goal
+
+Open **Goal** beside **Plan**, choose 2–8 workers under **Swarm**, then select **Start goal**. This works with ordinary goals and with **Persistent mode**. Select the worker count beside the goal to open the team board.
+
+```text
+/goal --persistent --swarm=3 --tokens 200k Add save slots and verify that an interrupted save preserves the old game.
+```
+
+At each goal step, workers use the lead’s model to inspect the objective and latest progress in parallel. The first two look for relevant code and tests. A third reviews gaps. The lead receives the reports and makes the edits. Workers stay read-only even when the lead has Full access. They cannot delegate further.
+
+The time and token budgets cover the whole team. Parallel requests already in flight can finish after the budget runs out. Start with two workers on a small model server. Use `--swarm` for three, `--swarm=N` for a specific count or `--no-swarm` to switch the team off. If a previous editing swarm has changes to combine, finish that work or start a fresh chat first.
+
 ## Coordinate work
 
 - The task board shows the queue, active workers, reports and approvals. Choose **Open worker** to inspect a thread. Use **Team lead** to return.

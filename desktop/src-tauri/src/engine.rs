@@ -92,6 +92,16 @@ impl Default for EngineHost {
 }
 
 impl EngineHost {
+    pub fn full_access_running(&self, thread: &str) -> bool {
+        let running = self.running.read().unwrap().clone();
+        running.is_some_and(|r| {
+            !r.engine.kill_switch.load(Ordering::SeqCst)
+                && r.engine.loaded(thread).is_some_and(|rt| {
+                    rt.is_running() && rt.thread().permission_mode == odex_protocol::PermissionMode::FullAccess
+                })
+        })
+    }
+
     pub fn state(&self) -> &'static str {
         self.status.lock().unwrap().state
     }
@@ -321,6 +331,12 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Ui
                 return None;
             }
             let url = params.get("url").and_then(Value::as_str).unwrap_or("");
+            if params["target"] == "inApp" {
+                if let Some(thread) = params["threadId"].as_str().filter(|t| !t.is_empty() && is_http(url)) {
+                    crate::browser::Browser::open_dev_url(d, crate::browser::thread_scope(thread), url.to_string());
+                }
+                return None;
+            }
             if params.get("target").and_then(Value::as_str) == Some("external") && is_http(url) {
                 crate::shell::open_external(url);
             }
@@ -351,6 +367,9 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Ui
         "thread/deleted" | "thread/archived" => {
             if let Some(id) = params.get("threadId").and_then(Value::as_str) {
                 d.threads.lock().unwrap().remove(id);
+                if method == "thread/deleted" {
+                    d.terminals.kill_scope(&crate::browser::thread_scope(id));
+                }
                 tray::schedule_refresh();
             }
         }
@@ -479,7 +498,18 @@ pub struct ServerRequests {
 
 impl ServerRequests {
     async fn ask(&self, d: &Arc<Desktop>, method: &str, params: Value) -> anyhow::Result<Value> {
+        // Dropping the server request (Stop or a switch to Full access) must
+        // also retire the native entry and the approval cards in other windows.
+        struct PendingGuard<'a>(&'a ServerRequests, &'a Desktop, u64);
+        impl Drop for PendingGuard<'_> {
+            fn drop(&mut self) {
+                if self.0.pending.lock().unwrap().remove(&self.2).is_some() {
+                    self.1.hub.emit("odex:server-request-resolved", &self.2);
+                }
+            }
+        }
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let _guard = PendingGuard(self, d, id);
         let (tx, rx) = oneshot::channel();
         self.pending
             .lock()

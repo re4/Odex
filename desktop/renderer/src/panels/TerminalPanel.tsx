@@ -5,7 +5,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 import type { ExecSessionInfo } from '@shared/index'
-import { useApp } from '@/store/app'
+import { sessionScope, useApp } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import { basename } from '@/components/ui'
 import { threadEnvVars } from '@/lib/environments'
@@ -133,7 +133,7 @@ function useExecSessions(intervalMs: number): [ExecSessionInfo[], () => Promise<
 
 function BackgroundSessions({ sessions, reload, threadId }: { sessions: ExecSessionInfo[]; reload: () => Promise<void>; threadId: string | null }) {
   const threads = useApp((s) => s.threads)
-  const [all, setAll] = useState(!threadId)
+  const [all, setAll] = useState(false)
   const [, tick] = useState(0)
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 1000)
@@ -156,9 +156,9 @@ function BackgroundSessions({ sessions, reload, threadId }: { sessions: ExecSess
     <div className="bg-sessions" role="region" aria-label="Background processes">
       <div className="row" style={{ marginBottom: 6 }}>
         <span className="xs muted grow">Long-running processes the agent started (exec_command). They keep running between turns.</span>
-        {threadId && (
+        {threadId && !!threads[threadId]?.thread.projectId && (
           <label className="checkbox xs">
-            <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> All threads
+            <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> All project chats
           </label>
         )}
       </div>
@@ -193,8 +193,10 @@ function BackgroundSessions({ sessions, reload, threadId }: { sessions: ExecSess
   )
 }
 
-/** Terminal tabs scoped to the selected thread (or global when no thread), plus the agent's background processes. */
+/** Terminals belong to this chat or project draft. Background processes are
+ * limited to this project even when explicitly viewing other chats. */
 export function TerminalPanel() {
+  const scope = useApp(sessionScope)
   const threadId = useApp((s) => s.selectedThreadId)
   const thread = useApp((s) => (s.selectedThreadId ? s.threads[s.selectedThreadId]?.thread : undefined))
   const projects = useApp((s) => s.projects)
@@ -202,14 +204,19 @@ export function TerminalPanel() {
   const [terms, setTerms] = useState<TermInfo[]>([])
   const [active, setActive] = useState<string | null>(null)
   const [showBg, setShowBg] = useState(false)
-  const [sessions, reloadSessions] = useExecSessions(showBg ? 2000 : 5000)
+  const [allSessions, reloadSessions] = useExecSessions(showBg ? 2000 : 5000)
+  const threads = useApp((s) => s.threads)
+  const projectId = threadId ? thread?.projectId : newProject
+  const sessions = allSessions.filter((s) => s.threadId && (s.threadId === threadId || (projectId && threads[s.threadId]?.thread.projectId === projectId)))
   const running = sessions.filter((s) => s.running && (!threadId || s.threadId === threadId)).length
 
   const project = projects.find((x) => x.id === (thread ? thread.projectId : newProject))
   const cwd = thread ? (thread.worktree?.path ?? thread.cwd) : project ? (project.folders[project.primary] ?? project.folders[0]) : undefined
 
   const refresh = async (select?: string) => {
+    if (sessionScope(useApp.getState()) !== scope) return []
     const list = (await window.odex.terminals.list(threadId ?? null)) as TermInfo[]
+    if (sessionScope(useApp.getState()) !== scope) return []
     setTerms(list)
     const has = (id: string | null | undefined) => !!id && list.some((t) => t.id === id)
     setActive((cur) => (has(select) ? select! : has(cur) ? cur : (list[list.length - 1]?.id ?? null)))
@@ -217,15 +224,23 @@ export function TerminalPanel() {
   }
 
   const create = async () => {
+    if (sessionScope(useApp.getState()) !== scope) return
     // the thread's environment variables (Settings → Local environments) apply to its terminals
-    const t = (await window.odex.terminals.create({ threadId: threadId ?? null, cwd, env: threadEnvVars(thread, project) })) as TermInfo
-    setShowBg(false)
-    await refresh(t.id)
+    try {
+      const t = (await window.odex.terminals.create({ threadId: threadId ?? null, cwd, env: threadEnvVars(thread, project) })) as TermInfo
+      setShowBg(false)
+      await refresh(t.id)
+    } catch (e) {
+      if (sessionScope(useApp.getState()) === scope) toast((e as Error).message, 'error')
+    }
   }
 
+  const ready = threadId ? !!thread : !newProject || !!project
   useEffect(() => {
+    if (!ready) return
+    let mounted = true
     void refresh().then((list) => {
-      if (!list.length) void create()
+      if (mounted && !list.length) void create()
     })
     const off = window.odex.terminals.onExit(() => void refresh())
     // terminals opened elsewhere (project actions) become the active tab
@@ -235,11 +250,12 @@ export function TerminalPanel() {
     }
     window.addEventListener('odex:terminal-created', onCreated)
     return () => {
+      mounted = false
       off()
       window.removeEventListener('odex:terminal-created', onCreated)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId])
+  }, [scope, ready])
 
   return (
     <div className="col" style={{ height: '100%', gap: 0 }}>

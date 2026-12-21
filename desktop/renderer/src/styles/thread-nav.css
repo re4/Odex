@@ -137,13 +137,104 @@
   align-items: center;
   gap: 2px;
 }
+.goal-row .goal-update {
+  display: block;
+  margin-top: 2px;
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+}
+.goal-metrics {
+  white-space: nowrap;
+}
+@container chat (max-width: 660px) {
+  .goal-metrics, .composer-bar .goal-chip span {
+    display: none;
+  }
+}
 .goal-row.paused {
   background: color-mix(in srgb, var(--warning) 12%, var(--bg));
 }
 .goal-form {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 12px;
+}
+.goal-form textarea {
+  min-height: 90px;
+  resize: vertical;
+}
+.goal-form .goal-persistent {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: var(--bg-sunken);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.goal-persistent svg {
+  color: var(--accent);
+  flex: none;
+}
+.goal-persistent b {
+  color: var(--fg);
+  display: block;
+  margin-bottom: 3px;
+}
+.goal-persistent input {
+  appearance: none;
+  background: var(--fg-subtle);
+  border-radius: 20px;
+  width: 32px;
+  height: 19px;
+  padding: 3px;
+  flex: none;
+  cursor: pointer;
+}
+.goal-persistent input:checked {
+  background: var(--accent);
+}
+.goal-persistent input::before {
+  content: '';
+  display: block;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: white;
+}
+.goal-persistent input:checked::before {
+  transform: translateX(13px);
+}
+.goal-form .goal-swarm {
+  margin-top: -8px;
+}
+.goal-swarm .select {
+  width: auto;
+  flex: none;
+}
+.goal-row .goal-team {
+  gap: 4px;
+  width: auto;
+  padding: 0 6px;
+  color: var(--accent);
+  font-size: var(--font-size-xs);
+}
+.goal-log {
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+.goal-log summary {
+  cursor: pointer;
+}
+.goal-log ol {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  max-height: 150px;
+  overflow: auto;
+  color: var(--fg-muted);
+}
+.goal-log li + li {
+  margin-top: 6px;
 }
 .goal-form .field {
   display: flex;
@@ -167,6 +258,7 @@
 }
 .goal-progress {
   display: flex;
+  flex-wrap: wrap;
   gap: 14px;
   font-size: var(--font-size-xs);
   color: var(--fg-subtle);

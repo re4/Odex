@@ -1,7 +1,7 @@
 # Odex CI: engine (Rust) and desktop app (Rust shell + web UI) on Windows (primary), Linux and macOS,
 # plus installers for tags. Only first-party actions plus dtolnay/rust-toolchain and Swatinem/rust-cache are used.
 #
-# Not run here (see docs/PROGRESS.md "Testing"):
+# Checks that require a dedicated environment:
 #   * the Notepad computer-use harness (#[ignore]; needs an interactive desktop)
 #   * the real-vLLM smoke suite (engine/core/tests/real_vllm.rs skips unless ODEX_E2E_BASE_URL is set)
 #   * the Playwright e2e suite on Linux and macOS: it drives the UI over the DevTools protocol, which
@@ -302,5 +302,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -la dist
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists. Installers remain available as workflow artifacts."
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Odex $GITHUB_REF_NAME"

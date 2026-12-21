@@ -112,6 +112,8 @@ async function workspaceFile<T>(operation: string, path: string, maxBytes?: numb
   return result.value
 }
 
+let currentBrowserScope = ''
+
 const api = {
   /** Call an engine JSON-RPC method. */
   request: (method: string, params?: unknown): Promise<unknown> => call('odex:request', method, params ?? {}),
@@ -159,8 +161,8 @@ const api = {
   },
   terminals: {
     create: (opts: { threadId?: string | null; cwd?: string; shell?: string; cols?: number; rows?: number; title?: string; env?: Record<string, string> }) =>
-      call<any>('term:create', opts),
-    run: (opts: { threadId?: string | null; cwd: string; command: string; title?: string; env?: Record<string, string>; detectUrls?: boolean }) => call<any>('term:run', opts),
+      call<any>('term:create', { ...opts, browserScope: currentBrowserScope }),
+    run: (opts: { threadId?: string | null; cwd: string; command: string; title?: string; env?: Record<string, string>; detectUrls?: boolean }) => call<any>('term:run', { ...opts, browserScope: currentBrowserScope }),
     write: (id: string, data: string) => call<void>('term:write', id, data),
     resize: (id: string, cols: number, rows: number) => call<void>('term:resize', id, cols, rows),
     kill: (id: string) => call<void>('term:kill', id),
@@ -170,10 +172,15 @@ const api = {
     onExit: (cb: Listener<{ id: string; exitCode: number }>) => on('odex:terminal-exit', cb),
   },
   browser: {
+    setScope: (scope: string) => {
+      if (scope === currentBrowserScope) return
+      currentBrowserScope = scope
+      void call<void>('browser:scope', scope)
+    },
     state: () => call<any>('browser:state'),
-    newTab: (url?: string) => call<string>('browser:new', url ?? ''),
-    show: (id: string | null) => call<void>('browser:show', id),
-    setBounds: (b: { x: number; y: number; width: number; height: number } | null) => call<void>('browser:bounds', b),
+    newTab: (url?: string) => call<string | null>('browser:new', url ?? '', currentBrowserScope),
+    show: (id: string | null) => call<void>('browser:show', id, currentBrowserScope),
+    setBounds: (b: { x: number; y: number; width: number; height: number } | null, scope = currentBrowserScope) => call<void>('browser:bounds', b, scope),
     navigate: (id: string, url: string) => call<void>('browser:navigate', id, url),
     command: (id: string, cmd: 'back' | 'forward' | 'reload' | 'hardReload' | 'stop' | 'devtools') => call<void>('browser:command', id, cmd),
     close: (id: string) => call<void>('browser:close', id),
@@ -182,9 +189,14 @@ const api = {
     /** App shortcuts pressed while a page had focus (e.g. "Mod+K"). */
     onKey: (cb: Listener<{ tabId: string; keys: string }>) => on('odex:browser-key', cb),
     history: () => call<any>('browser:history'),
-    clearHistory: (since?: number) => call<void>('browser:clearHistory', since),
-    clearData: () => call<void>('browser:clearData'),
-    onState: (cb: Listener<any>) => on('odex:browser-state', cb),
+    clearHistory: (since?: number, scope = currentBrowserScope) => call<void>('browser:clearHistory', since, scope),
+    clearData: (scope = currentBrowserScope) => call<void>('browser:clearData', scope),
+    onState: (cb: Listener<any>) => on<any>('odex:browser-state', state => {
+      if (state.scope === currentBrowserScope) cb(state)
+    }),
+    onOpen: (cb: () => void) => on<string>('odex:browser-open', scope => {
+      if (scope === currentBrowserScope) cb()
+    }),
   },
   transcribe: (pcm: string) => call<string>('speech:transcribe', pcm),
   testNotification: () => call<void>('notifications:test'),

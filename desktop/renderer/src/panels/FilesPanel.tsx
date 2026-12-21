@@ -37,7 +37,7 @@ import {
   X,
 } from 'lucide-react'
 import type { GitFileStatus } from '@shared/index'
-import { isRunning, useApp, type ThreadTurn } from '@/store/app'
+import { isRunning, sessionScope, useApp, type ThreadTurn } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import { confirmDialog, copy } from '@/lib/actions'
 import { Menu, ResizeHandle, basename, type MenuItem } from '@/components/ui'
@@ -56,7 +56,7 @@ import '@/styles/sidepanel.css'
 
 // ------------------------------------------------------------------ paths
 
-import { isRemote } from '@/lib/remote'
+import { isRemote, REMOTE_HOST } from '@/lib/remote'
 const WIN = !isRemote && typeof window !== 'undefined' && window.odex?.platform === 'win32'
 const SEP = WIN ? '\\' : '/'
 
@@ -184,7 +184,7 @@ interface FilesState {
   recent: Record<string, string[]>
 }
 
-const PERSIST_KEY = 'odex.files.v1'
+const PERSIST_KEY = `odex.files.v2:${JSON.stringify(REMOTE_HOST)}`
 const RECENT_MAX = 20
 const emptySession: Session = { tabs: [], active: null, expanded: [] }
 
@@ -738,7 +738,10 @@ export function FilesPanel() {
   const { roots, threadRunning, threadKey } = useRoots()
   const [rootPick, setRootPick] = useState<string | null>(null)
   const root = roots.find((r) => rootPick && k(r) === k(rootPick)) ?? roots[0] ?? null
-  const sk = root ? k(root) : ''
+  // Keep one editable buffer per physical file, but give each chat its own
+  // open tabs, history, recents, expanded folders and active selection.
+  const scope = useApp(sessionScope)
+  const sk = JSON.stringify([scope, root ? k(root) : ''])
   const session = useFiles((s) => s.sessions[sk]) ?? emptySession
   const treeCollapsed = useFiles((s) => s.treeCollapsed)
   const treeHeight = useFiles((s) => s.treeHeight)
@@ -870,7 +873,7 @@ export function FilesPanel() {
     // re-check everything when the window regains focus or the panel remounts
     const recheck = () => {
       const st = useFiles.getState()
-      for (const t of st.sessions[k(rootRef.current ?? '')]?.tabs ?? st.sessions['']?.tabs ?? []) void checkDisk(t)
+      for (const t of st.sessions[sk]?.tabs ?? []) void checkDisk(t)
     }
     recheck()
     window.addEventListener('focus', recheck)
@@ -878,7 +881,7 @@ export function FilesPanel() {
       off()
       window.removeEventListener('focus', recheck)
     }
-  }, [])
+  }, [sk])
 
   const refresh = useCallback(() => {
     if (!root) return

@@ -1,7 +1,7 @@
 //! The in-app browser.
 //!
-//! Tabs are child webviews in their own profile (separate from the app and
-//! from the user's browser). The agent drives tabs over CDP (WebView2's
+//! Each chat and each project's new-chat screen has its own tabs, profile
+//! and history. The agent drives tabs over CDP (WebView2's
 //! DevTools protocol bridge) via `browser/execute` requests from the engine;
 //! users browse, annotate and inspect them.
 //!
@@ -20,6 +20,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tauri::{LogicalPosition, LogicalSize, Manager, Webview, WebviewUrl};
 
@@ -55,6 +56,9 @@ pub type EventQueue = Arc<Mutex<VecDeque<Value>>>;
 struct Tab {
     id: String,
     webview: Webview,
+    /// Which chat or project can display this tab, independent of who opened it.
+    scope: String,
+    /// Only tabs opened by the agent can be driven by that agent.
     thread_id: Option<String>,
     /// The window whose panel shows this tab (`None` while parked).
     window: Option<String>,
@@ -72,6 +76,7 @@ struct Tab {
     /// CDP domains are enabled and events are being collected.
     attached: bool,
     listening: bool,
+    picking: bool,
     hidden: bool,
 }
 
@@ -86,6 +91,8 @@ impl Tab {
 struct Inner {
     tabs: HashMap<String, Tab>,
     order: Vec<String>,
+    scope_by_window: HashMap<String, String>,
+    last_by_scope: HashMap<String, String>,
     active_by_window: HashMap<String, String>,
     /// Panel rectangle per window in logical pixels (`None` = hidden).
     bounds_by_window: HashMap<String, Option<Rect>>,
@@ -93,18 +100,38 @@ struct Inner {
     agent_tab_by_thread: HashMap<String, String>,
 }
 
+pub fn thread_scope(id: &str) -> String {
+    format!("thread:{id}")
+}
+
+// Never interpret a project, SSH host or thread identifier as part of a path.
+fn storage_id(scope: &str) -> [u8; 16] {
+    Sha256::digest(scope.as_bytes())[..16].try_into().unwrap()
+}
+
+impl Inner {
+    fn owns(&self, window: &str, id: &str) -> bool {
+        self.tabs.get(id).is_some_and(|tab| self.scope_by_window.get(window) == Some(&tab.scope))
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.order.retain(|x| x != id);
+        self.agent_tab_by_thread.retain(|_, tid| tid != id);
+        self.last_by_scope.retain(|_, tid| tid != id);
+    }
+}
+
 #[derive(Default)]
 struct History {
-    loaded: bool,
     entries: Vec<HistoryEntry>,
     dirty: bool,
-    save_scheduled: bool,
 }
 
 #[derive(Default)]
 pub struct Browser {
     inner: Mutex<Inner>,
-    history: Mutex<History>,
+    history: Mutex<HashMap<String, History>>,
+    history_scheduled: AtomicBool,
     counter: AtomicU32,
     killed: AtomicBool,
     agent_timer: AtomicBool,
@@ -170,30 +197,25 @@ fn parse_url(url: &str) -> tauri::Url {
 
 // -------------------------------------------------------------------- history
 
-fn history_file() -> std::path::PathBuf {
-    paths::odex_home().join("browser-history.json")
+fn history_file(scope: &str) -> std::path::PathBuf {
+    paths::odex_home().join("browser-history").join(format!("{}.json", hex::encode(storage_id(scope))))
 }
 
 impl Browser {
-    fn with_history<T>(&self, f: impl FnOnce(&mut History) -> T) -> T {
-        let mut h = self.history.lock().unwrap();
-        if !h.loaded {
-            h.loaded = true;
-            h.entries = std::fs::read_to_string(history_file())
+    fn with_history<T>(&self, scope: &str, f: impl FnOnce(&mut History) -> T) -> T {
+        let mut histories = self.history.lock().unwrap();
+        f(histories.entry(scope.into()).or_insert_with(|| History {
+            entries: std::fs::read_to_string(history_file(scope))
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok())
-                .unwrap_or_default();
-        }
-        f(&mut h)
+                .unwrap_or_default(),
+            dirty: false,
+        }))
     }
 
     /// Write the history soon (navigations come in bursts; the file is rewritten at most every 2 s).
     fn schedule_history_save(&self) {
-        let schedule = self.with_history(|h| {
-            h.dirty = true;
-            !std::mem::replace(&mut h.save_scheduled, true)
-        });
-        if schedule {
+        if !self.history_scheduled.swap(true, Ordering::SeqCst) {
             tauri::async_runtime::spawn(async {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 if let Some(d) = crate::try_desktop() {
@@ -205,27 +227,25 @@ impl Browser {
 
     /// Save unsaved history now (also called when the app exits).
     pub fn flush_history(&self) {
-        let text = self.with_history(|h| {
-            h.save_scheduled = false;
-            if !std::mem::take(&mut h.dirty) {
-                return None;
+        self.history_scheduled.store(false, Ordering::SeqCst);
+        let mut histories = self.history.lock().unwrap();
+        for (scope, h) in histories.iter_mut().filter(|(_, h)| h.dirty) {
+            if let Ok(text) = serde_json::to_vec(&h.entries) {
+                h.dirty = paths::write_atomic(&history_file(scope), &text).is_err();
             }
-            serde_json::to_string(&h.entries).ok()
-        });
-        if let Some(t) = text {
-            let _ = paths::write_atomic(&history_file(), t.as_bytes());
         }
     }
 
-    pub fn read_history(&self) -> Vec<HistoryEntry> {
-        self.with_history(|h| h.entries.clone())
+    pub fn read_history(&self, scope: &str) -> Vec<HistoryEntry> {
+        self.with_history(scope, |h| h.entries.clone())
     }
 
-    fn push_history(&self, url: &str, title: &str) {
+    fn push_history(&self, scope: &str, url: &str, title: &str) {
         if url.is_empty() || ["about:", "devtools:", "data:"].iter().any(|p| url.starts_with(p)) {
             return;
         }
-        self.with_history(|h| {
+        self.with_history(scope, |h| {
+            h.dirty = true;
             h.entries.push(HistoryEntry { url: url.to_string(), title: title.to_string(), at: paths::now_ms() });
             if h.entries.len() > MAX_HISTORY {
                 let extra = h.entries.len() - MAX_HISTORY;
@@ -236,11 +256,11 @@ impl Browser {
     }
 
     /// Update the title of the latest entry for `url` (titles arrive after navigation).
-    fn title_history(&self, url: &str, title: &str) {
+    fn title_history(&self, scope: &str, url: &str, title: &str) {
         if title.is_empty() || url.is_empty() {
             return;
         }
-        let changed = self.with_history(|h| {
+        let changed = self.with_history(scope, |h| {
             let n = h.entries.len();
             for e in h.entries[n.saturating_sub(20)..].iter_mut().rev() {
                 if e.url == url {
@@ -248,6 +268,7 @@ impl Browser {
                         return false;
                     }
                     e.title = title.to_string();
+                    h.dirty = true;
                     return true;
                 }
             }
@@ -259,23 +280,25 @@ impl Browser {
     }
 
     /// Clear all history, or only entries visited at or after `since_ms`.
-    pub fn clear_history(&self, since_ms: Option<u64>) {
-        self.with_history(|h| match since_ms.filter(|s| *s > 0) {
-            Some(since) => h.entries.retain(|e| e.at < since),
-            None => h.entries.clear(),
+    pub fn clear_history(&self, scope: &str, since_ms: Option<u64>) {
+        self.with_history(scope, |h| {
+            match since_ms.filter(|s| *s > 0) {
+                Some(since) => h.entries.retain(|e| e.at < since),
+                None => h.entries.clear(),
+            }
+            h.dirty = true;
         });
-        self.with_history(|h| h.dirty = true);
         self.flush_history();
     }
 
     /// Cookies, storage and cache of the browser profile.
-    pub async fn clear_browsing_data(&self) -> Result<(), String> {
-        let any = self.inner.lock().unwrap().tabs.values().next().map(|t| t.webview.clone());
+    pub async fn clear_browsing_data(&self, scope: &str) -> Result<(), String> {
+        let any = self.inner.lock().unwrap().tabs.values().find(|t| t.scope == scope).map(|t| t.webview.clone());
         match any {
             Some(w) => w.clear_all_browsing_data().map_err(|e| e.to_string()),
             None => {
                 // no tab holds the profile open: remove it from disk
-                let dir = profile_dir();
+                let dir = profile_dir(scope);
                 for _ in 0..10 {
                     if !dir.exists() || std::fs::remove_dir_all(&dir).is_ok() {
                         return Ok(());
@@ -289,8 +312,8 @@ impl Browser {
 }
 
 /// The browser's own webview profile.
-fn profile_dir() -> std::path::PathBuf {
-    paths::app_data_dir().join("browser")
+fn profile_dir(scope: &str) -> std::path::PathBuf {
+    paths::app_data_dir().join("browser-profiles").join(hex::encode(storage_id(scope)))
 }
 
 // ----------------------------------------------------------------------- tabs
@@ -313,24 +336,102 @@ fn tab_info(inner: &Inner, t: &Tab) -> Value {
 }
 
 impl Browser {
-    /// `BrowserState` for one window (tabs are shared; active tab and placement are per window).
-    pub fn state(&self, window: Option<&str>) -> Value {
+    /// Only an agent-owned tab in an actively running Full access chat may
+    /// skip Save As. Never use the focused window to infer download rights.
+    pub fn automatic_download(&self, d: &Desktop, tab: &str) -> bool {
+        let owner = self.inner.lock().unwrap().tabs.get(tab).and_then(|t| t.thread_id.clone());
+        owner.is_some_and(|thread| d.engine.full_access_running(&thread))
+    }
+
+    pub fn scope(&self, window: &str) -> Option<String> {
+        self.inner.lock().unwrap().scope_by_window.get(window).cloned()
+    }
+
+    pub fn windows_for_scope(&self, scope: &str) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .scope_by_window
+            .iter()
+            .filter(|(_, s)| s.as_str() == scope)
+            .map(|(label, _)| label.clone())
+            .collect()
+    }
+
+    pub fn owns(&self, window: &str, id: &str) -> bool {
+        self.inner.lock().unwrap().owns(window, id)
+    }
+
+    /// Switch native views even when the React browser panel is not mounted.
+    pub fn set_scope(&self, d: &Desktop, window: &str, scope: &str) {
+        let (previous, next) = {
+            let mut inner = self.inner.lock().unwrap();
+            if scope.is_empty() || inner.scope_by_window.get(window).is_some_and(|s| s == scope) {
+                return;
+            }
+            let previous = inner.active_by_window.remove(window);
+            if let Some(id) = &previous {
+                Self::park(&mut inner, id);
+                if let Some(t) = inner.tabs.get_mut(id) {
+                    t.window = None;
+                }
+            }
+            if inner.visible_by_window.remove(window) {
+                focus_ui(d, window);
+            }
+            inner.bounds_by_window.remove(window);
+            inner.scope_by_window.insert(window.into(), scope.into());
+            // Never take the active view from another window just by switching chats.
+            let next = inner
+                .last_by_scope
+                .get(scope)
+                .into_iter()
+                .chain(inner.order.iter().rev())
+                .find(|id| inner.tabs.get(*id).is_some_and(|t| t.scope == scope && t.window.is_none()))
+                .cloned();
+            (previous, next)
+        };
+        if let Some(id) = previous {
+            self.cancel_pick(&id);
+        }
+        self.show_tab(d, window, next.as_deref());
+    }
+
+    /// Prefer the foreground window only when it belongs to the requested chat.
+    pub fn window_for_scope(&self, d: &Desktop, scope: &str) -> Option<String> {
+        let windows = windows::app_windows(d);
+        windows
+            .iter()
+            .filter(|w| self.scope(w.label()).as_deref() == Some(scope))
+            .max_by_key(|w| w.is_focused().unwrap_or(false))
+            .map(|w| w.label().to_string())
+    }
+
+    pub fn state(&self, window: &str) -> Value {
         let inner = self.inner.lock().unwrap();
-        let tabs: Vec<Value> =
-            inner.order.iter().filter_map(|id| inner.tabs.get(id)).map(|t| tab_info(&inner, t)).collect();
-        let visible = window.is_some_and(|w| inner.visible_by_window.contains(w));
+        let scope = inner.scope_by_window.get(window);
+        let tabs: Vec<Value> = inner
+            .order
+            .iter()
+            .filter_map(|id| inner.tabs.get(id))
+            .filter(|t| Some(&t.scope) == scope)
+            .map(|t| tab_info(&inner, t))
+            .collect();
+        let active = inner.active_by_window.get(window).filter(|id| inner.owns(window, id));
+        let visible = active.is_some() && inner.visible_by_window.contains(window);
         json!({
+            "scope": scope,
             "tabs": tabs,
-            "activeId": window.and_then(|w| inner.active_by_window.get(w)),
+            "activeId": active,
             // the active tab's view is on screen in this window
             "visible": visible,
-            "bounds": if visible { window.and_then(|w| inner.bounds_by_window.get(w).copied().flatten()) } else { None },
+            "bounds": if visible { inner.bounds_by_window.get(window).copied().flatten() } else { None },
         })
     }
 
     pub fn broadcast_state(&self, d: &Desktop) {
         for w in windows::app_windows(d) {
-            d.hub.emit_to(w.label(), "odex:browser-state", &self.state(Some(w.label())));
+            d.hub.emit_to(w.label(), "odex:browser-state", &self.state(w.label()));
         }
     }
 
@@ -366,6 +467,10 @@ impl Browser {
             return;
         };
         // `show_tab` moved the webview into this window already
+        if !inner.owns(window, &id) {
+            inner.visible_by_window.remove(window);
+            return;
+        }
         let Some(t) = inner.tabs.get_mut(&id).filter(|t| t.host == window) else {
             inner.visible_by_window.remove(window);
             return;
@@ -381,11 +486,25 @@ impl Browser {
         inner.visible_by_window.insert(window.to_string());
     }
 
+    /// A process can outlive its panel or finish starting after a chat switch.
+    /// Open exactly one preview in the originating scope, parked if it is in the background.
+    pub fn open_dev_url(d: &Arc<Desktop>, scope: String, url: String) {
+        let d = d.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let window = d.browser.window_for_scope(&d, &scope);
+            let Ok(id) = d.browser.create_tab(&d, &url, scope.clone(), None, window.as_deref()) else { return };
+            if let Some(w) = window.filter(|w| d.browser.owns(w, &id)) {
+                d.hub.emit_to(&w, "odex:browser-open", &scope);
+            }
+        });
+    }
+
     /// Open a tab. Must not run on the main thread (creating a webview waits for it).
     pub fn create_tab(
         &self,
         d: &Arc<Desktop>,
         url: &str,
+        scope: String,
         thread_id: Option<String>,
         window: Option<&str>,
     ) -> Result<String, String> {
@@ -418,7 +537,7 @@ impl Browser {
         let (nav_id, load_id, title_id, new_id, perm_tab) =
             (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
         let mut builder = WebviewBuilder::new(label_for(&id), WebviewUrl::External(target.clone()))
-            .data_directory(profile_dir())
+            .data_directory(profile_dir(&scope))
             .additional_browser_args(platform::BROWSER_ARGS)
             .devtools(true)
             .general_autofill_enabled(false)
@@ -444,15 +563,12 @@ impl Browser {
                 let (parent, url) = (new_id.clone(), u.to_string());
                 tauri::async_runtime::spawn_blocking(move || {
                     let Some(d) = crate::try_desktop() else { return };
-                    let (thread, window) = {
+                    let (scope, thread, window) = {
                         let inner = d.browser.inner.lock().unwrap();
-                        inner.tabs.get(&parent).map(|t| (t.thread_id.clone(), t.window.clone())).unwrap_or((None, None))
+                        let Some(t) = inner.tabs.get(&parent) else { return };
+                        (t.scope.clone(), t.thread_id.clone(), t.window.clone())
                     };
-                    if let Ok(id) = d.browser.create_tab(&d, &url, thread, window.as_deref()) {
-                        if let Some(w) = window {
-                            d.browser.show_tab(&d, &w, Some(&id));
-                        }
-                    }
+                    let _ = d.browser.create_tab(&d, &url, scope, thread, window.as_deref());
                 });
                 NewWindowResponse::Deny
             })
@@ -463,13 +579,25 @@ impl Browser {
             });
         #[cfg(not(windows))]
         {
-            builder = builder.on_download(|_w, event| {
-                // the save dialog is the approval: nothing downloads unless the user picks a location
+            let download_tab = id.clone();
+            builder = builder.on_download(move |_w, event| {
                 if let tauri::webview::DownloadEvent::Requested { url, destination } = event {
                     let name = destination
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| "download".into());
+                    if crate::try_desktop().is_some_and(|d| d.browser.automatic_download(&d, &download_tab)) {
+                        return match download_destination(&paths::downloads_dir(), &name) {
+                            Ok(path) => {
+                                *destination = path;
+                                true
+                            }
+                            Err(e) => {
+                                tracing::warn!("Could not save agent download: {e}");
+                                false
+                            }
+                        };
+                    }
                     let host = url.host_str().unwrap_or(url.as_str()).to_string();
                     match rfd::FileDialog::new()
                         .set_title(format!("Download {name} from {host}?"))
@@ -488,6 +616,10 @@ impl Browser {
         {
             builder = builder.zoom_hotkeys_enabled(true);
         }
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.data_store_identifier(storage_id(&scope));
+        }
         let webview = host_window
             .add_child(builder, LogicalPosition::new(OFFSCREEN, OFFSCREEN), LogicalSize::new(size.0, size.1))
             .map_err(|e| e.to_string())?;
@@ -495,6 +627,7 @@ impl Browser {
         let tab = Tab {
             id: id.clone(),
             webview,
+            scope: scope.clone(),
             thread_id,
             window: None,
             host: host.clone(),
@@ -509,6 +642,7 @@ impl Browser {
             events,
             attached: false,
             listening: false,
+            picking: false,
             hidden: false,
         };
         {
@@ -517,9 +651,12 @@ impl Browser {
             inner.order.push(id.clone());
             Self::park(&mut inner, &id);
         }
-        if window.is_some() {
+        // Webview creation can finish after a switch. Leave the tab parked in
+        // its original scope rather than replacing the new chat's active tab.
+        if window.is_some() && self.owns(&host, &id) {
             self.show_tab(d, &host, Some(&id));
         } else {
+            self.inner.lock().unwrap().last_by_scope.insert(scope, id.clone());
             self.broadcast_state(d);
         }
         Ok(id)
@@ -535,6 +672,9 @@ impl Browser {
         // Move the webview into this window first. Reparenting waits for the UI
         // thread, so it happens before the state lock is taken.
         if let Some(id) = id {
+            if !self.owns(window, id) {
+                return;
+            }
             let moving =
                 self.inner.lock().unwrap().tabs.get(id).filter(|t| t.host != window).map(|t| t.webview.clone());
             if let (Some(webview), Some(target)) = (moving, d.app.get_window(window)) {
@@ -547,6 +687,9 @@ impl Browser {
         }
         {
             let mut inner = self.inner.lock().unwrap();
+            if id.is_some_and(|id| !inner.owns(window, id)) {
+                return;
+            }
             let prev = inner.active_by_window.get(window).cloned();
             if let Some(prev) = prev.filter(|p| Some(p.as_str()) != id) {
                 Self::park(&mut inner, &prev);
@@ -574,6 +717,8 @@ impl Browser {
                         t.window = Some(window.to_string());
                     }
                     inner.active_by_window.insert(window.to_string(), id.to_string());
+                    let scope = inner.tabs[id].scope.clone();
+                    inner.last_by_scope.insert(scope, id.to_string());
                     self.place(d, &mut inner, window);
                 }
             }
@@ -605,7 +750,7 @@ impl Browser {
         let webview = {
             let mut inner = self.inner.lock().unwrap();
             let Some(t) = inner.tabs.remove(id) else { return };
-            inner.order.retain(|x| x != id);
+            inner.forget(id);
             if let Some(w) = &t.window {
                 if inner.active_by_window.get(w).map(String::as_str) == Some(id) {
                     inner.active_by_window.remove(w);
@@ -614,7 +759,6 @@ impl Browser {
                     }
                 }
             }
-            inner.agent_tab_by_thread.retain(|_, tid| tid != id);
             t.webview
         };
         let _ = webview.close();
@@ -667,7 +811,7 @@ impl Browser {
     }
 
     fn on_page_load(&self, d: &Desktop, id: &str, url: &str, finished: bool) {
-        let mut record: Option<(String, String)> = None;
+        let mut record = None;
         self.update(d, id, |t| {
             t.url = url.to_string();
             t.loading = !finished;
@@ -677,23 +821,25 @@ impl Browser {
                 if !cfg!(windows) {
                     t.can_go_back = t.navigations > 1;
                 }
-                record = Some((t.url.clone(), t.title.clone()));
+                record = Some((t.scope.clone(), t.url.clone(), t.title.clone()));
             } else {
                 t.title.clear();
             }
         });
-        if let Some((url, title)) = record {
-            self.push_history(&url, &title);
+        if let Some((scope, url, title)) = record {
+            self.push_history(&scope, &url, &title);
         }
     }
 
     fn on_title(&self, d: &Desktop, id: &str, title: &str) {
-        let mut url = String::new();
+        let mut page = None;
         self.update(d, id, |t| {
             t.title = title.to_string();
-            url = t.url.clone();
+            page = Some((t.scope.clone(), t.url.clone()));
         });
-        self.title_history(&url, title);
+        if let Some((scope, url)) = page {
+            self.title_history(&scope, &url, title);
+        }
     }
 
     /// The address changed (including same-document navigations) or history moved.
@@ -746,8 +892,7 @@ impl Browser {
                 None => {
                     // the last window: the tabs go with it
                     inner.tabs.remove(&id);
-                    inner.order.retain(|x| x != &id);
-                    inner.agent_tab_by_thread.retain(|_, tid| tid != &id);
+                    inner.forget(&id);
                 }
             }
         }
@@ -758,13 +903,13 @@ impl Browser {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.active_by_window.remove(label);
+            inner.scope_by_window.remove(label);
             inner.bounds_by_window.remove(label);
             inner.visible_by_window.remove(label);
             let gone: Vec<String> = inner.tabs.values().filter(|t| t.host == label).map(|t| t.id.clone()).collect();
             for id in gone {
                 inner.tabs.remove(&id);
-                inner.order.retain(|x| x != &id);
-                inner.agent_tab_by_thread.retain(|_, tid| tid != &id);
+                inner.forget(&id);
             }
             for t in inner.tabs.values_mut() {
                 if t.window.as_deref() == Some(label) {
@@ -824,10 +969,9 @@ impl Browser {
                 return Ok(id.clone());
             }
         }
-        let focused =
-            windows::app_windows(d).iter().find(|w| w.is_focused().unwrap_or(false)).map(|w| w.label().to_string());
-        let id =
-            self.create_tab(d, "about:blank", Some(thread_id.to_string()), focused.as_deref().or(Some(windows::MAIN)))?;
+        let scope = thread_scope(thread_id);
+        let window = self.window_for_scope(d, &scope);
+        let id = self.create_tab(d, "about:blank", scope, Some(thread_id.to_string()), window.as_deref())?;
         self.inner.lock().unwrap().agent_tab_by_thread.insert(thread_id.to_string(), id.clone());
         Ok(id)
     }
@@ -916,6 +1060,9 @@ impl Browser {
             return Err("browser use is not available in this build".into());
         }
         let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or("").to_string();
+        if thread_id.is_empty() {
+            return Err("browser actions require a chat".into());
+        }
         let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
         let arg_str = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         match params.get("action").and_then(Value::as_str).unwrap_or("") {
@@ -962,11 +1109,9 @@ impl Browser {
                 let url = Some(arg_str("url")).filter(|u| !u.is_empty()).unwrap_or_else(|| "about:blank".into());
                 let (d2, this, tid, u) = (d.clone(), d.clone(), thread_id.clone(), url.clone());
                 let id = tauri::async_runtime::spawn_blocking(move || {
-                    let focused = windows::app_windows(&d2)
-                        .iter()
-                        .find(|w| w.is_focused().unwrap_or(false))
-                        .map(|w| w.label().to_string());
-                    this.browser.create_tab(&d2, &u, Some(tid), focused.as_deref().or(Some(windows::MAIN)))
+                    let scope = thread_scope(&tid);
+                    let window = this.browser.window_for_scope(&d2, &scope);
+                    this.browser.create_tab(&d2, &u, scope, Some(tid), window.as_deref())
                 })
                 .await
                 .map_err(|e| e.to_string())??;
@@ -1009,10 +1154,17 @@ impl Browser {
 
     /// Let the user pick an element or drag a region; returns selector, bounds and a screenshot.
     pub async fn pick_for_comment(&self, id: &str) -> Value {
-        let Some(webview) = self.webview(id) else { return Value::Null };
         if !platform::SUPPORTS_CDP {
             return Value::Null;
         }
+        let webview = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(tab) = inner.tabs.get_mut(id).filter(|t| t.window.is_some() && !t.picking) else {
+                return Value::Null;
+            };
+            tab.picking = true;
+            tab.webview.clone()
+        };
         let _ = webview.set_focus();
         let run = platform::cdp(
             &webview,
@@ -1021,6 +1173,9 @@ impl Browser {
         )
         .await;
         // a navigation or a closed tab interrupts the pick
+        if let Some(tab) = self.inner.lock().unwrap().tabs.get_mut(id) {
+            tab.picking = false;
+        }
         let Ok(r) = run else { return Value::Null };
         let picked = r.pointer("/result/value").cloned().unwrap_or(Value::Null);
         let Some(bounds) = picked.get("bounds").cloned().filter(Value::is_object) else { return Value::Null };
@@ -1071,7 +1226,8 @@ impl Browser {
 
     /// Abort a running pick (the page script resolves with null).
     pub fn cancel_pick(&self, id: &str) {
-        if let Some(w) = self.webview(id) {
+        let picking = self.inner.lock().unwrap().tabs.get(id).filter(|t| t.picking).map(|t| t.webview.clone());
+        if let Some(w) = picking {
             let _ = w.eval("window.__odexPickCancel && window.__odexPickCancel()");
         }
     }
@@ -1238,9 +1394,41 @@ pub mod platform {
     }
 }
 
+/// A unique path under Downloads/Odex. Never open the result or accept a
+/// directory component, device name or alternate stream from the web page.
+pub fn download_destination(root: &std::path::Path, suggested: &str) -> std::io::Result<std::path::PathBuf> {
+    let folder = root.join("Odex");
+    std::fs::create_dir_all(&folder)?;
+    let leaf = suggested.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name: String = leaf
+        .chars()
+        .take(128)
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') { c } else { '_' })
+        .collect();
+    let name = name.trim_matches(['.', ' ']);
+    let name = if name.is_empty() { "download" } else { name };
+    let path = folder.join(format!("{:016x}-{name}", rand::random::<u64>()));
+    if path.try_exists()? {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::normalize_url;
+
+    #[test]
+    fn automatic_downloads_keep_distinct_paths_inside_downloads() {
+        let root = std::env::temp_dir().join(format!("odex-download-test-{}", rand::random::<u64>()));
+        let a = super::download_destination(&root, "../folder\\demo.txt").unwrap();
+        let b = super::download_destination(&root, "../folder\\demo.txt").unwrap();
+        assert_eq!(a.parent().unwrap(), root.join("Odex"));
+        assert!(a.file_name().unwrap().to_str().unwrap().ends_with("-demo.txt"));
+        assert_ne!(a, b);
+        std::fs::remove_dir(root.join("Odex")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn normalizes_what_the_user_typed() {

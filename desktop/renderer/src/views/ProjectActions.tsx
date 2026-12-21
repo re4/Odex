@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react'
 import { Hammer, Play, Server, Sparkles, TestTube2 } from 'lucide-react'
 import type { ProjectAction } from '@shared/index'
-import { useApp } from '@/store/app'
+import { browserScope, useApp } from '@/store/app'
 import { toast } from '@/lib/rpc'
 import { actionCommand, threadEnvVars } from '@/lib/environments'
 
@@ -25,11 +25,13 @@ function join(base: string, rel: string): string {
  */
 export async function runProjectAction(a: ProjectAction, threadId: string | null, baseCwd: string): Promise<void> {
   const st = useApp.getState()
+  const scope = browserScope(st)
   const cwd = a.cwd ? join(baseCwd, a.cwd) : baseCwd
   const thread = threadId ? st.threads[threadId]?.thread : undefined
   const project = st.projects.find((p) => p.id === (thread?.projectId ?? st.ui.newThreadProjectId))
   try {
     const info = (await window.odex.terminals.run({ threadId, cwd, command: actionCommand(a), title: a.name, env: threadEnvVars(thread, project), detectUrls: !a.openUrl })) as { id: string }
+    if (browserScope(useApp.getState()) !== scope) return
     // an open terminal panel switches to the new tab
     window.dispatchEvent(new CustomEvent('odex:terminal-created', { detail: info.id }))
   } catch (e) {
@@ -42,6 +44,7 @@ export async function runProjectAction(a: ProjectAction, threadId: string | null
     const url = a.openUrl
     // give dev servers a moment to bind before loading the page
     setTimeout(() => {
+      if (browserScope(useApp.getState()) !== scope) return
       void window.odex.browser.newTab(url)
       useApp.getState().setUi({ sidePanelOpen: true, sidePanelTab: 'browser' })
     }, 2500)

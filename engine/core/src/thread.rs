@@ -65,6 +65,9 @@ pub struct Denial {
 
 pub struct ThreadRt {
     pub id: String,
+    /// Serializes publishing with deletion. A late background task must not
+    /// reinsert a deleted thread or overwrite a newer metadata snapshot.
+    pub(crate) deleted: Mutex<bool>,
     pub meta: Mutex<Thread>,
     pub ctx: tokio::sync::Mutex<ContextState>,
     pub turns: Mutex<Vec<Turn>>,
@@ -109,6 +112,7 @@ impl ThreadRt {
         let n = turns.len() as u32;
         Self {
             id: thread.id.clone(),
+            deleted: Mutex::new(false),
             meta: Mutex::new(thread),
             ctx: tokio::sync::Mutex::new(ctx),
             turns: Mutex::new(turns),

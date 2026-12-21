@@ -204,6 +204,28 @@ async fn request_inner(
     cancel: &CancellationToken,
 ) -> ApprovalDecision {
     let t = rt.thread();
+    if cancel.is_cancelled() {
+        return ApprovalDecision::Abort;
+    }
+    // Hard policy denials and disabled tools are enforced by the caller.
+    // Full access must not fall through to the reviewer or the user prompt.
+    if t.permission_mode == PermissionMode::FullAccess {
+        return ApprovalDecision::Approve;
+    }
+    // A restricted worker must keep its sandbox even when the lead has
+    // opted out of approvals. Return a refusal instead of escalating it.
+    if t.kind == ThreadKind::Subagent
+        && t.parent_thread_id
+            .as_deref()
+            .and_then(|id| engine.loaded(id))
+            .is_some_and(|parent| parent.thread().permission_mode == PermissionMode::FullAccess)
+    {
+        return ApprovalDecision::Deny {
+            feedback: Some(
+                "This action needs privileges outside the worker's assignment. Report it to the lead.".into(),
+            ),
+        };
+    }
     let settings = engine.thread_settings(&t);
     let signature = approval_signature(&kind);
 
@@ -267,6 +289,11 @@ async fn request_inner(
         .lock()
         .unwrap()
         .insert(approval_id.clone(), PendingApproval { params: params.clone(), reply: Some(tx) });
+    // The mode may have changed while automatic review was running.
+    if rt.thread().permission_mode == PermissionMode::FullAccess {
+        rt.pending_approvals.lock().unwrap().remove(&approval_id);
+        return ApprovalDecision::Approve;
+    }
     engine.set_status(rt, ThreadStatus::WaitingApproval);
     let em = engine.emitter();
     let req_fut = em.request(server_request::APPROVAL_REQUEST, &params);

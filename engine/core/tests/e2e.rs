@@ -726,6 +726,8 @@ async fn a_message_sent_as_a_goal_turn_ends_never_runs_beside_the_continuation()
         GoalSetParams {
             thread_id: tid.clone(),
             objective: "tidy the repo".into(),
+            persistent: None,
+            swarm_workers: None,
             time_budget_secs: None,
             token_budget: None,
             edit: None,

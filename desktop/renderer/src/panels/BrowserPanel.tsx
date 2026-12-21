@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowLeft, ArrowRight, Bot, Code2, Globe, History, Lock, MessageSquarePlus, MoreHorizontal, MousePointerClick, Plus, RotateCw, TriangleAlert, X } from 'lucide-react'
-import { useApp } from '@/store/app'
+import { browserScope, useApp } from '@/store/app'
 import { toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
 import { bindings, canon } from '@/lib/shortcuts'
@@ -22,6 +22,7 @@ export interface BrowserTab {
 }
 
 export interface BrowserState {
+  scope: string
   tabs: BrowserTab[]
   activeId: string | null
   visible: boolean
@@ -75,19 +76,20 @@ export function dedupeHistory(h: HistoryEntry[], q = '', limit = 50): HistoryEnt
   return out
 }
 
-function useBrowserState(): BrowserState {
-  const [st, setSt] = useState<BrowserState>({ tabs: [], activeId: null, visible: false, bounds: null })
+function useBrowserState(scope: string): BrowserState {
+  const [st, setSt] = useState<BrowserState>({ scope, tabs: [], activeId: null, visible: false, bounds: null })
   useEffect(() => {
     let live = true
-    void browser()
-      .state()
-      .then((s: BrowserState) => live && setSt(s))
-    const off = browser().onState((s: BrowserState) => setSt(s))
+    const update = (s: BrowserState) => {
+      if (live && s.scope === scope) setSt(s)
+    }
+    const off = browser().onState(update)
+    void browser().state().then(update)
     return () => {
       live = false
       off()
     }
-  }, [])
+  }, [scope])
   return st
 }
 
@@ -110,10 +112,10 @@ function useOverlayOpen(): boolean {
  * The view is detached whenever `show` is false and when this unmounts.
  * Toasts in the bottom-right corner clip the view so they stay readable.
  */
-function useNativeView(host: RefObject<HTMLDivElement | null>, show: boolean): void {
+function useNativeView(host: RefObject<HTMLDivElement | null>, show: boolean, scope: string): void {
   useEffect(() => {
     if (!show) {
-      void browser().setBounds(null)
+      void browser().setBounds(null, scope)
       return
     }
     let raf = 0
@@ -134,7 +136,7 @@ function useNativeView(host: RefObject<HTMLDivElement | null>, show: boolean): v
       const key = ok ? `${b.x},${b.y},${b.width},${b.height}` : 'none'
       if (key === last) return
       last = key
-      void browser().setBounds(ok ? b : null)
+      void browser().setBounds(ok ? b : null, scope)
     }
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(measure)
@@ -154,9 +156,9 @@ function useNativeView(host: RefObject<HTMLDivElement | null>, show: boolean): v
       mo.disconnect()
       clearInterval(iv)
       window.removeEventListener('resize', schedule)
-      void browser().setBounds(null)
+      void browser().setBounds(null, scope)
     }
-  }, [show, host])
+  }, [show, host, scope])
 }
 
 function HistoryPopover({ anchor, onClose, onOpen }: { anchor: HTMLElement; onClose: () => void; onOpen: (url: string) => void }) {
@@ -244,7 +246,7 @@ function NewTabPage({ onOpen }: { onOpen: (url: string) => void }) {
     <div className="browser-ntp">
       <Globe size={26} className="subtle" />
       <div className="browser-ntp-title">New tab</div>
-      <div className="small muted">Preview a local dev server or browse the web. Pages use their own profile, separate from Odex and your browser.</div>
+      <div className="small muted">Preview a local server or browse the web. Each chat and project has its own tabs, history and sign-ins.</div>
       <div className="section-title">Local servers</div>
       <div className="browser-ntp-chips">
         {LOCAL_PORTS.map((p) => (
@@ -272,7 +274,12 @@ function NewTabPage({ onOpen }: { onOpen: (url: string) => void }) {
 }
 
 export function BrowserPanel() {
-  const st = useBrowserState()
+  const scope = useApp(browserScope)
+  return <ScopedBrowser key={scope} scope={scope} />
+}
+
+function ScopedBrowser({ scope }: { scope: string }) {
+  const st = useBrowserState(scope)
   const overlay = useOverlayOpen()
   const active = st.tabs.find((t) => t.id === st.activeId) ?? null
   const blank = !active || isBlank(active.url)
@@ -291,7 +298,7 @@ export function BrowserPanel() {
   })
 
   const showNative = !!active && !overlay && !blank && !active.crashed
-  useNativeView(host, showNative)
+  useNativeView(host, showNative, scope)
 
   // the address bar follows the page unless the user is typing
   useEffect(() => {
@@ -352,10 +359,10 @@ export function BrowserPanel() {
     } finally {
       setPicking(null)
     }
-    if (!r) return
+    if (!r || browserScope(useApp.getState()) !== scope) return
     const what = r.selector ? (r.selector.length > 48 ? `…${r.selector.slice(-48)}` : r.selector) : 'the selected area'
     const text = r.comment ?? (await A.promptText(`Comment on ${what}`))
-    if (!text?.trim()) return
+    if (!text?.trim() || browserScope(useApp.getState()) !== scope) return
     window.dispatchEvent(
       new CustomEvent('odex:attach', {
         detail: { type: 'browserComment', url: r.url, selector: r.selector ?? null, bounds: r.bounds ?? null, comment: text.trim(), screenshotUrl: r.screenshotUrl ?? null },
@@ -367,7 +374,8 @@ export function BrowserPanel() {
   // app shortcuts pressed while the page had keyboard focus
   useEffect(
     () =>
-      browser().onKey(({ keys }) => {
+      browser().onKey(({ keys, tabId }) => {
+        if (tabId !== st.activeId || browserScope(useApp.getState()) !== scope) return
         if (keys === 'Mod+L') {
           urlRef.current?.focus()
           urlRef.current?.select()
@@ -381,7 +389,7 @@ export function BrowserPanel() {
         const id = Object.keys(b).find((k) => canon(b[k]) === canon(keys))
         if (id) window.dispatchEvent(new CustomEvent('odex:shortcut', { detail: id }))
       }),
-    [st.activeId, closeTab],
+    [st.activeId, closeTab, scope],
   )
 
   const secure = active?.url.startsWith('https://')

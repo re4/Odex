@@ -125,9 +125,15 @@ impl<T: CdpTransport> BrowserSession<T> {
     /// `tabs`, `new_tab {url?}`, `select_tab {id}`, `close_tab {id?}`,
     /// `wait {ms | selector | text, timeout_ms?}`.
     pub async fn execute(&self, action: &str, args: &Value) -> BrowserExecuteResponse {
+        self.execute_with_access(action, args, false).await
+    }
+
+    /// Full access belongs to this action only. Do not add implicit grants
+    /// to the saved site list when the thread may switch back to Auto.
+    pub async fn execute_with_access(&self, action: &str, args: &Value, full_access: bool) -> BrowserExecuteResponse {
         let _serial = self.op.lock().await;
         let args = if args.is_object() { args.clone() } else { json!({}) };
-        let result = self.run(action.trim(), &args).await;
+        let result = self.run(action.trim(), &args, full_access).await;
         let (url, title) = self.page_info().await;
         match result {
             Ok(o) => BrowserExecuteResponse {
@@ -151,23 +157,23 @@ impl<T: CdpTransport> BrowserSession<T> {
         }
     }
 
-    async fn run(&self, action: &str, args: &Value) -> Result<Outcome> {
+    async fn run(&self, action: &str, args: &Value, full_access: bool) -> Result<Outcome> {
         self.pump().await;
         match action {
-            "navigate" | "goto" | "open" => self.navigate(args).await,
-            "back" => self.history(-1).await,
-            "forward" => self.history(1).await,
+            "navigate" | "goto" | "open" => self.navigate(args, full_access).await,
+            "back" => self.history(-1, full_access).await,
+            "forward" => self.history(1, full_access).await,
             "reload" => self.reload().await,
             "snapshot" => self.snapshot(args).await,
-            "click" => self.click(args).await,
-            "type" | "fill" => self.type_text(args).await,
+            "click" => self.click(args, full_access).await,
+            "type" | "fill" => self.type_text(args, full_access).await,
             "select" => self.select(args).await,
             "scroll" => self.scroll(args).await,
             "hover" => self.hover(args).await,
-            "press" | "key" => self.press(args).await,
+            "press" | "key" => self.press(args, full_access).await,
             "screenshot" => self.screenshot(args).await,
-            "eval" => self.eval(args).await,
-            "cdp" => self.raw_cdp(args).await,
+            "eval" => self.eval(args, full_access).await,
+            "cdp" => self.raw_cdp(args, full_access).await,
             "console" => {
                 self.pump().await;
                 let mut st = self.state();
@@ -187,7 +193,7 @@ impl<T: CdpTransport> BrowserSession<T> {
                 Ok(Outcome::text(text))
             }
             "tabs" => self.tabs().await,
-            "new_tab" => self.new_tab(args).await,
+            "new_tab" => self.new_tab(args, full_access).await,
             "select_tab" => self.select_tab(args).await,
             "close_tab" => self.close_tab(args).await,
             "wait" => self.wait(args).await,
@@ -335,9 +341,10 @@ impl<T: CdpTransport> BrowserSession<T> {
         }
     }
 
-    fn check_site(&self, url: &str) -> Result<()> {
+    fn check_site(&self, url: &str, full_access: bool) -> Result<()> {
         match self.site_decision_for(url) {
             SiteDecision::Allowed => Ok(()),
+            SiteDecision::Ask if full_access => Ok(()),
             SiteDecision::Blocked => {
                 bail!("navigation blocked: {} is on the blocked sites list or is not a web page", display_host(url))
             }
@@ -350,11 +357,11 @@ impl<T: CdpTransport> BrowserSession<T> {
 
     /// If the page ended up somewhere not allowed (redirect, link, script),
     /// leave it and report why.
-    async fn enforce_site(&self) -> Result<()> {
+    async fn enforce_site(&self, full_access: bool) -> Result<()> {
         let (Some(url), _) = self.page_info().await else {
             return Ok(());
         };
-        let Err(e) = self.check_site(&url) else {
+        let Err(e) = self.check_site(&url, full_access) else {
             return Ok(());
         };
         let marks = self.marks();
@@ -363,7 +370,7 @@ impl<T: CdpTransport> BrowserSession<T> {
             let idx = h["currentIndex"].as_i64().unwrap_or(0);
             let entries = h["entries"].as_array().cloned().unwrap_or_default();
             if let Some(prev) = usize::try_from(idx - 1).ok().and_then(|i| entries.get(i)) {
-                let prev_ok = prev["url"].as_str().is_some_and(|u| self.check_site(u).is_ok());
+                let prev_ok = prev["url"].as_str().is_some_and(|u| self.check_site(u, full_access).is_ok());
                 if prev_ok && self.send("Page.navigateToHistoryEntry", json!({ "entryId": prev["id"] })).await.is_ok() {
                     left = true;
                 }
@@ -521,11 +528,11 @@ impl<T: CdpTransport> BrowserSession<T> {
 
     // -- actions ------------------------------------------------------------
 
-    async fn navigate(&self, args: &Value) -> Result<Outcome> {
+    async fn navigate(&self, args: &Value, full_access: bool) -> Result<Outcome> {
         let raw =
             args["url"].as_str().filter(|u| !u.trim().is_empty()).ok_or_else(|| anyhow!("navigate needs `url`"))?;
         let url = normalize_url(raw);
-        self.check_site(&url)?;
+        self.check_site(&url, full_access)?;
         let timeout = Duration::from_millis(u64_arg(args, "timeout_ms", NAV_TIMEOUT.as_millis() as u64).min(120_000));
         self.pump().await;
         let before = self.marks();
@@ -539,7 +546,7 @@ impl<T: CdpTransport> BrowserSession<T> {
             self.wait_network_idle(Duration::from_millis(200), Duration::from_secs(2)).await;
             true
         };
-        self.enforce_site().await?;
+        self.enforce_site(full_access).await?;
         self.state().refs.clear();
         let (u, t) = self.page_info().await;
         let mut text = format!("Navigated to {}", u.unwrap_or(url));
@@ -552,7 +559,7 @@ impl<T: CdpTransport> BrowserSession<T> {
         Ok(Outcome::text(text))
     }
 
-    async fn history(&self, delta: i64) -> Result<Outcome> {
+    async fn history(&self, delta: i64, full_access: bool) -> Result<Outcome> {
         let dir = if delta < 0 { "back" } else { "forward" };
         let h = self.send("Page.getNavigationHistory", json!({})).await?;
         let idx = h["currentIndex"].as_i64().unwrap_or(0) + delta;
@@ -560,7 +567,7 @@ impl<T: CdpTransport> BrowserSession<T> {
         let entry =
             usize::try_from(idx).ok().and_then(|i| entries.get(i)).ok_or_else(|| anyhow!("no page to go {dir} to"))?;
         if let Some(url) = entry["url"].as_str() {
-            self.check_site(url)?;
+            self.check_site(url, full_access)?;
         }
         let before = self.marks();
         self.send("Page.navigateToHistoryEntry", json!({ "entryId": entry["id"] })).await?;
@@ -574,7 +581,7 @@ impl<T: CdpTransport> BrowserSession<T> {
             tokio::time::sleep(POLL).await;
         }
         self.wait_network_idle(Duration::from_millis(300), Duration::from_secs(3)).await;
-        self.enforce_site().await?;
+        self.enforce_site(full_access).await?;
         self.state().refs.clear();
         let (u, _) = self.page_info().await;
         Ok(Outcome::text(format!("Went {dir} to {}", u.unwrap_or_default())))
@@ -640,7 +647,7 @@ impl<T: CdpTransport> BrowserSession<T> {
         Ok(Outcome::text(text.trim_end().to_string()))
     }
 
-    async fn click(&self, args: &Value) -> Result<Outcome> {
+    async fn click(&self, args: &Value, full_access: bool) -> Result<Outcome> {
         let button = match args["button"].as_str().unwrap_or("left") {
             b @ ("left" | "right" | "middle") => b,
             other => bail!("unknown mouse button `{other}`"),
@@ -670,7 +677,7 @@ impl<T: CdpTransport> BrowserSession<T> {
             self.mouse("mouseReleased", x, y, button, 0, n).await?;
         }
         let nav = self.settle(before).await;
-        self.enforce_site().await?;
+        self.enforce_site(full_access).await?;
         Ok(Outcome { text: Some(format!("Clicked {label}{}", nav.unwrap_or_default())), bounds, ..Default::default() })
     }
 
@@ -684,7 +691,7 @@ impl<T: CdpTransport> BrowserSession<T> {
         Ok(Outcome { text: Some(format!("Hovering over {label}")), bounds: Some(rect), ..Default::default() })
     }
 
-    async fn type_text(&self, args: &Value) -> Result<Outcome> {
+    async fn type_text(&self, args: &Value, full_access: bool) -> Result<Outcome> {
         let text = args["text"].as_str().ok_or_else(|| anyhow!("type needs `text`"))?;
         let clear = args["clear"].as_bool().unwrap_or(true);
         let submit = args["submit"].as_bool().unwrap_or(false);
@@ -737,7 +744,7 @@ impl<T: CdpTransport> BrowserSession<T> {
             if let Some(nav) = self.settle(before).await {
                 msg.push_str(&nav);
             }
-            self.enforce_site().await?;
+            self.enforce_site(full_access).await?;
         }
         Ok(Outcome { text: Some(msg), bounds, ..Default::default() })
     }
@@ -811,13 +818,13 @@ impl<T: CdpTransport> BrowserSession<T> {
         )))
     }
 
-    async fn press(&self, args: &Value) -> Result<Outcome> {
+    async fn press(&self, args: &Value, full_access: bool) -> Result<Outcome> {
         let key = args["key"].as_str().ok_or_else(|| anyhow!("press needs `key` (e.g. Enter, Escape, Tab)"))?;
         self.ensure_main_frame().await;
         let before = self.marks();
         self.key(key).await?;
         let nav = self.settle(before).await;
-        self.enforce_site().await?;
+        self.enforce_site(full_access).await?;
         Ok(Outcome::text(format!("Pressed {}{}", key_name(key), nav.unwrap_or_default())))
     }
 
@@ -850,7 +857,7 @@ impl<T: CdpTransport> BrowserSession<T> {
         Ok(Outcome { text: Some(text), image: Some(image), bounds })
     }
 
-    async fn eval(&self, args: &Value) -> Result<Outcome> {
+    async fn eval(&self, args: &Value, full_access: bool) -> Result<Outcome> {
         if !self.opts.developer_mode {
             bail!("`eval` is only available in browser developer mode (enable it in settings)");
         }
@@ -874,18 +881,26 @@ impl<T: CdpTransport> BrowserSession<T> {
             None => res["description"].as_str().or_else(|| res["type"].as_str()).unwrap_or("undefined").to_string(),
         };
         self.settle(self.marks()).await;
-        self.enforce_site().await?;
+        self.enforce_site(full_access).await?;
         Ok(Outcome::text(truncate(&text, self.opts.max_snapshot_chars)))
     }
 
-    async fn raw_cdp(&self, args: &Value) -> Result<Outcome> {
+    async fn raw_cdp(&self, args: &Value, full_access: bool) -> Result<Outcome> {
         if !self.opts.developer_mode {
             bail!("raw `cdp` is only available in browser developer mode (enable it in settings)");
         }
         let method = args["method"].as_str().ok_or_else(|| anyhow!("cdp needs `method`"))?;
         let params = if args["params"].is_object() { args["params"].clone() } else { json!({}) };
-        if matches!(method, "Page.navigate" | "Target.createTarget") {
-            self.check_site(params["url"].as_str().unwrap_or_default())?;
+        // Direct target or browser commands would bypass the chat's tab list.
+        if method.starts_with("Target.")
+            || (method.starts_with("Browser.") && method != "Browser.getVersion")
+            || params.get("browserContextId").is_some()
+            || params.get("targetId").is_some()
+        {
+            bail!("browser-wide CDP commands are unavailable in a chat; use the browser tab tools");
+        }
+        if method == "Page.navigate" {
+            self.check_site(params["url"].as_str().unwrap_or_default(), full_access)?;
         }
         let r = self.send(method, params).await?;
         Ok(Outcome::text(truncate(&serde_json::to_string_pretty(&r)?, self.opts.max_snapshot_chars)))
@@ -912,18 +927,18 @@ impl<T: CdpTransport> BrowserSession<T> {
         st.refs.clear();
     }
 
-    async fn new_tab(&self, args: &Value) -> Result<Outcome> {
+    async fn new_tab(&self, args: &Value, full_access: bool) -> Result<Outcome> {
         let url = args["url"].as_str().map(str::trim).filter(|u| !u.is_empty() && *u != "about:blank");
         let url = url.map(normalize_url);
         if let Some(u) = &url {
-            self.check_site(u)?;
+            self.check_site(u, full_access)?;
         }
         let tab = self.transport.new_tab("about:blank").await?;
         self.reset_page_state();
         self.pump().await;
         let mut text = format!("Opened tab {}", tab.id);
         if let Some(u) = url {
-            let nav = self.navigate(&json!({ "url": u })).await?;
+            let nav = self.navigate(&json!({ "url": u }), full_access).await?;
             text.push_str(&format!(". {}", nav.text.unwrap_or_default()));
         }
         Ok(Outcome::text(text))
@@ -1345,6 +1360,9 @@ mod tests {
         let r = s.execute("new_tab", &json!({"url": "https://unknown.example"})).await;
         assert!(r.error.unwrap().contains("ask the user"));
         assert!(!s.transport().calls.lock().unwrap().iter().any(|c| c == "Page.navigate"));
+        assert!(s.check_site("https://unknown.example", true).is_ok());
+        assert!(s.check_site("https://evil.test", true).is_err());
+        assert!(s.check_site("https://unknown.example", false).is_err());
         // After the user approves the site for the session it is allowed (still blocked list wins).
         s.allow_site("*.example");
         assert_eq!(s.site_decision_for("https://unknown.example"), SiteDecision::Allowed);

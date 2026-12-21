@@ -229,6 +229,8 @@ pub struct GoalSetParams {
     /// Edit the existing goal in place (objective and budgets), keeping its
     /// progress, instead of starting a new one. A `null` budget removes it.
     pub edit: Option<bool>,
+    pub persistent: Option<bool>,
+    pub swarm_workers: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

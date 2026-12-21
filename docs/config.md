@@ -518,13 +518,13 @@ command = "pwsh -File C:/tools/odex-hooks/run-lint.ps1"
 
 ## `[computer_use]`
 
-Enable this in Settings → Computer Use. It defaults to off. Windows uses the built-in backend. Experimental macOS and Linux X11 support uses an optional Python 3 environment. See the [desktop setup notes](0.2.6.md#computer-use).
+Enable this in Settings → Computer Use. It defaults to off. Windows uses the built-in backend. Experimental macOS and Linux X11 support uses an optional Python 3 environment. See the [desktop setup notes](development.md#computer-use).
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `false` | Expose the computer-use tools (`screenshot`, `ui_tree`, `ui_action`, `mouse`, `keyboard`, `window`, `clipboard`, `wait`). |
 | `allowed_apps` | array of strings | `[]` | Executables the agent may act on, for example `notepad.exe` or `Code.exe`. |
-| `require_approval` | bool | `true` | Ask before each action. |
+| `require_approval` | bool | `true` | Ask before each action unless the chat has Full access. |
 | `kill_switch` | string | `"Ctrl+Alt+Escape"` | Global hotkey that stops all computer and browser actions. The desktop app registers it (Settings → Computer Use). |
 | `prefer_background` | bool | `true` | Prefer non-intrusive UI Automation patterns and background capture over real mouse and keyboard input. |
 
@@ -532,15 +532,19 @@ Password fields, UAC and credential prompts are never touched, whatever these se
 
 ## `[browser]`
 
-The in-app browser and browser-use tools.
+Each chat has its own browser tabs, history, cookies and site data. On the new-chat screen, each project has a separate browser, and **No project** has its own. Starting a chat opens a fresh browser. Switch back to a project or chat to return to its tabs while Odex is running. **Settings → Browser** clears history and site data only for the current browser.
+
+Earlier versions used a shared browser profile. Odex leaves that profile on disk and starts the separate browsers without importing its sign-ins or history.
+
+In **Full access**, Odex skips site approvals and saves downloads from active agent tabs under `Downloads/Odex` without opening them. Tabs you opened yourself still use the download dialog. Switching back to **Auto** restores prompts for sites you have not approved. Visits in Full access do not add sites to your allowlist. Blocked sites, disabled tools and the emergency stop still apply.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `true` | Expose the `browser_*` tools. |
 | `allowed_sites` | array of host globs | `[]` | Sites the agent may use without asking, for example `localhost`, `*.example.com`. |
 | `blocked_sites` | array of host globs | `[]` | Sites the agent may never open. |
-| `developer_mode` | bool | `false` | Enable `browser_eval` and raw CDP access. |
-| `cdp_url` | string | none | CDP endpoint for headless `exec` runs, for example `http://127.0.0.1:9222`. Without it, `exec` launches a headless Edge or Chrome. |
+| `developer_mode` | bool | `false` | Enable `browser_eval` and page-level CDP commands. Use the browser tab tools to manage tabs within this chat. |
+| `cdp_url` | string | none | CDP endpoint for headless `exec` runs, for example `http://127.0.0.1:9222`. The endpoint must support a separate Chromium browser context for each chat. Without it, `exec` launches headless Edge or Chrome. |
 
 ## `[memories]`
 

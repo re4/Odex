@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 
 /// Environment variable that overrides browser discovery.
 pub const BROWSER_ENV: &str = "ODEX_BROWSER";
@@ -13,6 +13,10 @@ pub const BROWSER_ENV: &str = "ODEX_BROWSER";
 /// usual install locations of Edge, Chrome, Chromium and Brave for the
 /// current platform, then `PATH`.
 pub fn find_browser() -> Option<PathBuf> {
+    configured_browser().or_else(|| candidates().into_iter().find(|p| p.is_file()))
+}
+
+fn configured_browser() -> Option<PathBuf> {
     for var in [BROWSER_ENV, "CHROME_PATH"] {
         if let Some(p) = std::env::var_os(var).map(PathBuf::from) {
             if p.is_file() {
@@ -20,7 +24,7 @@ pub fn find_browser() -> Option<PathBuf> {
             }
         }
     }
-    candidates().into_iter().find(|p| p.is_file())
+    None
 }
 
 #[cfg(windows)]
@@ -111,15 +115,40 @@ fn on_path(names: &[&str]) -> Vec<PathBuf> {
 /// random DevTools port. Returns the child (killed on drop) and the HTTP
 /// DevTools endpoint (`http://127.0.0.1:<port>`).
 pub async fn launch_headless_browser(user_data_dir: &Path) -> Result<(tokio::process::Child, String)> {
-    let exe = find_browser().ok_or_else(|| {
-        anyhow!("no Chromium-based browser found (install Edge or Chrome, or set {BROWSER_ENV} to its executable)")
-    })?;
+    if let Some(exe) = configured_browser() {
+        return launch(&exe, user_data_dir).await;
+    }
+    // An installed browser may exit immediately without exposing DevTools.
+    // Never give a fallback installation the first browser's profile.
+    let mut tried = std::collections::HashSet::new();
+    let mut failures = Vec::new();
+    for exe in candidates() {
+        if !exe.is_file() || !tried.insert(exe.clone()) {
+            continue;
+        }
+        let dir = if tried.len() == 1 {
+            user_data_dir.to_owned()
+        } else {
+            user_data_dir.join(format!("fallback-{}", tried.len()))
+        };
+        match launch(&exe, &dir).await {
+            Ok(browser) => return Ok(browser),
+            Err(error) => failures.push(error.to_string()),
+        }
+    }
+    if !failures.is_empty() {
+        bail!("no headless browser started: {}", failures.join("; "));
+    }
+    bail!("no Chromium-based browser found (install Edge or Chrome, or set {BROWSER_ENV} to its executable)")
+}
+
+async fn launch(exe: &Path, user_data_dir: &Path) -> Result<(tokio::process::Child, String)> {
     std::fs::create_dir_all(user_data_dir)
         .with_context(|| format!("creating browser profile dir {}", user_data_dir.display()))?;
     let port_file = user_data_dir.join("DevToolsActivePort");
     let _ = std::fs::remove_file(&port_file);
 
-    let mut cmd = tokio::process::Command::new(&exe);
+    let mut cmd = tokio::process::Command::new(exe);
     cmd.arg("--headless=new")
         .arg("--remote-debugging-port=0")
         .arg(format!("--user-data-dir={}", user_data_dir.display()))

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { Moon, PanelLeft, PanelRight, SquareTerminal, Sun } from 'lucide-react'
-import { afterReady, isRunning, useApp } from '@/store/app'
+import { afterReady, isRunning, sessionScope, useApp } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import { useShortcuts } from '@/lib/shortcuts'
 import * as A from '@/lib/actions'
@@ -183,6 +183,7 @@ function TitleBar({ homeToolsRef }: { homeToolsRef: (node: HTMLDivElement | null
 }
 
 export function App() {
+  const scope = useApp(sessionScope)
   const [homeTools, setHomeTools] = useState<HTMLDivElement | null>(null)
   const settings = useApp((s) => s.settings)
   const ui = useApp((s) => s.ui)
@@ -226,9 +227,10 @@ export function App() {
         if (c.command === 'nextAttention') nextAttention()
       }),
       window.odex.onAppshot((shot) => window.dispatchEvent(new CustomEvent('odex:attach', { detail: { type: 'appshot', ...shot } }))),
-      // engine asks to show a URL in the in-app browser (e.g. a dev server it started)
+      // Local server links are opened once by the native host in the owning browser.
+      window.odex.browser.onOpen(() => useApp.getState().setUi({ sidePanelOpen: true, sidePanelTab: 'browser' })),
       window.odex.onNotification(({ method, params }) => {
-        if (method === 'openUrl' && params.target === 'inApp' && /^(https?|file):/.test(params.url)) {
+        if (REMOTE_HOST && method === 'openUrl' && params.target === 'inApp' && params.threadId && params.threadId === useApp.getState().selectedThreadId && /^(https?|file):/.test(params.url)) {
           void window.odex.browser.newTab(params.url)
           useApp.getState().setUi({ sidePanelOpen: true, sidePanelTab: 'browser' })
         }
@@ -419,7 +421,7 @@ export function App() {
               ) : ui.view === 'thread' ? (
                 <ThreadView />
               ) : (
-                <HomeView homeTools={homeTools} />
+                <HomeView key={scope} homeTools={homeTools} />
               )}
             </div>
             {showSide && (
@@ -433,7 +435,7 @@ export function App() {
                   style={fullSide ? undefined : { width: ui.sidePanelWidth }}
                 >
                   <Suspense fallback={<span className="spinner" aria-label="Opening side panel" />}>
-                    <SidePanel width={ui.sidePanelWidth} full={fullSide} />
+                    <SidePanel key={scope} width={ui.sidePanelWidth} full={fullSide} />
                   </Suspense>
                 </aside>
               </>
@@ -443,7 +445,7 @@ export function App() {
             <>
               <ResizeHandle axis="y" invert value={ui.bottomHeight} min={120} max={Math.max(140, window.innerHeight - 260)} onChange={(v) => setUi({ bottomHeight: v })} label="Resize bottom panel" />
               <Suspense fallback={<div aria-busy="true" style={{ height: ui.bottomHeight }} />}>
-                <BottomPanel height={ui.bottomHeight} />
+                <BottomPanel key={scope} height={ui.bottomHeight} />
               </Suspense>
             </>
           )}

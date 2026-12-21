@@ -10,7 +10,7 @@ import { Callout, SaveState, Section, joinPath, readText, useAutosave, useEngine
 const MODES: Array<{ id: PermissionMode; title: string; desc: string; icon: typeof Lock }> = [
   { id: 'read-only', title: 'Read only', desc: 'Reads and searches freely. Every edit and every command that is not known to be read-only asks first.', icon: Lock },
   { id: 'auto', title: 'Auto', desc: 'Edits the workspace and runs commands in the sandbox. Asks before network access, escalation or anything outside the workspace.', icon: ShieldCheck },
-  { id: 'full-access', title: 'Full access', desc: 'No sandbox and no approvals. Commands run with your full user rights.', icon: Zap },
+  { id: 'full-access', title: 'Full access', desc: 'No sandbox or Odex approvals. Commands use your account rights. Agent browser downloads save automatically.', icon: Zap },
 ]
 
 const APPROVAL_POLICIES: ApprovalPolicy[] = ['untrusted', 'on-failure', 'on-request', 'never']

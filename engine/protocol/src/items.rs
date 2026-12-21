@@ -42,6 +42,14 @@ pub struct Goal {
     pub tokens_used: u64,
     pub turns: u32,
     pub last_update: Option<String>,
+    // Older rollouts only had the objective and the last status line.
+    #[serde(default)]
+    pub persistent: bool,
+    #[serde(default)]
+    pub checkpoints: Vec<String>,
+    // Zero disables the optional team. Older goals stay single-lead.
+    #[serde(default)]
+    pub swarm_workers: u32,
 }
 
 /// The model a thread's last turn ran on (for downgrade detection).

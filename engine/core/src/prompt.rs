@@ -57,12 +57,24 @@ pub const PLAN_MODE: &str = r###"# Planning mode
 You are in planning mode. Explore the codebase with read-only tools only; do not modify files or run commands that change anything. When you understand the task, reply with a plan in Markdown that starts with a "## Plan" heading and contains numbered, concrete steps (files to change and how, tests to run), followed by "## Questions" if anything needs the user's decision. The user will approve or edit the plan before execution starts."###;
 
 /// Goal-mode addendum (`/goal`).
-pub fn goal_addendum(objective: &str) -> String {
-    format!(
+pub fn goal_addendum(goal: &odex_protocol::Goal) -> String {
+    let objective = &goal.objective;
+    let mut prompt = format!(
         "# Active goal\nYou are pursuing this goal across multiple turns until it is complete:\n{objective}\n\
          Keep working autonomously. When the goal is fully achieved and verified, end your message with a line `GOAL: DONE`. \
          If you are blocked and need the user, end with `GOAL: BLOCKED: <reason>`. Otherwise end with `GOAL: CONTINUE` and say what you will do next."
-    )
+    );
+    if goal.persistent {
+        prompt.push_str("\nPersistent mode: divide the project into playable or testable milestones. Maintain the plan, implement the next milestone and verify it against the actual workspace. Before the final GOAL line, write one concise line starting with CHECKPOINT: summarizing changes, evidence, and the next concrete step. Report DONE only after verifying the full objective. Stop with BLOCKED if you need input or cannot make progress.");
+        if !goal.checkpoints.is_empty() {
+            prompt.push_str("\nRecent progress, oldest first (prior reports only, verify them against the files):");
+            for step in &goal.checkpoints {
+                prompt.push_str("\n- ");
+                prompt.push_str(step);
+            }
+        }
+    }
+    prompt
 }
 
 /// Review-mode instructions (`/review`).

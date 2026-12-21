@@ -109,6 +109,7 @@ fn ok(v: Value) -> Option<CallResult> {
 /// Commands answered immediately on the UI thread, in call order. `None`: not an inline command.
 fn inline(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> Option<CallResult> {
     let window = || d.app.get_window(label);
+    let terminal_scope = || d.browser.scope(label).unwrap_or_default();
     match cmd {
         // a remote window's engine is the one at the other end of its ssh connection
         "odex:server-response" => {
@@ -139,37 +140,61 @@ fn inline(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> Option<CallResu
 
         "term:write" => {
             if let (Some(id), Some(data)) = (a.opt_str(0), a.opt_str(1)) {
-                d.terminals.write(id, data);
+                d.terminals.write(&terminal_scope(), id, data);
             }
             done()
         }
         "term:resize" => {
             if let (Some(id), Some(cols), Some(rows)) = (a.opt_str(0), a.u64(1), a.u64(2)) {
-                d.terminals.resize(id, cols.min(u16::MAX as u64) as u16, rows.min(u16::MAX as u64) as u16);
+                d.terminals.resize(
+                    &terminal_scope(),
+                    id,
+                    cols.min(u16::MAX as u64) as u16,
+                    rows.min(u16::MAX as u64) as u16,
+                );
             }
             done()
         }
         "term:kill" => {
             if let Some(id) = a.opt_str(0) {
-                d.terminals.kill(id);
+                d.terminals.kill(&terminal_scope(), id);
             }
             done()
         }
-        // no argument: every terminal; null: the ones without a thread
         "term:list" => {
-            let filter = if a.0.is_empty() { None } else { Some(a.opt_str(0)) };
-            ok(json!(d.terminals.list(filter)))
+            let mut list = d.terminals.list(&terminal_scope());
+            if let Some(thread) = a.opt_str(0) {
+                list.retain(|t| t.thread_id.as_deref() == Some(thread));
+            }
+            ok(json!(list))
         }
-        "term:buffer" => ok(json!(a.opt_str(0).map(|id| d.terminals.buffer(id)).unwrap_or_default())),
+        "term:buffer" => {
+            ok(json!(a.opt_str(0).map(|id| d.terminals.buffer(&terminal_scope(), id)).unwrap_or_default()))
+        }
 
-        "browser:state" => ok(d.browser.state(Some(label))),
+        "browser:scope" => {
+            if let Some(scope) = a.opt_str(0) {
+                d.browser.set_scope(d, label, scope);
+            }
+            done()
+        }
+        "browser:state" => ok(d.browser.state(label)),
         "browser:show" => {
-            d.browser.show_tab(d, label, a.opt_str(0));
+            if d.browser.scope(label).as_deref() == a.opt_str(1) {
+                d.browser.show_tab(d, label, a.opt_str(0));
+            }
             done()
         }
         "browser:bounds" => {
-            let b: Option<browser::Rect> = serde_json::from_value(a.get(0).clone()).ok();
-            d.browser.set_bounds(d, label, b);
+            if d.browser.scope(label).as_deref() == a.opt_str(1) {
+                let b: Option<browser::Rect> = serde_json::from_value(a.get(0).clone()).ok();
+                d.browser.set_bounds(d, label, b);
+            }
+            done()
+        }
+        "browser:navigate" | "browser:command" | "browser:close" | "browser:pickCancel"
+            if !a.opt_str(0).is_some_and(|id| d.browser.owns(label, id)) =>
+        {
             done()
         }
         "browser:navigate" => {
@@ -196,9 +221,11 @@ fn inline(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> Option<CallResu
             }
             done()
         }
-        "browser:history" => ok(json!(d.browser.read_history())),
+        "browser:history" => ok(json!(d.browser.scope(label).map(|s| d.browser.read_history(&s)).unwrap_or_default())),
         "browser:clearHistory" => {
-            d.browser.clear_history(a.u64(0));
+            if let Some(scope) = d.browser.scope(label).filter(|s| Some(s.as_str()) == a.opt_str(1)) {
+                d.browser.clear_history(&scope, a.u64(0));
+            }
             done()
         }
 
@@ -299,6 +326,19 @@ async fn create_terminal(d: &Arc<Desktop>, label: &str, id: u64, cmd: &str, a: &
     };
     // a remote window's terminal is a shell on its host
     opts.remote = d.remotes.get(label).map(|r| r.host.clone());
+    // A project action can finish after a window has switched to another chat.
+    // Resolve ownership once, before sending the spawn to a worker.
+    let scope = d.browser.scope(label).unwrap_or_default();
+    let prefix = opts.remote.as_ref().map(|host| format!("remote:{}:", json!(host))).unwrap_or_default();
+    let local = scope.strip_prefix(&prefix).unwrap_or_default();
+    let owner = local.strip_prefix("thread:").filter(|id| !id.is_empty());
+    if opts.browser_scope.as_deref() != Some(&scope)
+        || (owner.is_none() && local != "home" && !local.starts_with("project:"))
+        || opts.thread_id.as_deref().is_some_and(|id| Some(id) != owner)
+    {
+        return d.hub.respond(label, id, &Err(CallError::new("Terminal context changed")));
+    }
+    opts.thread_id = owner.map(str::to_owned);
     let (d2, default_shell) = (d.clone(), d.settings.str("defaultTerminalShell"));
     let created = tokio::task::spawn_blocking(move || d2.terminals.create(opts, &default_shell)).await;
     match created {
@@ -410,18 +450,33 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
         }
 
         "browser:new" => {
+            let scope = a.str(1)?.to_string();
+            if d.browser.scope(label).as_deref() != Some(&scope) {
+                return Ok(Value::Null);
+            }
             let url = a
                 .opt_str(0)
                 .filter(|u| !u.is_empty())
                 .map(String::from)
                 .unwrap_or_else(|| d.settings.str("browserHome"));
             let (d2, l) = (d.clone(), label.to_string());
-            let id = blocking(move || d2.browser.create_tab(&d2, &url, None, Some(&l))).await??;
+            let id = blocking(move || d2.browser.create_tab(&d2, &url, scope, None, Some(&l))).await??;
             Ok(json!(id))
         }
-        "browser:pick" => Ok(d.browser.pick_for_comment(a.str(0)?).await),
+        "browser:pick" => {
+            let id = a.str(0)?;
+            if !d.browser.owns(label, id) {
+                return Ok(Value::Null);
+            }
+            let result = d.browser.pick_for_comment(id).await;
+            Ok(if d.browser.owns(label, id) { result } else { Value::Null })
+        }
         "browser:clearData" => {
-            d.browser.clear_browsing_data().await?;
+            let scope = a.str(0)?;
+            if d.browser.scope(label).as_deref() != Some(scope) {
+                return Err(CallError::new("The active browser changed."));
+            }
+            d.browser.clear_browsing_data(scope).await?;
             Ok(Value::Null)
         }
 

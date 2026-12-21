@@ -847,7 +847,7 @@ async fn browser_session(engine: &Engine, rt: &ThreadRt, s: &Settings) -> anyhow
                 g.as_ref().unwrap().1.clone()
             }
         };
-        Arc::new(odex_browser_bridge::WsTransport::connect(&endpoint).await?)
+        Arc::new(odex_browser_bridge::WsTransport::connect_isolated(&endpoint).await?)
     };
     let opts = BrowserOptions {
         developer_mode: s.browser.developer_mode,
@@ -898,14 +898,18 @@ async fn browser_call(
     };
     engine.emitter().item_started(&rt.id, &tctx.turn_id, &item);
     // site permission for navigation
-    if action == "navigate" {
+    if matches!(action.as_str(), "navigate" | "new_tab") && rt.thread().permission_mode != PermissionMode::FullAccess {
         let url = args["url"].as_str().unwrap_or("");
         if session.site_decision_for(url) == odex_browser_bridge::SiteDecision::Ask
             && !rt.session_allow.lock().unwrap().sites.contains(&host_of(url))
         {
             let kind = ApprovalKind::Browser { site: host_of(url), action: action.clone(), arguments: args.clone() };
             match approval::request(engine, rt, &tctx.turn_id, Some(item_id.clone()), kind, &tctx.cancel).await {
-                ApprovalDecision::Approve | ApprovalDecision::Custom { .. } => session.allow_site(&host_of(url)),
+                ApprovalDecision::Approve | ApprovalDecision::Custom { .. } => {
+                    if rt.thread().permission_mode != PermissionMode::FullAccess {
+                        session.allow_site(&host_of(url));
+                    }
+                }
                 ApprovalDecision::ApproveForSession => {
                     session.allow_site(&host_of(url));
                     rt.session_allow.lock().unwrap().sites.insert(host_of(url));
@@ -929,7 +933,8 @@ async fn browser_call(
             }
         }
     }
-    let r = session.execute(&action, args).await;
+    let full_access = rt.thread().permission_mode == PermissionMode::FullAccess;
+    let r = session.execute_with_access(&action, args, full_access).await;
     let ok = r.ok;
     let mut text = String::new();
     if let Some(u) = &r.url {

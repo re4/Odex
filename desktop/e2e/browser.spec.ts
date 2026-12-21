@@ -263,7 +263,9 @@ test('browser settings: site lists, developer mode and history', async () => {
   expect(cfg.effective.browser.developer_mode).toBe(true)
   expect(cfg.effective.browser.allowed_sites).toContain('https://docs.rs')
 
-  await expect(page.getByText('Odex Fixture Page').first()).toBeVisible()
+  // The first visit belonged to the new-chat screen, before this chat existed.
+  await expect(page.getByText('Agent Fixture Page').first()).toBeVisible()
+  await expect(page.getByText('Odex Fixture Page', { exact: true })).toHaveCount(0)
   await shot('settings-browser-light')
   await page.getByRole('button', { name: 'Last hour' }).click()
   await expect(page.getByText('No history yet.')).toBeVisible()
