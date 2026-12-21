@@ -116,13 +116,16 @@ test('create an automation with a project target and a custom schedule', async (
   await expect(card).toBeVisible()
   await expect(card).toContainText('Monthly on the 22nd at 08:00')
   await expect(card).toContainText('project')
-  await expect(card).toContainText(/Next (in \d+d|on )/)
+  // The 22nd can be hours or minutes away when this test runs.
+  await expect(card).toContainText(/Next (?:in (?:<1m|\d+[mhd])|on )/)
   await expect(card).toContainText('Never run')
 
   const saved = await page.evaluate(async () => (await (window as any).odex.request('automation/list', {})).automations)
   expect(saved).toHaveLength(1)
   expect(saved[0]).toMatchObject({ name: 'Nightly check', schedule: '0 8 22 * *', target: 'project', permissionMode: 'auto', runMode: 'local', enabled: true })
   expect(saved[0].id).toBeTruthy()
+  const next = new Date(saved[0].nextRunAt)
+  expect([next.getDate(), next.getHours(), next.getMinutes()]).toEqual([22, 8, 0])
 
   // editing maps the stored schedule back into the editor
   await card.getByRole('button', { name: 'Edit' }).click()
