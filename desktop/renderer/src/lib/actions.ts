@@ -1,7 +1,7 @@
 import type { PermissionMode, ReasoningEffort, RunMode, ThreadKind, TurnMode, UserInput } from '@shared/index'
 import { REMOTE_HOST, isRemote } from '@/lib/remote'
 import { call, toast } from '@/lib/rpc'
-import { useApp } from '@/store/app'
+import { sessionScope, useApp } from '@/store/app'
 
 /** Prompt the user for text (simple, keyboard-friendly). */
 export function promptText(title: string, initial = ''): Promise<string | null> {
@@ -33,6 +33,7 @@ export interface NewThreadOpts {
 
 export async function createThread(opts: NewThreadOpts = {}): Promise<string | null> {
   try {
+    const origin = useApp.getState()
     const r = await call('thread/start', {
       projectId: opts.projectId ?? undefined,
       cwd: opts.cwd,
@@ -50,8 +51,8 @@ export async function createThread(opts: NewThreadOpts = {}): Promise<string | n
     const s = useApp.getState()
     s.applyNotification('thread/started', { thread: r.thread })
     // `/ide-context` was turned on before the thread existed
-    if (s.ui.newThreadIdeContext && !opts.ephemeral) await call('thread/update', { threadId: r.thread.id, ideContext: true }).catch(() => {})
-    await s.selectThread(r.thread.id)
+    if (origin.ui.newThreadIdeContext && !opts.ephemeral) await call('thread/update', { threadId: r.thread.id, ideContext: true }).catch(() => {})
+    if (sessionScope(origin) === sessionScope(useApp.getState())) await s.selectThread(r.thread.id)
     return r.thread.id
   } catch (e) {
     toast(`Could not start a thread: ${(e as Error).message}`, 'error')
@@ -442,11 +443,11 @@ export function openSidePanel(tab: import('@/store/app').SidePanelTab): void {
 export function parseDuration(raw: string): number | null {
   const t = raw.trim().toLowerCase().replace(/\s+/g, '')
   if (!t) return null
-  if (/^\d+(\.\d+)?$/.test(t)) return Math.round(Number(t) * 60)
-  if (!/^(\d+(\.\d+)?[dhms])+$/.test(t)) return null
+  const duration = /^\d+(\.\d+)?$/.test(t) ? `${t}m` : t
+  if (!/^(\d+(\.\d+)?[dhms])+$/.test(duration)) return null
   let total = 0
-  for (const m of t.matchAll(/(\d+(?:\.\d+)?)([dhms])/g)) total += Number(m[1]) * { d: 86400, h: 3600, m: 60, s: 1 }[m[2] as 'd' | 'h' | 'm' | 's']
-  return total > 0 ? Math.round(total) : null
+  for (const m of duration.matchAll(/(\d+(?:\.\d+)?)([dhms])/g)) total += Number(m[1]) * { d: 86400, h: 3600, m: 60, s: 1 }[m[2] as 'd' | 'h' | 'm' | 's']
+  return Math.round(total) > 0 && Math.round(total) <= 0xffffffff ? Math.round(total) : null
 }
 
 /** `200k`, `1.5m`, `50000` → tokens; null if unparsable. */
@@ -455,7 +456,7 @@ export function parseTokenCount(raw: string): number | null {
   if (!m) return null
   const unit = m[2].toLowerCase()
   const n = Number(m[1]) * (unit === 'k' ? 1_000 : unit === 'm' ? 1_000_000 : 1)
-  return n > 0 ? Math.round(n) : null
+  return Math.round(n) > 0 && Number.isSafeInteger(Math.round(n)) ? Math.round(n) : null
 }
 
 /** 5400 → `1h30m`, 90 → `1m30s`. */
@@ -463,7 +464,7 @@ export function formatDuration(secs: number): string {
   const h = Math.floor(secs / 3600)
   const m = Math.floor((secs % 3600) / 60)
   const s = Math.floor(secs % 60)
-  return [h ? `${h}h` : '', m ? `${m}m` : '', s && !h ? `${s}s` : ''].filter(Boolean).join('') || '0m'
+  return [h ? `${h}h` : '', m ? `${m}m` : '', s ? `${s}s` : ''].filter(Boolean).join('') || '0m'
 }
 
 /** 200000 → `200k`, 1500000 → `1.5m`. */
@@ -475,6 +476,8 @@ export function formatTokenCount(n: number): string {
 
 export interface GoalArgs {
   objective: string
+  persistent?: boolean
+  swarmWorkers?: number
   /** undefined: not given; null: removed (`--time none`). */
   timeBudgetSecs?: number | null
   tokenBudget?: number | null
@@ -487,6 +490,18 @@ export function parseGoalArgs(arg: string): GoalArgs {
   const rest: string[] = []
   const out: GoalArgs = { objective: '' }
   for (let i = 0; i < words.length; i++) {
+    if (words[i] === '--swarm' || words[i] === '--no-swarm' || words[i].startsWith('--swarm=')) {
+      const value = words[i]
+      if (value === '--no-swarm') out.swarmWorkers = 0
+      else if (value === '--swarm') out.swarmWorkers = 3
+      else if (/^--swarm=[2-8]$/.test(value)) out.swarmWorkers = Number(value.slice(8))
+      else return { objective: '', error: 'Choose 2–8 workers with --swarm=3 or disable them with --no-swarm.' }
+      continue
+    }
+    if (words[i] === '--persistent' || words[i] === '--no-persistent') {
+      out.persistent = words[i] === '--persistent'
+      continue
+    }
     const m = /^--(time|tokens)(?:=(.*))?$/.exec(words[i])
     if (!m) {
       rest.push(words[i])
@@ -594,8 +609,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     name: 'goal',
-    description: 'Set a persistent goal the agent keeps pursuing. Budgets: --time 30m (1h30m, 90s) and --tokens 200k (1.5m); options alone edit the current goal. Also /goal pause, resume, clear',
-    args: '<objective> [--time 30m] [--tokens 200k]',
+    description: 'Work toward a goal. Add --persistent for checkpoints and --swarm for parallel workers. Use /goal pause, resume or clear.',
+    args: '<objective> [--persistent] [--swarm=3] [--time 30m] [--tokens 200k]',
     run: async (tid, arg) => {
       const a = arg.trim()
       const control = !a || ['clear', 'pause', 'resume'].includes(a)
@@ -622,14 +637,16 @@ export const SLASH_COMMANDS: SlashCommand[] = [
           await call('thread/goal/set', {
             threadId: id,
             objective: live.objective,
+            persistent: g.persistent,
+            swarmWorkers: g.swarmWorkers,
             timeBudgetSecs: g.timeBudgetSecs !== undefined ? g.timeBudgetSecs : (live.timeBudgetSecs ?? null),
             tokenBudget: g.tokenBudget !== undefined ? g.tokenBudget : (live.tokenBudget ?? null),
             edit: true,
           })
-          toast('Goal budget updated')
+          toast('Goal updated')
           return
         }
-        await call('thread/goal/set', { threadId: id, objective: g.objective, timeBudgetSecs: g.timeBudgetSecs ?? null, tokenBudget: g.tokenBudget ?? null })
+        await call('thread/goal/set', { threadId: id, objective: g.objective, persistent: g.persistent, swarmWorkers: g.swarmWorkers, timeBudgetSecs: g.timeBudgetSecs ?? null, tokenBudget: g.tokenBudget ?? null })
       } catch (e) {
         toast((e as Error).message, 'error')
       }

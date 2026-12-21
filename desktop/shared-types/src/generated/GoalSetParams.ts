@@ -5,4 +5,4 @@ export type GoalSetParams = { threadId: string, objective: string, timeBudgetSec
  * Edit the existing goal in place (objective and budgets), keeping its
  * progress, instead of starting a new one. A `null` budget removes it.
  */
-edit?: boolean | null, };
+edit?: boolean | null, persistent?: boolean | null, swarmWorkers?: number | null, };

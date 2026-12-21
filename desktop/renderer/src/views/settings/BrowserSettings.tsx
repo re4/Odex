@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ExternalLink, Plus, X } from 'lucide-react'
 import type { BrowserToml, ConfigReadResponse, JsonValue } from '@shared/index'
-import { useApp } from '@/store/app'
+import { browserScope, useApp } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
 import { Toggle, relativeTime } from '@/components/ui'
@@ -121,6 +121,11 @@ function openInBrowser(url: string): void {
 }
 
 export function BrowserSettings() {
+  const scope = useApp(browserScope)
+  return <ScopedBrowserSettings key={scope} scope={scope} />
+}
+
+function ScopedBrowserSettings({ scope }: { scope: string }) {
   const [cfg, write, error] = useConfig()
   const home = useApp((s) => s.settings?.browserHome ?? 'about:blank')
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
@@ -140,16 +145,18 @@ export function BrowserSettings() {
   const developer = br.developer_mode ?? false
 
   const clearHistory = async (ms?: number) => {
-    if (!ms && !(await A.confirmDialog('Clear all browsing history', 'Remove every page from the in-app browser history? This cannot be undone.', 'Clear history', true))) return
-    await window.odex.browser.clearHistory(ms ? Date.now() - ms : undefined)
+    if (!ms && !(await A.confirmDialog('Clear all browsing history', 'Remove every page from this browser’s history? Other chats and projects will keep their history.', 'Clear history', true))) return
+    if (browserScope(useApp.getState()) !== scope) return
+    await window.odex.browser.clearHistory(ms ? Date.now() - ms : undefined, scope)
     reloadHistory()
     toast(ms ? `Cleared history from the last ${ms === HOUR ? 'hour' : 'day'}` : 'Browsing history cleared', 'success')
   }
 
   const clearData = async () => {
-    if (!(await A.confirmDialog('Clear cookies and site data', 'Sign out of every site in the in-app browser and delete its cookies, storage and cache? Your own browser is not affected.', 'Clear data', true))) return
+    if (!(await A.confirmDialog('Clear cookies and site data', 'Sign out of sites in this browser and delete its cookies, storage and cache? Other chats and projects will keep their data.', 'Clear data', true))) return
+    if (browserScope(useApp.getState()) !== scope) return
     try {
-      await window.odex.browser.clearData()
+      await window.odex.browser.clearData(scope)
       toast('Cookies and site data cleared', 'success')
     } catch (e) {
       toast(`Could not clear site data: ${(e as Error).message}`, 'error')
@@ -207,12 +214,12 @@ export function BrowserSettings() {
       <Row label="New tab page" hint="Opened by New tab (Ctrl+T). Use about:blank for the built-in start page with local servers and recent pages.">
         <TextSetting value={home} onSave={(v) => void useApp.getState().setSettings({ browserHome: v.trim() || 'about:blank' })} label="New tab page" placeholder="about:blank" mono />
       </Row>
-      <Row label="Cookies and site data" hint="The in-app browser has its own profile, separate from Odex and from your browser.">
+      <Row label="Cookies and site data" hint="History and site data belong to the current chat or project. Clearing them here leaves other browsers alone.">
         <button className="btn btn-sm" onClick={() => void clearData()}>
           Clear cookies and site data…
         </button>
       </Row>
-      <Row label="Clear browsing history" hint={history ? `${history.length} visit${history.length === 1 ? '' : 's'} stored on this computer` : ' '}>
+      <Row label="Clear browsing history" hint={history ? `${history.length} visit${history.length === 1 ? '' : 's'} in this browser` : ' '}>
         <div className="row" style={{ gap: 6 }}>
           <button className="btn btn-sm" onClick={() => void clearHistory(HOUR)}>
             Last hour

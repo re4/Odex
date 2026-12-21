@@ -7,7 +7,7 @@ Odex talks to any server that speaks the Chat Completions API (`/v1/chat/complet
 - what Odex's Doctor checks
 - how to fix the common problems
 
-Parser names and API behavior were checked against **vLLM v0.30.0** (September 2026). The research notes, with sources, are in [`research/vllm-flags.md`](research/vllm-flags.md). The commands below are the ones shipped in [`presets/models.toml`](../presets/models.toml), so Odex's Doctor suggests the same flags.
+The commands below use the parser names and API behavior from **vLLM v0.30.0** (September 2026). Odex’s Doctor reads the same flags from [`presets/models.toml`](../presets/models.toml).
 
 > **Status:** these commands come from the vLLM source, the vLLM recipes and the model cards. The Odex test endpoint was unreachable while this guide was written, so they have not yet been run end to end against Odex. Run the [smoke suite](#smoke-testing-a-server-with-odex) on your own server to check your setup.
 

@@ -9,4 +9,4 @@ status: string,
  * When the goal was paused (`thread/goal/pause`); paused time does not
  * count against the time budget.
  */
-pausedAt?: number | null, startedAt: number, timeBudgetSecs?: number | null, tokenBudget?: number | null, tokensUsed: number, turns: number, lastUpdate?: string | null, };
+pausedAt?: number | null, startedAt: number, timeBudgetSecs?: number | null, tokenBudget?: number | null, tokensUsed: number, turns: number, lastUpdate?: string | null, persistent: boolean, checkpoints: Array<string>, swarmWorkers: number, };

@@ -884,7 +884,7 @@ async fn exec_command(o: &Out<'_>) -> ToolOutcome {
             .chain([("ODEX".to_string(), "1".to_string())])
             .collect(),
         sandbox: if sandboxed { Some(sandbox_request(o.engine, o.rt, &s, true, readonly)) } else { None },
-        on_url: Some(crate::sessions::dev_url_hook(o.engine.emitter())),
+        on_url: Some(crate::sessions::dev_url_hook(o.engine.emitter(), o.rt.id.clone())),
     };
     let session = match o.engine.sessions.start(spec).await {
         Ok(s) => s,
@@ -923,7 +923,7 @@ async fn exec_command(o: &Out<'_>) -> ToolOutcome {
 
 async fn write_stdin(o: &Out<'_>) -> ToolOutcome {
     let id = o.args["session_id"].as_str().unwrap_or("");
-    let Some(session) = o.engine.sessions.get(id) else {
+    let Some(session) = o.engine.sessions.for_thread(id, &o.rt.id) else {
         let known: Vec<String> = o.engine.sessions.list(Some(&o.rt.id)).into_iter().map(|s| s.id).collect();
         return o.err(format!("no session `{id}` (known: {})", known.join(", ")));
     };

@@ -135,38 +135,80 @@ pub fn spawn_followups(engine: Engine, rt: Arc<ThreadRt>, final_text: String) {
     });
 }
 
-/// After a completed turn with an active goal: update progress and decide whether to
-/// continue automatically. Returns the input of the goal's next turn when it should.
-pub fn goal_after_turn(engine: &Engine, rt: &Arc<ThreadRt>, f: &Finished) -> Option<Vec<UserInput>> {
-    let t = rt.thread();
-    let goal = t.goal.clone().filter(|g| g.status == "active")?;
-    let text = f.final_text.as_str();
-    let upper = text.to_uppercase();
-    let mut g = goal.clone();
-    g.turns += 1;
-    g.tokens_used += f.turn.usage.total_tokens;
-    g.last_update = Some(text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(200).collect());
-    let elapsed = ((now_ms() - g.started_at) / 1000).max(0) as u32;
-    if upper.contains("GOAL: DONE") {
+pub fn budget_reached(g: &Goal, pending_tokens: u64) -> bool {
+    let elapsed = g.paused_at.unwrap_or_else(now_ms).saturating_sub(g.started_at);
+    g.time_budget_secs.is_some_and(|b| elapsed >= i64::from(b) * 1000)
+        || g.token_budget.is_some_and(|b| g.tokens_used.saturating_add(pending_tokens) >= b)
+}
+
+/// A newly loaded thread has no running turn. Never silently spend tokens or
+/// charge the time Odex was closed against a saved goal.
+pub fn restore_goal(thread: &mut Thread) {
+    if let Some(g) = thread.goal.as_mut().filter(|g| g.status == "active") {
+        g.status = "paused".into();
+        g.paused_at = Some(thread.updated_at.max(g.started_at).min(now_ms()));
+    }
+}
+
+const CHECKPOINT_LIMIT: usize = 5;
+
+fn checkpoint(text: &str) -> Option<String> {
+    let lines = || text.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    let progress = lines()
+        .find_map(|line| line.strip_prefix("CHECKPOINT:").map(str::trim))
+        .filter(|s| !s.is_empty())
+        .or_else(|| lines().find(|line| !line.to_ascii_uppercase().starts_with("GOAL:")))?;
+    Some(progress.chars().take(480).collect())
+}
+
+/// Update the live metadata in the same critical section as turn completion.
+/// A late result must never overwrite a pause, a cleared goal or a replacement.
+pub fn goal_after_turn(g: &mut Goal, original: Option<&Goal>, f: &Finished) {
+    let Some(original) = original.filter(|o| o.status == "active" && o.started_at == g.started_at) else { return };
+    if !matches!(g.status.as_str(), "active" | "paused") {
+        return;
+    }
+    g.tokens_used = g.tokens_used.saturating_add(f.turn.usage.total_tokens);
+    if g.status == "paused" || original.objective != g.objective {
+        return;
+    }
+    g.turns = g.turns.saturating_add(1);
+    let text = f.final_text.trim();
+    // Only a terminal status counts. Code samples or quoted instructions
+    // earlier in the response must not prematurely complete a project.
+    let last = text.lines().next_back().unwrap_or_default().trim().trim_matches('*').trim();
+    let marker = last.to_ascii_uppercase();
+    let progress = checkpoint(text);
+    let no_progress = progress.is_none();
+    let repeated = g.persistent && progress.is_some() && g.checkpoints.last() == progress.as_ref();
+    if f.turn.status == TurnStatus::Completed {
+        if let Some(update) = progress {
+            if g.persistent && !repeated {
+                g.checkpoints.push(update.clone());
+                if g.checkpoints.len() > CHECKPOINT_LIMIT {
+                    g.checkpoints.remove(0);
+                }
+            }
+            g.last_update = Some(update);
+        }
+    }
+    if f.turn.status != TurnStatus::Completed {
+        g.status = "paused".into();
+    } else if marker == "GOAL: DONE" || (!g.persistent && marker.ends_with(" GOAL: DONE")) {
         g.status = "done".into();
-    } else if upper.contains("GOAL: BLOCKED") {
+    } else if marker == "GOAL: BLOCKED" || marker.starts_with("GOAL: BLOCKED:") {
         g.status = "blocked".into();
-    } else if g.time_budget_secs.map(|b| elapsed >= b).unwrap_or(false)
-        || g.token_budget.map(|b| g.tokens_used >= b).unwrap_or(false)
-    {
+        g.last_update = Some(last.chars().take(480).collect());
+    } else if budget_reached(g, 0) {
         g.status = "budgetExhausted".into();
+    } else if text.is_empty() || repeated || (g.persistent && no_progress) {
+        // Includes a prompt rejected by a hook. Never feed it back in a loop.
+        g.status = "blocked".into();
+        g.last_update = Some("No new progress was reported. Review the last step before resuming.".into());
     }
-    let active = g.status == "active";
-    engine.update_thread(rt, |t| t.goal = Some(g.clone()));
-    if !active {
-        return None;
+    if !matches!(g.status.as_str(), "active" | "done") {
+        g.paused_at = Some(now_ms());
     }
-    // The caller starts this unless the user has a message queued: that goes first, and the
-    // goal resumes after it.
-    Some(vec![UserInput::text(format!(
-        "[goal] Continue working toward the goal: {}. Check progress, then take the next concrete step.",
-        g.objective
-    ))])
 }
 
 #[cfg(test)]

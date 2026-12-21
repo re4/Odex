@@ -15,7 +15,7 @@ import {
   SquareTerminal,
   X,
 } from 'lucide-react'
-import { useApp, type SidePanelTab } from '@/store/app'
+import { sessionScope, useApp, type SidePanelTab } from '@/store/app'
 import { Menu, type MenuItem } from '@/components/ui'
 import { openFileInPanel } from '@/views/items'
 import { ReviewPanel } from '@/panels/ReviewPanel'
@@ -94,6 +94,7 @@ export function SidePanel({ width, full }: { width?: number; full?: boolean }) {
       onSelect: async () => {
         const st = useApp.getState()
         await window.odex.terminals.create({ threadId: st.selectedThreadId ?? null, cwd: terminalCwd() })
+        if (sessionScope(st) !== sessionScope(useApp.getState())) return
         // remount so the terminal tab lists (and selects) the new terminal
         setTerminalKey((n) => n + 1)
         setUi({ sidePanelOpen: true, sidePanelTab: 'terminal' })
@@ -112,7 +113,9 @@ export function SidePanel({ width, full }: { width?: number; full?: boolean }) {
       label: 'File…',
       icon: <FolderOpen size={13} />,
       onSelect: async () => {
+        const scope = sessionScope(useApp.getState())
         const files = await window.odex.dialog.openFiles()
+        if (scope !== sessionScope(useApp.getState())) return
         for (const f of files) openFileInPanel(f)
       },
     },

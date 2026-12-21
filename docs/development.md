@@ -98,7 +98,16 @@ npm run build:debug
 npm run test:e2e
 ```
 
-For Swarm alone, run `npm run test:e2e -- e2e/swarm.spec.ts` in `desktop/`. See [test coverage](PROGRESS.md#testing) for opt-in suites that use a real model server or Windows desktop apps.
+For Swarm and goal tests, run `npm run test:e2e -- swarm.spec.ts long-work.spec.ts` in `desktop/`. The optional real-model suite in `engine/core/tests/real_vllm.rs` requires `ODEX_E2E_BASE_URL`. The Notepad harness requires an interactive Windows desktop.
+
+## Computer use
+
+Windows uses the built-in backend. For the experimental macOS and Linux X11 adapters, install PyWinCtl, PyAutoGUI, Pyperclip, MSS and Pillow 12.1 or newer in a trusted Python 3 environment. Set `ODEX_DESKTOP_PYTHON` to the absolute interpreter path if needed. Python runs in isolated mode, so use a virtual environment or system packages.
+
+- On Linux, use X11 with an accessibility bus, `pyatspi`, Python Xlib and a clipboard provider such as `xclip`. Give the environment access to the distribution’s AT-SPI packages. Wayland sessions are unsupported.
+- On macOS, install PyObjC with ApplicationServices and Quartz. Grant the desktop process Accessibility and Screen Recording permissions.
+
+Check availability under **Settings → Computer Use**. Review the app allowlist, keep approvals on during testing and leave the target window visible.
 
 ## Packaging
 
@@ -110,7 +119,11 @@ Run the command for your platform in `desktop/` after `npm ci`. Each command bui
 | macOS | `npm run dist:mac` | `dmg/` and `macos/` |
 | Linux | `npm run dist:linux` | `appimage/` and `deb/` |
 
-Local builds are unsigned unless signing has been configured. See [Windows signing](0.2.6.md#permissions-and-release-builds) and the [CI workflow](../.github/workflows/ci.yml) for the signing variables. Pushing a `v*` tag triggers installer builds and a draft GitHub release.
+Pushing a `v*` tag triggers [CI installer builds](../.github/workflows/ci.yml) and creates a draft GitHub release if the tag has no release yet.
+
+### Windows signing
+
+Local builds are unsigned by default. To require signing, set `ODEX_REQUIRE_SIGNING=1`, `ODEX_WINDOWS_CERT_THUMBPRINT` to the installed certificate’s 40-digit hexadecimal thumbprint, and `ODEX_WINDOWS_TIMESTAMP_URL` to the issuer’s RFC 3161 endpoint. The build checks Authenticode validity, the signer thumbprint and timestamp on the executable and installer. Keep private keys outside the repository. See [Tauri’s Windows signing guide](https://v2.tauri.app/distribute/sign/windows/).
 
 ### Windows updates
 
@@ -119,3 +132,14 @@ The [updater](../desktop/src-tauri/src/updater.rs) checks [GitHub Releases](http
 When publishing manually, run `scripts/release-meta.sh <installer> <version>` from `desktop/` after packaging and any signing step. Upload both `Odex_<version>_x64-setup.exe` and `latest.yml` to the matching `v<version>` release. The updater skips drafts and prereleases. For a mirror or a test feed, point `ODEX_UPDATE_URL` at a folder served over HTTP containing both files. Logs are in `~/.odex/logs/updater.log`.
 
 The Windows installer removes the older 0.1.x Electron app during upgrades. Settings, threads and saved API keys in `~/.odex` carry over.
+
+## Website
+
+The static site for [getodex.app](https://getodex.app) uses Cloudflare Pages. The build reads the published Windows version and exact installer name from [release.json](../website/release.json). Edit the files in [website/public](../website/public). Keep the full checkout available for artwork, screenshots and font licenses.
+
+From `website/`, use Node.js 22 or newer to run `npm ci`, `npm run check` and `npm run dev`. Open the [local preview](http://127.0.0.1:8788/).
+
+- **Direct Upload** — Upload the built `dist` folder to the `getodex` Pages project. For a ZIP, run `Compress-Archive -Path dist/* -DestinationPath getodex-pages.zip -Force` in PowerShell. The ZIP must have `index.html` at its root. For CLI uploads use `npx wrangler login` and `npm run deploy`.
+- **Git integration** — Set the project root to `website`, the build command to `npm run check` and the output directory to `dist`.
+
+Verify the assigned `pages.dev` preview before attaching [the custom domain](https://developers.cloudflare.com/pages/configuration/custom-domains/).

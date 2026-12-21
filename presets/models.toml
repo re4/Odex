@@ -7,7 +7,7 @@
 # case-insensitive glob or a `regex:` expression. Use ^ and $ to anchor regexes.
 #
 # Parser names were verified against vLLM v0.30.0 (2026-09) and the vLLM
-# recipes; see docs/research/vllm-flags.md and docs/vllm-setup.md. The presets
+# recipes. See docs/vllm-setup.md for launch commands. The presets
 # for Inkling, Gemma 4, Kimi K3, GLM-5.3, MiniMax-M3, DeepSeek-V4.1 and Hy4
 # follow the recipe pages as of 2026-11; several need a vLLM newer than the
 # last release at that time (each preset's notes say which). Muse Glimmer 1.5

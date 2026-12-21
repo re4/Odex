@@ -50,6 +50,7 @@ pub struct WsTransport {
     inner: Arc<Inner>,
     reader: tokio::task::JoinHandle<()>,
     http_base: Option<String>,
+    context_id: Option<String>,
 }
 
 impl Drop for WsTransport {
@@ -64,6 +65,16 @@ impl WsTransport {
     /// browser endpoint is looked up). Attaches to the first page (creating
     /// one if needed) and enables the domains the session needs.
     pub async fn connect(endpoint: &str) -> Result<Self> {
+        Self::connect_inner(endpoint, false).await
+    }
+
+    /// A dedicated browser context for one chat. Chromium owns the context
+    /// for the lifetime of this connection, including tabs opened by links.
+    pub async fn connect_isolated(endpoint: &str) -> Result<Self> {
+        Self::connect_inner(endpoint, true).await
+    }
+
+    async fn connect_inner(endpoint: &str, isolated: bool) -> Result<Self> {
         let (ws_url, http_base) = resolve_browser_ws(endpoint).await?;
         let config = WebSocketConfig::default().max_message_size(Some(512 << 20)).max_frame_size(Some(256 << 20));
         let (stream, _) = tokio_tungstenite::connect_async_with_config(ws_url.as_str(), Some(config), true)
@@ -98,12 +109,23 @@ impl WsTransport {
                 let _ = tx.send(Err("DevTools connection closed".to_string()));
             }
         });
-        let transport = Self { inner, reader, http_base };
-
-        let pages = transport.page_targets().await?;
-        let target = match pages.first() {
-            Some(t) => t.id.clone(),
-            None => transport.create_target("about:blank").await?,
+        let mut transport = Self { inner, reader, http_base, context_id: None };
+        let target = if isolated {
+            let context = transport
+                .browser_command("Target.createBrowserContext", json!({"disposeOnDetach": true}))
+                .await
+                .context("the browser must support a separate context for this chat")?;
+            let id = context["browserContextId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| anyhow!("the browser did not return a context for this chat"))?;
+            transport.context_id = Some(id.to_string());
+            transport.create_target("about:blank").await?
+        } else {
+            match transport.page_targets().await?.first() {
+                Some(t) => t.id.clone(),
+                None => transport.create_target("about:blank").await?,
+            }
         };
         transport.attach(&target).await?;
         Ok(transport)
@@ -162,7 +184,7 @@ impl WsTransport {
             Ok(v) => v["targetInfos"].as_array().cloned().unwrap_or_default(),
             Err(e) => match &self.http_base {
                 // Fall back to the HTTP listing (same fields, different names).
-                Some(base) => http_json(&format!("{base}/json/list"))
+                Some(base) if self.context_id.is_none() => http_json(&format!("{base}/json/list"))
                     .await
                     .with_context(|| format!("listing targets ({e})"))?
                     .as_array()
@@ -171,12 +193,13 @@ impl WsTransport {
                     .into_iter()
                     .map(|t| json!({"targetId": t["id"], "type": t["type"], "url": t["url"], "title": t["title"]}))
                     .collect(),
-                None => return Err(e),
+                _ => return Err(e),
             },
         };
         Ok(infos
             .into_iter()
             .filter(|t| t["type"] == "page")
+            .filter(|t| self.context_id.as_ref().is_none_or(|id| t["browserContextId"] == *id))
             .filter(|t| !t["url"].as_str().unwrap_or_default().starts_with("devtools://"))
             .map(|t| {
                 let id = t["targetId"].as_str().unwrap_or_default().to_string();
@@ -191,7 +214,11 @@ impl WsTransport {
     }
 
     async fn create_target(&self, url: &str) -> Result<String> {
-        let v = self.browser_command("Target.createTarget", json!({ "url": url })).await?;
+        let mut params = json!({ "url": url });
+        if let Some(id) = &self.context_id {
+            params["browserContextId"] = json!(id);
+        }
+        let v = self.browser_command("Target.createTarget", params).await?;
         v["targetId"].as_str().map(str::to_string).ok_or_else(|| anyhow!("Target.createTarget returned no targetId"))
     }
 
@@ -261,6 +288,9 @@ impl CdpTransport for WsTransport {
     }
 
     async fn close_tab(&self, id: &str) -> Result<()> {
+        if self.context_id.is_some() && !self.page_targets().await?.iter().any(|p| p.id == id) {
+            bail!("no tab with id {id}");
+        }
         self.browser_command("Target.closeTarget", json!({ "targetId": id })).await?;
         lock(&self.inner.sessions).remove(id);
         let was_current = self.current().is_some_and(|c| c.target_id == id);

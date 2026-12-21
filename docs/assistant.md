@@ -157,6 +157,6 @@ The assistant follows the feature set of Meta's Muse where that makes sense for 
 | Keeps working in a cloud VM after you close the app | An optional local worker runs schedules after you quit, until you sign out. |
 | Web tasks in the VM's browser | The in-app browser on your computer |
 | 40+ built-in connectors | None built in for mail or calendar. Any MCP server works; you add it. |
-| Mac: Files, Messages, Calendar, Notes, Mail | Files through the allowed folders. Other apps through an MCP server, or [computer use](0.2.6.md#computer-use). |
+| Mac: Files, Messages, Calendar, Notes, Mail | Files through the allowed folders. Other apps through an MCP server, or [computer use](development.md#computer-use). |
 | Payments with one-time cards (Link), 1Password | Not available. The assistant does not handle card numbers or passwords. |
 | Phone apps, WhatsApp, glasses | Desktop only |

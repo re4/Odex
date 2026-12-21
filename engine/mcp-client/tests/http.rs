@@ -466,7 +466,7 @@ async fn oauth_login_end_to_end() {
 
     // The "browser": follow the authorize redirect to the loopback callback.
     let page = reqwest::get(&auth_url).await.unwrap().text().await.unwrap();
-    assert!(page.contains("Odex is connected"), "{page}");
+    assert!(page.contains("Sign-in approved"), "{page}");
     {
         let g = st.lock().unwrap();
         assert_eq!(g.authorize_params["resource"], format!("{base}/secure/mcp"));

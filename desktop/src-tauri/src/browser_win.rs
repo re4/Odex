@@ -254,7 +254,7 @@ pub fn attach(webview: &Webview, id: &str) {
                             .file_name()
                             .map(|n| n.to_string_lossy().to_string())
                             .unwrap_or_else(|| "download".into());
-                        // Hold the download until the user picks where it goes; the save dialog is the approval.
+                        // Defer while the destination is chosen off the UI thread.
                         let deferral = args.GetDeferral()?;
                         let key = NEXT_DOWNLOAD.fetch_add(1, Ordering::SeqCst);
                         DOWNLOADS.with(|m| m.borrow_mut().insert(key, (args, deferral)));
@@ -262,7 +262,13 @@ pub fn attach(webview: &Webview, id: &str) {
                         tauri::async_runtime::spawn(async move {
                             let d = desktop();
                             let window = d.browser.window_of(&tab).unwrap_or_else(|| crate::windows::MAIN.to_string());
-                            let dest = dialogs::ask_download(&d, &window, &url, &filename).await;
+                            let dest = if d.browser.automatic_download(&d, &tab) {
+                                crate::browser::download_destination(&crate::paths::downloads_dir(), &filename)
+                                    .map_err(|e| tracing::warn!("Could not save agent download: {e}"))
+                                    .ok()
+                            } else {
+                                dialogs::ask_download(&d, &window, &url, &filename).await
+                            };
                             let _ = d.app.run_on_main_thread(move || {
                                 let Some((args, deferral)) = DOWNLOADS.with(|m| m.borrow_mut().remove(&key)) else {
                                     return;
@@ -270,7 +276,9 @@ pub fn attach(webview: &Webview, id: &str) {
                                 // back on the UI thread that owns these objects
                                 match dest {
                                     Some(path) => {
-                                        let _ = args.SetResultFilePath(&HSTRING::from(path.as_os_str()));
+                                        if args.SetResultFilePath(&HSTRING::from(path.as_os_str())).is_err() {
+                                            let _ = args.SetCancel(true);
+                                        }
                                     }
                                     None => {
                                         let _ = args.SetCancel(true);

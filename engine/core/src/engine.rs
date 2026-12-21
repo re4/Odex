@@ -230,7 +230,11 @@ impl Engine {
         };
         let replay = rollout::read(&rollout_path).map_err(|e| EngineError::from(anyhow!(e)))?;
         let mut thread = replay.thread.or(meta).ok_or_else(|| EngineError::not_found("thread metadata"))?;
+        if thread.id != id {
+            return Err(EngineError::not_found("thread"));
+        }
         thread.status = ThreadStatus::Idle;
+        crate::followups::restore_goal(&mut thread);
         let writer = RolloutWriter::open(&rollout_path).map_err(|e| EngineError::from(anyhow!(e)))?;
         let rt = Arc::new(ThreadRt::new(
             thread.clone(),
@@ -241,8 +245,14 @@ impl Engine {
         ));
         *rt.plan.lock().unwrap() = replay.plan;
         *rt.original_task.lock().unwrap() = replay.original_task;
+        // Two windows may have resumed the same cold thread concurrently.
+        // Publish only one runtime, with one turn lock, queue and rollout writer.
+        let mut threads = self.threads.lock().unwrap();
+        if let Some(live) = threads.get(id) {
+            return Ok(live.clone());
+        }
         let _ = self.store.upsert_thread(&thread, Some(&rollout_path.to_string_lossy()));
-        self.threads.lock().unwrap().insert(thread.id.clone(), rt.clone());
+        threads.insert(thread.id.clone(), rt.clone());
         Ok(rt)
     }
 
@@ -317,13 +327,21 @@ impl Engine {
 
     /// Persist and broadcast a thread's metadata.
     pub fn publish(&self, rt: &ThreadRt) -> Thread {
+        let deleted = rt.deleted.lock().unwrap();
         let t = rt.thread();
+        if *deleted {
+            return t;
+        }
         let _ = self.store.upsert_thread(&t, None);
         self.emitter().thread_updated(&t);
         t
     }
 
     pub fn update_thread<F: FnOnce(&mut Thread)>(&self, rt: &ThreadRt, f: F) -> Thread {
+        let deleted = rt.deleted.lock().unwrap();
+        if *deleted {
+            return rt.thread();
+        }
         let t = rt.update(f);
         let _ = self.store.upsert_thread(&t, None);
         self.emitter().thread_updated(&t);
@@ -531,7 +549,7 @@ impl Engine {
                 n
             }
         });
-        let goal = t.goal.as_ref().filter(|g| g.status == "active").map(|g| prompt::goal_addendum(&g.objective));
+        let goal = t.goal.as_ref().filter(|g| g.status == "active").map(prompt::goal_addendum);
         Pinned { original_task: rt.original_task.lock().unwrap().clone(), goal, plan, notes, working_set: None }
     }
 

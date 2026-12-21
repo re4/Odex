@@ -45,8 +45,14 @@ impl SubagentHub {
         }
     }
 
-    fn receiver(&self, child_id: &str) -> Option<watch::Receiver<Option<Report>>> {
-        self.links.lock().unwrap().get(child_id).map(|l| l.tx.subscribe())
+    fn receiver(&self, parent: &str, child_id: &str) -> Option<(String, watch::Receiver<Option<Report>>)> {
+        let links = self.links.lock().unwrap();
+        let link = links.get(child_id).filter(|link| link.parent == parent)?;
+        Some((link.nickname.clone(), link.tx.subscribe()))
+    }
+
+    pub fn forget(&self, id: &str) {
+        self.links.lock().unwrap().retain(|child, link| child != id && link.parent != id);
     }
 }
 
@@ -101,7 +107,9 @@ pub async fn spawn_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &T
     };
     let nick = nickname(&child.id);
     engine.update_thread(&child, |t| t.name = Some(format!("{nick}: {}", task.chars().take(60).collect::<String>())));
-    let (tx, _rx) = watch::channel(None);
+    // Subscribe before launch so even an immediately completed child wakes
+    // the parent card. A subscription made after launch can miss that wakeup.
+    let (tx, mut rx) = watch::channel(None);
     let link = Link {
         parent: parent.id.clone(),
         parent_turn: tctx.turn_id.clone(),
@@ -125,7 +133,6 @@ pub async fn spawn_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &T
     // finish the parent's card when the child completes
     let e2 = engine.clone();
     let child_id = child.id.clone();
-    let mut rx = engine.subagents.receiver(&child_id).unwrap();
     tokio::spawn(async move {
         while rx.changed().await.is_ok() {
             let rep = rx.borrow().clone();
@@ -179,11 +186,10 @@ pub async fn wait_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &To
     let deadline = tokio::time::Instant::now() + timeout;
     let mut text = String::new();
     for id in &ids {
-        let Some(mut rx) = engine.subagents.receiver(id) else {
+        let Some((nick, mut rx)) = engine.subagents.receiver(&rt.id, id) else {
             text.push_str(&format!("## {id}\n(unknown subagent)\n\n"));
             continue;
         };
-        let nick = engine.subagents.links.lock().unwrap().get(id).map(|l| l.nickname.clone()).unwrap_or_default();
         let rep = loop {
             if let Some(r) = rx.borrow().clone() {
                 break Some(r);
@@ -209,5 +215,34 @@ pub async fn wait_tool(engine: &Engine, rt: &ThreadRt, tctx: &TurnCtx, call: &To
             ..Default::default()
         },
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_only_go_to_the_spawning_thread() {
+        let hub = SubagentHub::default();
+        let (tx, _rx) = watch::channel(None);
+        hub.links.lock().unwrap().insert(
+            "worker".into(),
+            Link {
+                parent: "first".into(),
+                parent_turn: "turn".into(),
+                item_id: "card".into(),
+                nickname: "test".into(),
+                task: "check".into(),
+                mode: "read_only".into(),
+                tx,
+            },
+        );
+        hub.finished("worker", "report", TurnStatus::Completed);
+        assert!(hub.receiver("other", "worker").is_none());
+        let (_, rx) = hub.receiver("first", "worker").unwrap();
+        assert_eq!(rx.borrow().as_ref().unwrap().text, "report");
+        hub.forget("first");
+        assert!(hub.receiver("first", "worker").is_none());
     }
 }

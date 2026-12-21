@@ -180,6 +180,8 @@ pub fn thread_list(engine: &Engine, p: ThreadListParams) -> EResult<ThreadListRe
     for t in threads.iter_mut() {
         if let Some(rt) = engine.loaded(&t.id) {
             *t = rt.thread();
+        } else {
+            crate::followups::restore_goal(t);
         }
     }
     Ok(ThreadListResponse { threads, next_cursor: None })
@@ -193,6 +195,8 @@ pub fn thread_search(engine: &Engine, p: ThreadSearchParams) -> EResult<ThreadSe
 
 pub async fn thread_archive(engine: &Engine, p: ThreadArchiveParams) -> EResult<EmptyResponse> {
     let rt = engine.thread(&p.thread_id)?;
+    rt.queue.lock().unwrap().clear();
+    engine.emitter().queue(&rt.id, vec![]);
     turn::interrupt(&rt);
     engine.sessions.kill_thread(&rt.id).await;
     crate::worktrees::cancel_setup(&rt.id);
@@ -213,6 +217,10 @@ pub async fn thread_archive(engine: &Engine, p: ThreadArchiveParams) -> EResult<
     }
     engine.update_thread(&rt, |t| {
         t.archived = true;
+        if let Some(g) = t.goal.as_mut().filter(|g| g.status == "active") {
+            g.status = "paused".into();
+            g.paused_at = Some(now_ms());
+        }
         t.status = ThreadStatus::Idle;
     });
     // retention: old worktrees of archived threads beyond `[worktrees] keep`
@@ -232,7 +240,12 @@ pub async fn thread_unarchive(engine: &Engine, p: ThreadIdParams) -> EResult<Thr
 
 pub async fn thread_delete(engine: &Engine, p: ThreadIdParams) -> EResult<EmptyResponse> {
     if let Some(rt) = engine.loaded(&p.thread_id) {
+        *rt.deleted.lock().unwrap() = true;
+        rt.queue.lock().unwrap().clear();
         turn::interrupt(&rt);
+        engine.subagents.forget(&rt.id);
+        crate::worktrees::cancel_setup(&rt.id);
+        engine.sessions.kill_thread(&rt.id).await;
         engine.swarms.forget(&rt);
         let _ = std::fs::remove_file(&rt.rollout_path);
         let _ = std::fs::remove_dir_all(rt.outputs.dir());
@@ -354,6 +367,13 @@ pub async fn thread_update(engine: &Engine, p: ThreadUpdateParams) -> EResult<Th
             t.ide_context = on;
         }
     });
+    if p.permission_mode == Some(PermissionMode::FullAccess) {
+        for pending in rt.pending_approvals.lock().unwrap().values_mut() {
+            if let Some(reply) = pending.reply.take() {
+                let _ = reply.send(ApprovalDecision::Approve);
+            }
+        }
+    }
     if model_changed {
         // re-budget for the new model's window (compacts on next turn if needed)
         engine.emit_context(&rt).await;
@@ -444,6 +464,10 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
     if p.objective.trim().is_empty() {
         return Err(bad("objective is empty"));
     }
+    if p.time_budget_secs == Some(0) || p.token_budget == Some(0) {
+        return Err(bad("goal budgets must be positive"));
+    }
+    crate::swarm::validate_goal_team(engine, &rt, p.swarm_workers.unwrap_or_default())?;
     let existing = rt.thread().goal.filter(|g| g.status != "cleared");
     if let (Some(mut g), true) = (existing, p.edit.unwrap_or(false)) {
         // edit in place: keep progress; editing a finished goal reopens it
@@ -451,8 +475,26 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
         g.objective = p.objective.trim().to_string();
         g.time_budget_secs = p.time_budget_secs;
         g.token_budget = p.token_budget;
+        if let Some(persistent) = p.persistent {
+            g.persistent = persistent;
+        }
+        if let Some(count) = p.swarm_workers {
+            g.swarm_workers = count;
+        }
+        if changed || !g.persistent {
+            g.checkpoints.clear();
+        }
+        if changed {
+            g.last_update = None;
+        }
         if matches!(g.status.as_str(), "done" | "blocked" | "budgetExhausted") {
             g.status = "active".into();
+            if let Some(at) = g.paused_at.take() {
+                g.started_at += (now_ms() - at).max(0);
+            }
+        }
+        if crate::followups::budget_reached(&g, 0) {
+            return Err(bad("increase or remove the exhausted budget before continuing"));
         }
         let active = g.status == "active";
         let objective = g.objective.clone();
@@ -464,7 +506,7 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
                 engine,
                 rt.clone(),
                 vec![UserInput::text(format!("[goal] {note}: {objective}. Continue working toward it."))],
-                TurnOpts { synthetic: true, ..Default::default() },
+                TurnOpts { synthetic: true, goal_step: true, ..Default::default() },
             );
         }
         return Ok(ThreadResponse { thread: t });
@@ -479,6 +521,9 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
         tokens_used: 0,
         turns: 0,
         last_update: None,
+        persistent: p.persistent.unwrap_or(false),
+        checkpoints: Vec::new(),
+        swarm_workers: p.swarm_workers.unwrap_or_default(),
     };
     let t = engine.update_thread(&rt, |t| t.goal = Some(goal));
     // a no-op while a turn is running: the goal takes over when that turn ends
@@ -486,7 +531,7 @@ pub async fn goal_set(engine: &Engine, p: GoalSetParams) -> EResult<ThreadRespon
         engine,
         rt.clone(),
         vec![UserInput::text(format!("Goal: {}", p.objective.trim()))],
-        TurnOpts::default(),
+        TurnOpts { goal_step: true, ..Default::default() },
     );
     Ok(ThreadResponse { thread: t })
 }
@@ -513,6 +558,13 @@ pub async fn goal_resume(engine: &Engine, p: ThreadIdParams) -> EResult<ThreadRe
     let Some(g) = rt.thread().goal.filter(|g| g.status == "paused" || g.status == "blocked") else {
         return Err(bad("there is no paused goal to resume"));
     };
+    if crate::followups::budget_reached(&g, 0) {
+        return Err(bad("increase or remove the exhausted budget before resuming"));
+    }
+    crate::swarm::validate_goal_team(engine, &rt, g.swarm_workers)?;
+    if rt.running.lock().unwrap().as_ref().is_some_and(|r| !r.finishing && r.cancel.is_cancelled()) {
+        return Err(bad("the previous turn is still stopping. Resume once it has stopped"));
+    }
     let now = now_ms();
     let t = engine.update_thread(&rt, |t| {
         if let Some(g) = &mut t.goal {
@@ -531,18 +583,24 @@ pub async fn goal_resume(engine: &Engine, p: ThreadIdParams) -> EResult<ThreadRe
             "[goal] Resume working toward the goal: {}. Check progress, then take the next concrete step.",
             g.objective
         ))],
-        TurnOpts { synthetic: true, ..Default::default() },
+        TurnOpts { synthetic: true, goal_step: true, ..Default::default() },
     );
     Ok(ThreadResponse { thread: t })
 }
 
 pub async fn goal_clear(engine: &Engine, p: ThreadIdParams) -> EResult<ThreadResponse> {
     let rt = engine.thread(&p.thread_id)?;
+    let mut active = false;
     let t = engine.update_thread(&rt, |t| {
         if let Some(g) = &mut t.goal {
+            active = g.status == "active";
             g.status = "cleared".into();
+            g.checkpoints.clear();
         }
     });
+    if active {
+        turn::interrupt(&rt);
+    }
     Ok(ThreadResponse { thread: t })
 }
 
@@ -2183,7 +2241,7 @@ pub async fn mcp_login(engine: &Engine, p: NameParams) -> EResult<McpLoginRespon
     let url = engine.ext.mcp.login(&p.name).await.map_err(|e| bad(format!("{e:#}")))?;
     engine.emitter().raw(
         notification::OPEN_URL,
-        &OpenUrlNotification { url: url.clone(), target: "external".into(), source: None },
+        &OpenUrlNotification { url: url.clone(), thread_id: None, target: "external".into(), source: None },
     );
     Ok(McpLoginResponse { authorization_url: Some(url), message: "Complete sign-in in your browser.".into() })
 }

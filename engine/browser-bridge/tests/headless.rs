@@ -243,5 +243,20 @@ async fn exercise(base: &str, endpoint: &str) {
     let v: Value = serde_json::from_str(&r.text.unwrap()).unwrap();
     assert_eq!(v["result"]["value"], 3);
 
+    // Odex uses isolated connections even when two chats use one Chromium instance.
+    let a = WsTransport::connect_isolated(endpoint).await.unwrap();
+    let b = WsTransport::connect_isolated(endpoint).await.unwrap();
+    let original = a.tabs().await.unwrap();
+    assert_eq!(original.len(), 1);
+    assert_ne!(original[0].id, first_id);
+    let extra = a.new_tab(&format!("{base}/")).await.unwrap();
+    assert_eq!(a.tabs().await.unwrap().len(), 2);
+    assert_eq!(b.tabs().await.unwrap().len(), 1);
+    assert!(b.select_tab(&extra.id).await.is_err());
+    assert!(b.close_tab(&extra.id).await.is_err());
+    assert!(a.tabs().await.unwrap().iter().any(|tab| tab.id == extra.id));
+    let raw = dev.execute("cdp", &json!({ "method": "Target.getTargets" })).await;
+    assert!(!raw.ok);
+
     s.transport().close_browser().await;
 }

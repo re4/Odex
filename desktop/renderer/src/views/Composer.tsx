@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { AppWindow, ArrowUp, Atom, Boxes, ChartNoAxesColumnIncreasing, ChevronDown, Code2, FileText, Folder, GitBranch, ListChecks, MessageSquare, Monitor, Network, Package, Plug, Plus, ScrollText, ShieldCheck, Sparkles, Square, SquareSlash, X } from 'lucide-react'
+import { AppWindow, ArrowUp, Atom, Boxes, ChartNoAxesColumnIncreasing, ChevronDown, Code2, FileText, Folder, GitBranch, ListChecks, MessageSquare, Monitor, Network, Package, Plug, Plus, ScrollText, ShieldCheck, Sparkles, Square, SquareSlash, Target, X } from 'lucide-react'
+import { GoalEditor } from '@/views/GoalControls'
 import type { FileMatch, GitBranch as GitBranchInfo, IdeContext, McpPromptInfo, McpServerStatus, PermissionMode, PluginCommandInfo, ReasoningEffort, SkillInfo, UserInput, WindowInfo } from '@shared/index'
 import { isRemote } from '@/lib/remote'
 import { Dictation } from './Dictation'
@@ -19,7 +20,7 @@ const PERMISSION_LABEL: Record<PermissionMode, string> = {
 const PERMISSION_HINT: Record<PermissionMode, string> = {
   'read-only': 'Reads files; asks before any edit or command',
   auto: 'Edits and runs commands in the workspace sandbox; asks for network and outside access',
-  'full-access': 'No sandbox and no approvals. Use with care.',
+  'full-access': 'No sandbox or Odex approvals, including browser actions and downloads. Use only for trusted work.',
 }
 /** What each thinking mode trades (keyed by the mode's label). */
 const THINKING_HINT: Record<string, string> = {
@@ -240,10 +241,12 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   const setUi = useApp((s) => s.setUi)
 
   const home = useApp((s) => s.home)
-  const patchHome = useApp((s) => s.patchHome)
+  const projectId = ui.newThreadProjectId
+  const patchHome = useCallback((patch: Partial<typeof home>) => useApp.getState().patchHome(patch, projectId), [projectId])
   const { model: homeModel, effort: homeEffort, permission: homePerm, branch: homeBranch, environment: homeEnv } = home
   const [branches, setBranches] = useState<GitBranchInfo[]>([])
   const [threadPlan, setThreadPlan] = useState(false)
+  const [settingGoal, setSettingGoal] = useState(false)
   const planNext = threadId ? threadPlan : home.plan
   const setPlanNext = useCallback((value: boolean) => {
     if (value && useApp.getState().ui.swarmSetup?.threadId === threadId) setUi({ swarmSetup: null })
@@ -260,18 +263,18 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
     (v: string) => {
       draftRef.current = v
       if (threadId) useApp.getState().patchThread(threadId, { draft: v })
-      else useApp.getState().patchHome({ text: v })
+      else patchHome({ text: v })
     },
-    [threadId],
+    [threadId, patchHome],
   )
   const setAttachments = useCallback(
     (f: (a: Attachment[]) => Attachment[]) => {
       if (threadId) {
         const cur = useApp.getState().threads[threadId]?.attachments ?? []
         useApp.getState().patchThread(threadId, { attachments: f(cur) })
-      } else useApp.getState().patchHome({ attachments: f(useApp.getState().home.attachments) })
+      } else useApp.getState().patchHome((d) => ({ attachments: f(d.attachments) }), projectId)
     },
-    [threadId],
+    [threadId, projectId],
   )
 
   const thread = ts?.thread
@@ -1204,6 +1207,11 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
           <button className={`chip ${planNext ? 'active' : ''}`} title="Plan first (Shift+Tab)" aria-pressed={planNext} onClick={() => setPlanNext(!planNext)}>
             <ListChecks size={13} /> Plan
           </button>
+          {(!thread?.goal || thread.goal.status === 'cleared') && thread?.kind !== 'subagent' && (
+            <button className="chip goal-chip" aria-label="Set a goal" title="Set a goal or enable persistent mode" onClick={() => setSettingGoal(true)}>
+              <Target size={14} /><span>Goal</span>
+            </button>
+          )}
           {swarmEligible && (
             <button className={`chip swarm-chip ${swarmActive ? 'active' : ''}`} aria-label="Swarm mode" title="Swarm mode · coordinate a team" aria-pressed={swarmActive}
               onClick={() => setUi({
@@ -1234,6 +1242,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
         <IdeChip threadId={threadId} cwd={threadId ? undefined : (project?.folders[project.primary] ?? project?.folders[0])} />
         {chip('permission', <ShieldCheck size={14} />, PERMISSION_LABEL[perm], PERMISSION_HINT[perm])}
       </div>
+      {settingGoal && <GoalEditor threadId={threadId} initialText={attachments.length || draft.startsWith('/') ? '' : draft} onClose={() => setSettingGoal(false)} />}
       {picker && pickerItems.length > 0 && <Menu anchor={picker.anchor} items={pickerItems} above={!homeTools?.contains(picker.anchor)} onClose={() => setPicker(null)} minWidth={240} />}
       {ts && ts.thread.lastError && ts.thread.status === 'error' && (
         <div className="xs" style={{ color: 'var(--danger)', marginTop: 4 }}>

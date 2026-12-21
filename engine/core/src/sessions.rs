@@ -20,11 +20,16 @@ pub type UrlHook = Arc<dyn Fn(String) + Send + Sync>;
 
 /// A hook that asks the client to open dev-server URLs in its in-app browser
 /// (`openUrl`, target `inApp`, source `devServer`).
-pub fn dev_url_hook(emitter: crate::events::Emitter) -> UrlHook {
+pub fn dev_url_hook(emitter: crate::events::Emitter, thread_id: String) -> UrlHook {
     Arc::new(move |url| {
         emitter.raw(
             odex_protocol::notification::OPEN_URL,
-            &odex_protocol::OpenUrlNotification { url, target: "inApp".into(), source: Some("devServer".into()) },
+            &odex_protocol::OpenUrlNotification {
+                url,
+                thread_id: Some(thread_id.clone()),
+                target: "inApp".into(),
+                source: Some("devServer".into()),
+            },
         )
     })
 }
@@ -176,7 +181,12 @@ impl Session {
 
     pub async fn kill(&self) {
         let (pid, pty) = {
-            let i = self.info.lock().unwrap();
+            let mut i = self.info.lock().unwrap();
+            // An exited process's PID may already have been reused.
+            if !i.running {
+                return;
+            }
+            i.running = false;
             (i.pid, matches!(self.input, Input::Pty(_)))
         };
         // the PTY child is the shell: stop what it started too (dev servers, watchers)
@@ -231,8 +241,13 @@ pub struct StartSpec {
 }
 
 impl Sessions {
-    pub fn get(&self, id: &str) -> Option<Arc<Session>> {
+    fn get(&self, id: &str) -> Option<Arc<Session>> {
         self.map.lock().unwrap().get(id).cloned()
+    }
+
+    /// Model tools can only address processes started in their own thread.
+    pub fn for_thread(&self, id: &str, thread_id: &str) -> Option<Arc<Session>> {
+        self.get(id).filter(|s| s.info().thread_id.as_deref() == Some(thread_id))
     }
 
     pub fn list(&self, thread_id: Option<&str>) -> Vec<ExecSessionInfo> {
@@ -260,14 +275,24 @@ impl Sessions {
     }
 
     pub async fn kill_thread(&self, thread_id: &str) {
-        let ids: Vec<String> = self.list(Some(thread_id)).into_iter().filter(|i| i.running).map(|i| i.id).collect();
-        for id in ids {
-            self.kill(&id).await;
+        // Remove exited sessions too: every retained PTY can keep a process
+        // handle and up to MAX_BUFFER bytes alive after its chat is gone.
+        let all = {
+            let mut map = self.map.lock().unwrap();
+            let ids: Vec<_> = map
+                .iter()
+                .filter(|(_, s)| s.info.lock().unwrap().thread_id.as_deref() == Some(thread_id))
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter().filter_map(|id| map.remove(&id)).collect::<Vec<_>>()
+        };
+        for session in all {
+            session.kill().await;
         }
     }
 
     pub async fn start(&self, spec: StartSpec) -> anyhow::Result<Arc<Session>> {
-        let id = format!("s{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let id = format!("s{}", uuid::Uuid::new_v4().simple());
         let info = ExecSessionInfo {
             id: id.clone(),
             thread_id: spec.thread_id.clone(),
@@ -479,5 +504,11 @@ mod tests {
         }
         assert!(out.contains("hello-pty"), "{out:?}");
         assert_eq!(sessions.list(Some("t")).len(), 1);
+        assert!(sessions.for_thread(&s.id, "t").is_some());
+        assert!(sessions.for_thread(&s.id, "another-thread").is_none());
+        sessions.kill_thread("another-thread").await;
+        assert!(sessions.for_thread(&s.id, "t").is_some());
+        sessions.kill_thread("t").await;
+        assert!(sessions.list(None).is_empty());
     }
 }

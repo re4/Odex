@@ -54,7 +54,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.2.9"
+version = "3.0.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/odex-app/odex"
@@ -84,7 +84,7 @@ odex-app-server = { path = "app-server" }
 odex-exec = { path = "exec" }
 odex-mock-vllm = { path = "mock-vllm" }
 
-# external (versions pinned to APIs we know well; see docs/DECISIONS.md D-004)
+# external dependencies
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

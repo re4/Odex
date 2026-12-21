@@ -22,6 +22,9 @@ use crate::toolexec::{self, TurnCtx};
 #[derive(Debug, Clone, Default)]
 pub struct TurnOpts {
     pub swarm: Option<crate::swarm::Participant>,
+    // Explicit goal starts, resumes and continuations only. A queued user
+    // message or a review never launches workers as a side effect.
+    pub goal_step: bool,
     pub mode: TurnMode,
     /// Model for this turn only (the thread's own model is left alone).
     pub model: Option<String>,
@@ -173,6 +176,7 @@ fn launch(engine: &Engine, rt: Arc<ThreadRt>, claim: Claim, input: Vec<UserInput
         t.last_error = None;
     });
     engine.emitter().turn_started(&rt.id, &turn);
+    let goal = rt.thread().goal;
     let e = engine.clone();
     let t2 = turn.clone();
     tokio::spawn(async move {
@@ -180,7 +184,7 @@ fn launch(engine: &Engine, rt: Arc<ThreadRt>, claim: Claim, input: Vec<UserInput
         crate::worktrees::wait_for_setup(&e, &rt, &cancel).await;
         let swarm = opts.swarm.clone();
         let finished = run_turn(&e, rt.clone(), t2, input, opts, cancel, steer_rx).await;
-        after_turn(&e, rt, finished, swarm).await;
+        after_turn(&e, rt, finished, swarm, goal).await;
     });
     turn
 }
@@ -208,7 +212,9 @@ fn hand_over(
         let mut queue = rt.queue.lock().unwrap();
         let (input, opts, dequeued) = if !queue.is_empty() {
             (queue.remove(0), TurnOpts::default(), Some(queue.clone()))
-        } else if let Some((input, opts)) = fallback {
+        } else if let Some((input, opts)) =
+            fallback.filter(|_| !running.as_ref().is_some_and(|r| r.cancel.is_cancelled()))
+        {
             (input, opts, None)
         } else {
             if release {
@@ -822,6 +828,33 @@ async fn run_turn(
     announce_mcp(engine, &rt, &turn.id, crate::extensions::activate_mcp_for_input(engine, &rt, &t0, &text, &input));
 
     let mut inbox_cursor = 0;
+    if opts.goal_step && !cancel.is_cancelled() {
+        if let (Some(goal), Ok(model)) = (
+            t0.goal
+                .as_ref()
+                .filter(|g| g.status == "active" && g.swarm_workers > 0 && !crate::followups::budget_reached(g, 0)),
+            &main,
+        ) {
+            match crate::swarm::assist_goal(engine, &rt, &turn, goal, model.key(), &cancel).await {
+                Ok((reports, usage)) => {
+                    // Each worker records its own usage in the global ledger.
+                    // Include that spend in this goal's budget exactly once.
+                    turn.usage.add(&usage);
+                    let total = engine.update_thread(&rt, |t| t.usage.add(&usage)).usage;
+                    engine.emitter().token_usage(&rt.id, &turn.id, usage, total);
+                    if !cancel.is_cancelled() {
+                        push_nudge(engine, &rt, &turn.id, turn_index, &reports).await;
+                    }
+                }
+                Err(e) => {
+                    notice(engine, &rt, &turn.id, NoticeLevel::Warning, &e.message, Some("goalSwarm"));
+                    turn.status = TurnStatus::Completed;
+                    turn.completed_at = Some(now_ms());
+                    return Finished { turn, final_text: format!("GOAL: BLOCKED: {}", e.message), mode };
+                }
+            }
+        }
+    }
     if let Some(lead) = opts.swarm.as_ref().filter(|m| m.is_lead()) {
         if main.is_ok() && !cancel.is_cancelled() {
             let result = lead.coordinate(engine, &rt, &turn.id, &cancel).await;
@@ -860,6 +893,23 @@ async fn run_turn(
             ctx.push(entry, &Default::default(), settings.context.max_images);
         }
         let t = turn_thread(&rt, &opts);
+        // Check between model requests as well as between turns. A long tool
+        // chain must not keep spending after the user-specified budget runs out.
+        if t.goal
+            .as_ref()
+            .is_some_and(|g| g.status == "active" && crate::followups::budget_reached(g, turn.usage.total_tokens))
+            || opts.swarm.as_ref().is_some_and(|member| member.goal_budget_reached())
+        {
+            notice(
+                engine,
+                &rt,
+                &turn.id,
+                NoticeLevel::Warning,
+                "Goal budget reached. Edit the goal to continue.",
+                Some("goalBudget"),
+            );
+            break;
+        }
         let s = engine.thread_settings(&t);
         let handle = match engine.main_model(&t) {
             Ok(h) => h,
@@ -1060,6 +1110,9 @@ async fn run_turn(
         // usage accounting + calibration
         if let Some(u) = resp.usage {
             turn.usage.add(&u);
+            if let Some(member) = &opts.swarm {
+                member.record_usage(u);
+            }
             let total = engine.update_thread(&rt, |t| t.usage.add(&u)).usage;
             engine.store.record_usage(&handle.model.key, &u);
             engine.emitter().token_usage(&rt.id, &turn.id, u, total);
@@ -1343,16 +1396,22 @@ fn index_entry(engine: &Engine, rt: &ThreadRt, e: &HistoryEntry) {
     engine.store.index_recall(&rt.id, &e.id, e.turn_index, &label, &text);
 }
 
-async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished, swarm: Option<crate::swarm::Participant>) {
+async fn after_turn(
+    engine: &Engine,
+    rt: Arc<ThreadRt>,
+    f: Finished,
+    swarm: Option<crate::swarm::Participant>,
+    goal: Option<Goal>,
+) {
     let turn = f.turn.clone();
     // The turn is over but keeps the thread, marked as finishing, until `hand_over` below has
     // decided what follows. Letting go first would let a message that arrives during the work
     // here start a turn of its own, which the queued message or continuation would then run
     // beside. Whatever happens on the way (a panicking hook included), the thread is let go.
-    if let Some(r) = rt.running.lock().unwrap().as_mut().filter(|r| r.turn_id == turn.id) {
-        r.finishing = true;
-    }
     let _release = ReleaseThread { rt: rt.clone(), turn_id: turn.id.clone() };
+    if *rt.deleted.lock().unwrap() {
+        return;
+    }
     // reject approvals still pending
     rt.pending_approvals.lock().unwrap().clear();
     {
@@ -1370,7 +1429,15 @@ async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished, swarm: Opti
         t.status = if failed { ThreadStatus::Error } else { ThreadStatus::Idle };
         t.unread = true;
         t.last_error = last_error.clone();
+        if let Some(g) = &mut t.goal {
+            crate::followups::goal_after_turn(g, goal.as_ref(), &f);
+        }
     });
+    // Only allow another turn to take over once this one's approvals, status
+    // and goal checkpoint have been finalized.
+    if let Some(r) = rt.running.lock().unwrap().as_mut().filter(|r| r.turn_id == turn.id) {
+        r.finishing = true;
+    }
     engine.emitter().turn_completed(&rt.id, &turn);
     // Persist fresh usage calibration once per turn, off the streaming path.
     let registry = engine.registry.clone();
@@ -1390,10 +1457,21 @@ async fn after_turn(engine: &Engine, rt: Arc<ThreadRt>, f: Finished, swarm: Opti
     let completed = turn.status == TurnStatus::Completed;
     let synthetic = || TurnOpts { synthetic: true, ..Default::default() };
     // Queued follow-ups go first, then an active goal's next step.
-    let goal_next = if completed { crate::followups::goal_after_turn(engine, &rt, &f) } else { None };
+    let goal_next = thread.goal.as_ref().filter(|g| completed && g.status == "active").map(|g| {
+        vec![UserInput::text(format!(
+            "[goal] Continue working toward the goal: {}. Check progress, then take the next concrete step.",
+            g.objective
+        ))]
+    });
     // Stop hooks can ask the agent to keep going; the thread stays claimed while they run.
     let stop_hooks = completed && thread.kind != ThreadKind::Subagent;
-    if hand_over(engine, &rt, &turn.id, goal_next.map(|input| (input, synthetic())), !stop_hooks) {
+    if hand_over(
+        engine,
+        &rt,
+        &turn.id,
+        goal_next.map(|input| (input, TurnOpts { goal_step: true, ..synthetic() })),
+        !stop_hooks,
+    ) {
         return;
     }
     if stop_hooks {

@@ -134,9 +134,34 @@ Check the [Doctor results](docs/vllm-setup.md#doctor) against your [model’s la
 | Ask about a selection in your editor | Enable [IDE context](docs/ide-context.md) and send the selected code with your question. |
 | Work on a remote checkout | Open an [SSH window](docs/remote.md). The engine runs on the remote machine. |
 | Keep a long debugging session going | Click the context ring for a [token breakdown](docs/images/context.png). Use `/compact` to summarize the thread. |
+| Build a game or feature across sessions | Click **Goal** beside **Plan**. Turn on [Persistent mode](#persistent-goals) and set a time or token budget. |
 | Use different models for coding and review | Set [model roles](docs/config.md#roles) and adjust [thinking levels](docs/config.md#thinking-modes). |
-| Connect other tools | Add an [MCP server](docs/config.md#mcp_serversname), install a [plugin](docs/plugins.md) or enable [computer use](docs/0.2.6.md#computer-use). |
+| Connect other tools | Add an [MCP server](docs/config.md#mcp_serversname), install a [plugin](docs/plugins.md) or enable [computer use](docs/config.md#computer_use). |
 | Schedule a morning briefing | Set up a routine in [Assistant](docs/assistant.md) and review its activity. |
+
+### Persistent goals
+
+Give Odex a result you can test. For example, enter this in the chat composer.
+
+```text
+/goal --persistent --swarm=3 --time 2h --tokens 250k Build a playable first level. Verify movement, collisions, saving and restarting from a checkpoint.
+```
+
+For either kind of goal, choose **Swarm** in the goal editor to add 2–8 read-only workers. In this example, three workers check the project before the lead makes changes. The whole team shares one budget. [Learn how goal swarms work](docs/swarm.md#use-a-team-on-a-goal).
+
+Persistent mode keeps the five most recent checkpoints in that chat. Click the pencil beside the goal to review them or change the budget. **Pause** stops the current turn. After you restart Odex, open the chat and click **Resume**. The agent checks the workspace before continuing.
+
+The goal stops when it finishes, needs input, repeats a checkpoint or reaches a budget. Budgets are checked between model requests, so an in-flight request can exceed a limit. Time spent paused is excluded. **Clear** removes the goal and stops an active turn. The same controls are available as `/goal pause`, `/goal resume` and `/goal clear`.
+
+### Full access
+
+Choose **Full access** from the permission menu below the composer only in a trusted chat. Odex can run commands outside the sandbox, modify files, visit sites and save downloads without asking. Switch back to **Auto** to restore approval prompts. See [browser permissions](docs/config.md#browser) for download locations and limits.
+
+### Switching between projects
+
+Each project keeps its own unsent text, attachments and permission choice while Odex is open. Each chat remembers its reading position, file tabs and terminals. Scroll up to read older messages while a reply streams. Click **Jump to latest** to follow new text again.
+
+Two chats in the same checkout still work on the same files. Use separate **Worktrees** if you want each chat to make independent edits.
 
 ## From the terminal
 
@@ -150,7 +175,7 @@ cargo build --release -p odex-engine
   -C .. --permission-mode read-only
 ```
 
-[CLI reference](docs/development.md#cli) · [Configuration](docs/config.md) · [Tests](docs/development.md#tests) · [Packaging](docs/development.md#packaging) · [Design decisions](docs/DECISIONS.md) · [Known issues](docs/PROGRESS.md#known-issues--gaps)
+[CLI reference](docs/development.md#cli) · [Configuration](docs/config.md) · [Tests](docs/development.md#tests) · [Packaging](docs/development.md#packaging) · [Releases](https://github.com/re4/Odex/releases)
 
 ## License
 
