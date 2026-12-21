@@ -239,9 +239,12 @@ impl Term {
     /// Start streaming output. Called once the UI knows the terminal's id, so
     /// no output arrives for a terminal it hasn't heard of yet.
     pub fn start(self: &Arc<Self>, run: Option<String>) {
-        let Some(mut reader) = self.reader.lock().unwrap().take() else { return };
+        let Some(reader) = self.reader.lock().unwrap().take() else { return };
         let term = self.clone();
         let _ = std::thread::Builder::new().name("odex-pty-read".into()).spawn(move || {
+            #[cfg(windows)]
+            let reader = odex_core::sessions::conpty_reader(reader, |reply| term.write(reply));
+            let mut reader = reader;
             let mut buf = vec![0u8; 16 * 1024];
             let mut pending: Vec<u8> = Vec::new();
             loop {

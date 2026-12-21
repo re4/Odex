@@ -73,9 +73,9 @@ pub async fn scheduler(engine: Engine, shutdown: CancellationToken) {
         while jobs.try_join_next().is_some() {}
         crate::assistant::fire_due(&engine);
         let Ok(store) = automations(&engine) else { continue };
-        let now = chrono::Local::now();
-        for a in store.due(now) {
-            if shutdown.is_cancelled() || store.mark_started(&a.id, now).is_err() {
+        let now = jiff::ZonedDateTime::now();
+        for a in store.due(&now) {
+            if shutdown.is_cancelled() || store.mark_started(&a.id, &now).is_err() {
                 continue;
             }
             let e2 = engine.clone();

@@ -1,0 +1,68 @@
+# See ../README.md for upstream provenance and the local patch.
+[package]
+name = "ptr_hash"
+version = "2.1.5"
+edition = "2024"
+license = "MIT"
+authors = ["Ragnar Groot Koerkamp"]
+repository = "https://github.com/RagnarGrootKoerkamp/ptrhash"
+homepage = "https://curiouscoding.nl/posts/ptrhash"
+description = "A high-throughput minimal perfect hash function"
+publish = false
+
+[dependencies]
+bitvec = "1.0.1"
+colored = "3.0.0"
+itertools = "0.15.0"
+rand = "0.10.2"
+rand_chacha = "0.10.0"
+rdst = { version = "0.20.11", default-features = false }
+tempfile = "3.8.1"
+fastrand = "2.0.1"
+mem_dbg = "0.4.2"
+
+# Optional deps
+# For parallel construction
+rayon = { version = "1.8.0", optional = true }
+# Enable clap::ValueEnum for the sharding enum.
+clap = { version = "4.4.6", features = ["derive"], optional = true }
+epserde = { version = "0.13.0", optional = true }
+epserde-derive = {version = "0.13.0", optional = true }
+sucds = { version = "0.8.0", optional = true }
+cacheline-ef = { version = "2.0.0", optional = true }
+# Only used for some additional stats in the paper.
+serde = { version = "1.0.215", features = ["derive"], optional = true }
+
+# Default included hash functions
+rustc-hash = "2"
+xxhash-rust = {version = "0.8.7", features = ["xxh64", "xxh3"]}
+
+# Additional hash functions
+cityhash-102-rs = {version="0.1.0", optional=true}
+fastmurmur3 = {version="0.2.0", optional=true}
+hashers =  {version="1.0.1", optional=true}
+highway =  {version="1.1.0", optional=true}
+metrohash =  {version="1.0.6", optional=true}
+murmur2 = {version="0.1.0", optional=true}
+murmur3 =  {version="0.5.2", optional=true}
+wyhash =  {version="0.6.0", optional=true}
+log = "0.4.27"
+gxhash = { version = "3.5.0", optional = true }
+prefetch-index = "0.2.1"
+
+
+[features]
+default = ["rayon", "elias-fano", "cacheline-ef"]
+# Multi-threaded construction. On by default.
+rayon = ["dep:rayon", "rdst/multi-threaded"]
+# Epserde support for zero-cost deserialization from disk.
+epserde = ["dep:epserde", "dep:epserde-derive", "cacheline-ef/epserde"]
+# Enable iter_array_chunks unstable feature for iter_batch_exact, which is only for benchmarking.
+unstable = []
+elias-fano = ["dep:sucds"]
+# Allow additional hash functions, on top of just FxHash and XxHash.
+hashers = ["dep:cityhash-102-rs", "dep:fastmurmur3", "dep:hashers", "dep:highway", "dep:metrohash", "dep:murmur2", "dep:murmur3", "dep:wyhash"]
+
+[dev-dependencies]
+env_logger = "0.11.7"
+serde_json = "1.0.133"

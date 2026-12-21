@@ -83,10 +83,10 @@ async fn an_assistant_thread_plans_remembers_and_logs() {
     assert_eq!(state.memories[0].text, "Prefers meetings after 14:00");
     let task = &state.tasks[0];
     assert_eq!(task.title, "Renew passport");
-    assert!(task.due.is_some_and(|d| d > chrono::Utc::now().timestamp_millis()), "due tomorrow");
+    assert!(task.due.is_some_and(|d| d > jiff::Timestamp::now().as_millisecond()), "due tomorrow");
     let reminder = &state.reminders[0];
     assert!(!reminder.done && reminder.repeat.is_none());
-    let in_minutes = (reminder.at - chrono::Utc::now().timestamp_millis()) / 60_000;
+    let in_minutes = (reminder.at - jiff::Timestamp::now().as_millisecond()) / 60_000;
     assert!((18..=20).contains(&in_minutes), "in about 20 minutes: {in_minutes}");
     let routine = &state.routines[0];
     assert_eq!((routine.name.as_str(), routine.schedule.as_str()), ("Morning briefing", "30 7 * * *"));
@@ -179,8 +179,8 @@ async fn risky_steps_ask_and_the_log_says_so() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn reminders_fire_once_or_repeat() {
     let h = harness(32768, "").await;
-    let now = chrono::Local::now();
-    let past = (now - chrono::Duration::minutes(5)).timestamp_millis();
+    let now = jiff::ZonedDateTime::now();
+    let past = (now.timestamp() - jiff::SignedDuration::from_mins(5)).as_millisecond();
     let add = |text: &str, at: i64, repeat: Option<&str>| {
         assistant::reminder_upsert(
             &h.engine,
@@ -197,9 +197,9 @@ async fn reminders_fire_once_or_repeat() {
     };
     add("Take a break", past, None);
     add("Stand-up", past, Some("daily"));
-    add("Later", (now + chrono::Duration::hours(3)).timestamp_millis(), None);
+    add("Later", (now.timestamp() + jiff::SignedDuration::from_hours(3)).as_millisecond(), None);
 
-    let fired = assistant::fire_due_at(&h.engine, now);
+    let fired = assistant::fire_due_at(&h.engine, &now);
     assert_eq!(fired.len(), 2);
     let events = h.sink.events.lock().unwrap().clone();
     let shown: Vec<String> = events
@@ -213,11 +213,11 @@ async fn reminders_fire_once_or_repeat() {
     let by = |text: &str| all.iter().find(|r| r.text == text).unwrap();
     assert!(by("Take a break").done, "a one-time reminder is finished");
     let standup = by("Stand-up");
-    assert!(!standup.done && standup.at > now.timestamp_millis(), "a repeating one moves to its next slot");
+    assert!(!standup.done && standup.at > now.timestamp().as_millisecond(), "a repeating one moves to its next slot");
     assert_eq!(standup.at - past, 24 * 3600 * 1000);
     assert!(!by("Later").done && by("Later").fired_at.is_none());
     // nothing fires twice
-    assert!(assistant::fire_due_at(&h.engine, now).is_empty());
+    assert!(assistant::fire_due_at(&h.engine, &now).is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -251,7 +251,7 @@ async fn forgetting_and_suggestions() {
             id: None,
             title: "File taxes".into(),
             notes: None,
-            due: Some(chrono::Utc::now().timestamp_millis() - 86_400_000),
+            due: Some(jiff::Timestamp::now().as_millisecond() - 86_400_000),
             done: false,
         },
     )

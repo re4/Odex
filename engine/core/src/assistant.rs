@@ -16,7 +16,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
+use jiff::civil::{Date, DateTime, Time, Weekday};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{SignedDuration, Timestamp, ToSpan, ZonedDateTime};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -338,11 +340,16 @@ pub fn memory_delete(engine: &Engine, id: &str) -> std::io::Result<bool> {
 
 // ------------------------------------------------------------------ time
 
-fn local(naive: NaiveDateTime) -> Option<DateTime<Local>> {
-    Local.from_local_datetime(&naive).earliest()
+/// Skip nonexistent wall times and use the first occurrence of a repeated time.
+fn resolve_local(zone: &TimeZone, wall: DateTime) -> Option<ZonedDateTime> {
+    let local = zone.to_ambiguous_zoned_datetime(wall);
+    match local.offset() {
+        AmbiguousOffset::Gap { .. } => None,
+        _ => local.earlier().ok(),
+    }
 }
 
-fn parse_clock(s: &str) -> Option<NaiveTime> {
+fn parse_clock(s: &str) -> Option<Time> {
     let s = s.trim().to_lowercase().replace(' ', "");
     let (body, pm, am) = match (s.strip_suffix("pm"), s.strip_suffix("am")) {
         (Some(b), _) => (b.to_string(), true, false),
@@ -350,8 +357,8 @@ fn parse_clock(s: &str) -> Option<NaiveTime> {
         _ => (s.clone(), false, false),
     };
     let (h, m) = match body.split_once(':') {
-        Some((h, m)) => (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?),
-        None if pm || am => (body.parse::<u32>().ok()?, 0),
+        Some((h, m)) => (h.parse::<i8>().ok()?, m.parse::<i8>().ok()?),
+        None if pm || am => (body.parse::<i8>().ok()?, 0),
         None => return None,
     };
     let h = match (pm, am, h) {
@@ -359,18 +366,18 @@ fn parse_clock(s: &str) -> Option<NaiveTime> {
         (_, true, 12) => 0,
         _ => h,
     };
-    NaiveTime::from_hms_opt(h, m, 0)
+    Time::new(h, m, 0, 0).ok()
 }
 
 fn weekday(s: &str) -> Option<Weekday> {
     Some(match s {
-        "monday" | "mon" => Weekday::Mon,
-        "tuesday" | "tue" | "tues" => Weekday::Tue,
-        "wednesday" | "wed" => Weekday::Wed,
-        "thursday" | "thu" | "thurs" => Weekday::Thu,
-        "friday" | "fri" => Weekday::Fri,
-        "saturday" | "sat" => Weekday::Sat,
-        "sunday" | "sun" => Weekday::Sun,
+        "monday" | "mon" => Weekday::Monday,
+        "tuesday" | "tue" | "tues" => Weekday::Tuesday,
+        "wednesday" | "wed" => Weekday::Wednesday,
+        "thursday" | "thu" | "thurs" => Weekday::Thursday,
+        "friday" | "fri" => Weekday::Friday,
+        "saturday" | "sat" => Weekday::Saturday,
+        "sunday" | "sun" => Weekday::Sunday,
         _ => return None,
     })
 }
@@ -379,26 +386,27 @@ fn weekday(s: &str) -> Option<Weekday> {
 /// an RFC 3339 time, `2026-12-09` (09:00), `today 17:00`, `tomorrow`, `friday 14:00`,
 /// `in 20 minutes`, `in 2 hours`, `15:30` or `9pm` (today, or tomorrow once passed), or
 /// milliseconds since the epoch. Local time unless it carries an offset.
-pub fn parse_when(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
+pub fn parse_when(text: &str, now: &ZonedDateTime) -> Option<ZonedDateTime> {
+    let local = |dt| resolve_local(now.time_zone(), dt);
     let s = text.trim().to_lowercase();
     let s = s.trim_start_matches("at ").trim_start_matches("on ").trim();
     if s.is_empty() {
         return None;
     }
     if s.len() >= 12 && s.chars().all(|c| c.is_ascii_digit()) {
-        return Local.timestamp_millis_opt(s.parse().ok()?).single();
+        return Some(Timestamp::from_millisecond(s.parse().ok()?).ok()?.to_zoned_datetime(now.time_zone().clone()));
     }
-    if let Ok(t) = DateTime::parse_from_rfc3339(&text.trim().to_uppercase()) {
-        return Some(t.with_timezone(&Local));
+    if let Ok(t) = s.parse::<Timestamp>() {
+        return Some(t.to_zoned_datetime(now.time_zone().clone()));
     }
     for f in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%dt%H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dt%H:%M"] {
-        if let Ok(t) = NaiveDateTime::parse_from_str(s, f) {
+        if let Ok(t) = DateTime::strptime(f, s) {
             return local(t);
         }
     }
-    let morning = NaiveTime::from_hms_opt(9, 0, 0)?;
-    if let Ok(d) = NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-        return local(d.and_time(morning));
+    let morning = jiff::civil::time(9, 0, 0, 0);
+    if let Ok(d) = Date::strptime("%Y-%m-%d", s) {
+        return local(d.to_datetime(morning));
     }
     // "in 20 minutes", "in 2h", "+3d"
     if let Some(rest) = s.strip_prefix("in ").or_else(|| s.strip_prefix('+')) {
@@ -415,24 +423,24 @@ pub fn parse_when(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
             .trim_start_matches("an ")
             .trim_start_matches("a ");
         let d = match unit {
-            "m" | "min" | "mins" | "minute" | "minutes" => Duration::minutes(n),
-            "h" | "hr" | "hrs" | "hour" | "hours" => Duration::hours(n),
-            "d" | "day" | "days" => Duration::days(n),
-            "w" | "week" | "weeks" => Duration::weeks(n),
+            "m" | "min" | "mins" | "minute" | "minutes" => SignedDuration::try_from_mins(n)?,
+            "h" | "hr" | "hrs" | "hour" | "hours" => SignedDuration::try_from_hours(n)?,
+            "d" | "day" | "days" => SignedDuration::try_from_hours(n.checked_mul(24)?)?,
+            "w" | "week" | "weeks" => SignedDuration::try_from_hours(n.checked_mul(7 * 24)?)?,
             _ => return None,
         };
-        return Some(now + d);
+        return now.checked_add(d).ok();
     }
     let (head, tail) = s.split_once(' ').map(|(a, b)| (a, b.trim())).unwrap_or((s, ""));
     let tail = tail.trim_start_matches("at ").trim();
     let clock = if tail.is_empty() { Some(morning) } else { parse_clock(tail) };
-    let today = now.date_naive();
+    let today = now.date();
     match head {
         "today" | "tonight" => {
-            let default = if head == "tonight" { NaiveTime::from_hms_opt(20, 0, 0)? } else { morning };
-            return local(today.and_time(if tail.is_empty() { default } else { clock? }));
+            let default = if head == "tonight" { jiff::civil::time(20, 0, 0, 0) } else { morning };
+            return local(today.to_datetime(if tail.is_empty() { default } else { clock? }));
         }
-        "tomorrow" => return local((today + Duration::days(1)).and_time(clock?)),
+        "tomorrow" => return local(today.tomorrow().ok()?.to_datetime(clock?)),
         _ => {}
     }
     let (head, rest) = if head == "next" {
@@ -442,39 +450,41 @@ pub fn parse_when(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
     };
     if let Some(wd) = weekday(head) {
         let clock = if rest.is_empty() { morning } else { parse_clock(rest.trim_start_matches("at ").trim())? };
-        let mut ahead = (7 + wd.num_days_from_monday() as i64 - today.weekday().num_days_from_monday() as i64) % 7;
-        if ahead == 0 && local(today.and_time(clock)).is_some_and(|t| t <= now) {
+        let mut ahead = (7 + wd.to_monday_zero_offset() - today.weekday().to_monday_zero_offset()) % 7;
+        if ahead == 0 && local(today.to_datetime(clock)).is_some_and(|t| &t <= now) {
             ahead = 7;
         }
-        return local((today + Duration::days(ahead)).and_time(clock));
+        return local(today.checked_add(ahead.days()).ok()?.to_datetime(clock));
     }
     // a bare clock time: today, or tomorrow when it has passed
-    let t = local(today.and_time(parse_clock(s)?))?;
-    Some(if t > now { t } else { local((today + Duration::days(1)).and_time(t.time()))? })
+    let t = local(today.to_datetime(parse_clock(s)?))?;
+    Some(if &t > now { t } else { local(today.tomorrow().ok()?.to_datetime(t.time()))? })
 }
 
 pub fn format_when(ms: i64) -> String {
-    Local.timestamp_millis_opt(ms).single().map(|t| t.format("%a %-d %b %Y %H:%M").to_string()).unwrap_or_default()
+    Timestamp::from_millisecond(ms)
+        .map(|t| t.to_zoned_datetime(TimeZone::system()).strftime("%a %-d %b %Y %H:%M").to_string())
+        .unwrap_or_default()
 }
 
 /// The next time a repeating reminder fires after `now`.
-fn next_repeat(at: DateTime<Local>, repeat: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
-    let mut next = at.naive_local();
+fn next_repeat(at: DateTime, repeat: &str, now: &ZonedDateTime) -> Option<ZonedDateTime> {
+    let mut next = at;
     for _ in 0..5000 {
         next = match repeat {
-            "daily" => next + Duration::days(1),
+            "daily" => next.tomorrow().ok()?,
             "weekdays" => {
-                let mut n = next + Duration::days(1);
-                while matches!(n.weekday(), Weekday::Sat | Weekday::Sun) {
-                    n += Duration::days(1);
+                let mut n = next.tomorrow().ok()?;
+                while matches!(n.weekday(), Weekday::Saturday | Weekday::Sunday) {
+                    n = n.tomorrow().ok()?;
                 }
                 n
             }
-            "weekly" => next + Duration::weeks(1),
-            "monthly" => next.checked_add_months(Months::new(1))?,
+            "weekly" => next.checked_add(1.week()).ok()?,
+            "monthly" => next.checked_add(1.month()).ok()?,
             _ => return None,
         };
-        if let Some(t) = local(next).filter(|t| *t > now) {
+        if let Some(t) = resolve_local(now.time_zone(), next).filter(|t| t > now) {
             return Some(t);
         }
     }
@@ -639,21 +649,23 @@ pub fn reminder_delete(engine: &Engine, id: &str, thread: Option<&str>) -> std::
 /// Fire the reminders that fell due: a notification for each, then the next occurrence for a
 /// repeating one. Called by the background scheduler.
 pub fn fire_due(engine: &Engine) {
-    fire_due_at(engine, Local::now());
+    fire_due_at(engine, &ZonedDateTime::now());
 }
 
-pub fn fire_due_at(engine: &Engine, now: DateTime<Local>) -> Vec<AssistantReminder> {
-    let now_ms = now.timestamp_millis();
+pub fn fire_due_at(engine: &Engine, now: &ZonedDateTime) -> Vec<AssistantReminder> {
+    let now_ms = now.timestamp().as_millisecond();
     let _io = IO.lock().unwrap();
     let mut all = reminders(engine);
     let mut fired = Vec::new();
     for r in all.iter_mut().filter(|r| !r.done && r.at <= now_ms) {
         fired.push(r.clone());
         r.fired_at = Some(now_ms);
-        let next =
-            r.repeat.as_deref().and_then(|rep| next_repeat(Local.timestamp_millis_opt(r.at).single()?, rep, now));
+        let next = r.repeat.as_deref().and_then(|rep| {
+            let at = now.time_zone().to_datetime(Timestamp::from_millisecond(r.at).ok()?);
+            next_repeat(at, rep, now)
+        });
         match next {
-            Some(t) => r.at = t.timestamp_millis(),
+            Some(t) => r.at = t.timestamp().as_millisecond(),
             None => r.done = true,
         }
     }
@@ -695,7 +707,6 @@ fn preset(schedule: &str) -> Option<(&'static str, String, &'static str)> {
         _ => return None,
     };
     let t = parse_clock(time.unwrap_or(default)).or_else(|| parse_clock(default))?;
-    use chrono::Timelike;
     Some((name, format!("{} {} * * {dow}", t.minute(), t.hour()), prompt))
 }
 
@@ -805,7 +816,7 @@ fn suggestions(
     tasks: &[AssistantTask],
     memories: &[AssistantMemory],
     routines: &[Automation],
-    now: DateTime<Local>,
+    now: ZonedDateTime,
 ) -> Vec<AssistantSuggestion> {
     let mut out = Vec::new();
     let mut add = |id: &str, title: String, prompt: Option<&str>, action: Option<&str>| {
@@ -822,9 +833,9 @@ fn suggestions(
     if !p.proactive {
         return out;
     }
-    let now_ms = now.timestamp_millis();
-    let end_of_day = local(now.date_naive().and_time(NaiveTime::from_hms_opt(23, 59, 59).unwrap_or_default()))
-        .map(|t| t.timestamp_millis())
+    let now_ms = now.timestamp().as_millisecond();
+    let end_of_day = resolve_local(now.time_zone(), now.date().at(23, 59, 59, 0))
+        .map(|t| t.timestamp().as_millisecond())
         .unwrap_or(now_ms);
     let open: Vec<&AssistantTask> = tasks.iter().filter(|t| !t.done).collect();
     let overdue = open.iter().filter(|t| t.due.is_some_and(|d| d < now_ms)).count();
@@ -882,7 +893,7 @@ pub fn state(engine: &Engine) -> AssistantState {
     let routines = routines(engine);
     AssistantState {
         planned: planned(&tasks, &reminders, &routines),
-        suggestions: suggestions(engine, &profile, &tasks, &memories, &routines, Local::now()),
+        suggestions: suggestions(engine, &profile, &tasks, &memories, &routines, ZonedDateTime::now()),
         workspace: workspace(engine).to_string_lossy().to_string(),
         activity: activity(engine, ACTIVITY_SHOWN),
         profile,
@@ -899,9 +910,9 @@ pub fn state(engine: &Engine) -> AssistantState {
 /// tasks, reminders and routines, and where it may work.
 pub fn prompt_context(engine: &Engine) -> String {
     let p = profile(engine);
-    let now = Local::now();
+    let now = ZonedDateTime::now();
     let mut out = String::from("\n# Now\n");
-    out.push_str(&format!("{} (local time, UTC{})\n", now.format("%A %Y-%m-%d %H:%M"), now.format("%:z")));
+    out.push_str(&format!("{} (local time, UTC{})\n", now.strftime("%A %Y-%m-%d %H:%M"), now.strftime("%:z")));
     if !p.user_name.is_empty() || !p.about.trim().is_empty() {
         out.push_str("\n# The user\n");
         if !p.user_name.is_empty() {
@@ -919,7 +930,7 @@ pub fn prompt_context(engine: &Engine) -> String {
             out.push_str(&format!("- {}\n", m.text));
         }
     }
-    let now_ms = now.timestamp_millis();
+    let now_ms = now.timestamp().as_millisecond();
     let tasks = tasks(engine);
     let mut open: Vec<&AssistantTask> = tasks.iter().filter(|t| !t.done).collect();
     open.sort_by_key(|t| t.due.unwrap_or(i64::MAX));
@@ -1090,12 +1101,14 @@ fn task_line(i: usize, t: &AssistantTask, now: i64) -> String {
 }
 
 fn tasks_tool(engine: &Engine, thread: &str, args: &Value) -> Result<String, String> {
-    let now = Local::now();
+    let now = ZonedDateTime::now();
     let due_arg = arg(args, "due");
     let due = match due_arg {
         "" => None,
         "none" | "clear" => Some(None),
-        d => Some(Some(parse_when(d, now).ok_or_else(|| format!("could not read the time `{d}`"))?.timestamp_millis())),
+        d => Some(Some(
+            parse_when(d, &now).ok_or_else(|| format!("could not read the time `{d}`"))?.timestamp().as_millisecond(),
+        )),
     };
     let all = tasks(engine);
     let io = |e: std::io::Error| e.to_string();
@@ -1120,7 +1133,7 @@ fn tasks_tool(engine: &Engine, thread: &str, args: &Value) -> Result<String, Str
             if open.is_empty() {
                 return Ok("No open tasks.".to_string());
             }
-            let now_ms = now.timestamp_millis();
+            let now_ms = now.timestamp().as_millisecond();
             Ok(open.iter().enumerate().map(|(i, t)| task_line(i, t, now_ms)).collect::<Vec<_>>().join("\n"))
         }
         action @ ("update" | "complete" | "remove") => {
@@ -1150,21 +1163,21 @@ fn tasks_tool(engine: &Engine, thread: &str, args: &Value) -> Result<String, Str
 }
 
 fn reminders_tool(engine: &Engine, thread: &str, args: &Value) -> Result<String, String> {
-    let now = Local::now();
+    let now = ZonedDateTime::now();
     let io = |e: std::io::Error| e.to_string();
     match arg(args, "action") {
         "set" => {
             let at = arg(args, "at");
-            let when = parse_when(at, now)
+            let when = parse_when(at, &now)
                 .ok_or_else(|| format!("could not read the time `{at}`; use \"YYYY-MM-DD HH:MM\""))?;
             let repeat = clean_repeat(Some(arg(args, "repeat")));
             if when <= now && repeat.is_none() {
-                return Err(format!("{} is in the past", format_when(when.timestamp_millis())));
+                return Err(format!("{} is in the past", format_when(when.timestamp().as_millisecond())));
             }
             let p = AssistantReminderUpsertParams {
                 id: None,
                 text: arg(args, "text").to_string(),
-                at: when.timestamp_millis(),
+                at: when.timestamp().as_millisecond(),
                 repeat,
                 done: false,
             };
@@ -1290,15 +1303,15 @@ pub fn run_tool(engine: &Engine, rt: &ThreadRt, call: &ToolCall, args: &Value, s
 mod tests {
     use super::*;
 
-    fn at(s: &str) -> DateTime<Local> {
-        local(NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap()).unwrap()
+    fn at(s: &str) -> ZonedDateTime {
+        DateTime::strptime("%Y-%m-%d %H:%M", s).unwrap().to_zoned_datetime(TimeZone::system()).unwrap()
     }
 
     #[test]
     fn times_as_people_write_them() {
         // a Tuesday
         let now = at("2026-12-08 10:30");
-        let p = |s: &str| parse_when(s, now).map(|t| t.format("%Y-%m-%d %H:%M").to_string());
+        let p = |s: &str| parse_when(s, &now).map(|t| t.strftime("%Y-%m-%d %H:%M").to_string());
         assert_eq!(p("2026-12-09 15:00").as_deref(), Some("2026-12-09 15:00"));
         assert_eq!(p("2026-12-09T15:00:00").as_deref(), Some("2026-12-09 15:00"));
         assert_eq!(p("2026-12-24").as_deref(), Some("2026-12-24 09:00"));
@@ -1324,20 +1337,50 @@ mod tests {
     }
 
     #[test]
+    fn reminders_preserve_instants_and_resolve_dst_in_the_supplied_zone() {
+        let spring: ZonedDateTime = "2026-03-07T12:00-05:00[America/New_York]".parse().unwrap();
+        let instant = parse_when("2026-03-08T12:30:00.012+02:00", &spring).unwrap();
+        assert_eq!(instant.strftime("%F %T").to_string(), "2026-03-08 06:30:00");
+        let millis = instant.timestamp().as_millisecond().to_string();
+        assert_eq!(parse_when(&millis, &spring), Some(instant));
+        assert_eq!(parse_when("tomorrow 02:30", &spring), None);
+        let before_gap = spring.date().at(2, 30, 0, 0);
+        let next = next_repeat(before_gap, "daily", &spring).unwrap();
+        assert_eq!(next.datetime(), jiff::civil::datetime(2026, 3, 9, 2, 30, 0, 0));
+
+        let fall: ZonedDateTime = "2026-10-31T12:00-04:00[America/New_York]".parse().unwrap();
+        let repeated = parse_when("tomorrow 01:30", &fall).unwrap();
+        assert_eq!(repeated.timestamp(), "2026-11-01T05:30:00Z".parse::<Timestamp>().unwrap());
+        assert!(parse_when("in 9223372036854775807 weeks", &fall).is_none());
+    }
+
+    #[test]
     fn repeats_skip_to_the_next_future_slot() {
-        let fmt = |t: Option<DateTime<Local>>| t.map(|t| t.format("%Y-%m-%d %H:%M").to_string());
+        let fmt = |t: Option<ZonedDateTime>| t.map(|t| t.strftime("%Y-%m-%d %H:%M").to_string());
         // Friday 9:00, checked on the following Monday
         let now = at("2026-12-14 12:00");
-        assert_eq!(fmt(next_repeat(at("2026-12-11 09:00"), "daily", now)).as_deref(), Some("2026-12-15 09:00"));
-        assert_eq!(fmt(next_repeat(at("2026-12-11 09:00"), "weekly", now)).as_deref(), Some("2026-12-18 09:00"));
-        assert_eq!(fmt(next_repeat(at("2026-12-11 09:00"), "monthly", now)).as_deref(), Some("2027-01-11 09:00"));
-        // weekdays: Friday's next slot is Monday, which has passed at noon, so Tuesday
-        assert_eq!(fmt(next_repeat(at("2026-12-11 09:00"), "weekdays", now)).as_deref(), Some("2026-12-15 09:00"));
         assert_eq!(
-            fmt(next_repeat(at("2026-12-11 09:00"), "weekdays", at("2026-12-11 10:00"))).as_deref(),
+            fmt(next_repeat(at("2026-12-11 09:00").datetime(), "daily", &now)).as_deref(),
+            Some("2026-12-15 09:00")
+        );
+        assert_eq!(
+            fmt(next_repeat(at("2026-12-11 09:00").datetime(), "weekly", &now)).as_deref(),
+            Some("2026-12-18 09:00")
+        );
+        assert_eq!(
+            fmt(next_repeat(at("2026-12-11 09:00").datetime(), "monthly", &now)).as_deref(),
+            Some("2027-01-11 09:00")
+        );
+        // weekdays: Friday's next slot is Monday, which has passed at noon, so Tuesday
+        assert_eq!(
+            fmt(next_repeat(at("2026-12-11 09:00").datetime(), "weekdays", &now)).as_deref(),
+            Some("2026-12-15 09:00")
+        );
+        assert_eq!(
+            fmt(next_repeat(at("2026-12-11 09:00").datetime(), "weekdays", &at("2026-12-11 10:00"))).as_deref(),
             Some("2026-12-14 09:00")
         );
-        assert!(next_repeat(at("2026-12-11 09:00"), "none", now).is_none());
+        assert!(next_repeat(at("2026-12-11 09:00").datetime(), "none", &now).is_none());
     }
 
     #[test]

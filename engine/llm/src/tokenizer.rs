@@ -24,11 +24,7 @@ pub type Loaded = Result<Arc<dyn TokenCounter>, String>;
 #[cfg(feature = "hf-tokenizer")]
 pub fn load(path: &Path) -> Loaded {
     let file = tokenizer_file(path);
-    let mut tok = tokenizers::Tokenizer::from_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    // A tokenizer.json can carry truncation and padding settings from training. A count has to
-    // see all of the text and nothing else.
-    tok.with_truncation(None).map_err(|e| format!("{}: {e}", file.display()))?;
-    tok.with_padding(None);
+    let tok = tokenizers::from_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(Arc::new(hf::Counter::new(tok)))
 }
 
@@ -93,8 +89,11 @@ mod hf {
         }
 
         fn encode(&self, text: &str) -> u32 {
-            match self.tok.encode_fast(text, false) {
-                Ok(enc) => enc.len() as u32,
+            // Count only this fragment, regardless of the model's training settings.
+            let options = tokenizers::EncodeOptions::no_specials().without_truncation().without_padding();
+            let mut ids = Vec::new();
+            match self.tok.encode_into(text, &options, &mut ids) {
+                Ok(()) => ids.len() as u32,
                 // never seen in practice; err on the side of a larger prompt
                 Err(_) => text.len().div_ceil(3) as u32,
             }
@@ -138,12 +137,11 @@ mod tests {
     use super::*;
 
     /// A word-level tokenizer over a tiny vocabulary: every whitespace- or punctuation-separated
-    /// piece is one token. It carries a truncation block (as files saved after training do) to
-    /// prove a count is never cut short.
+    /// piece is one token. Training settings must neither truncate nor pad a count.
     pub(crate) const WORD_LEVEL: &str = r#"{
       "version": "1.0",
       "truncation": { "direction": "Right", "max_length": 4, "strategy": "LongestFirst", "stride": 0 },
-      "padding": null,
+      "padding": { "strategy": { "Fixed": 4 }, "direction": "Right", "pad_to_multiple_of": null, "pad_id": 0, "pad_type_id": 0, "pad_token": "[UNK]" },
       "added_tokens": [
         { "id": 0, "content": "[UNK]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true },
         { "id": 1, "content": "[BOS]", "single_word": false, "lstrip": false, "rstrip": false, "normalized": false, "special": true }
@@ -167,6 +165,7 @@ mod tests {
         std::fs::write(&file, WORD_LEVEL).unwrap();
 
         let counter = load(&file).expect("the tokenizer loads");
+        assert_eq!(counter.count(""), 0);
         assert_eq!(counter.count("hello world"), 2);
         // punctuation is its own piece; no [BOS] is added to a fragment of the prompt
         assert_eq!(counter.count("hello, world!"), 4);
@@ -180,6 +179,23 @@ mod tests {
         // a model folder works as well as the file inside it
         let by_folder = load(dir.path()).expect("tokenizer.json is found in the folder");
         assert_eq!(by_folder.count("hello world"), 2);
+    }
+
+    #[test]
+    fn legacy_bpe_counts_use_the_merge_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("tokenizer.json");
+        std::fs::write(
+            &file,
+            r#"{
+            "version": "1.0", "truncation": null, "padding": null, "added_tokens": [],
+            "normalizer": null, "pre_tokenizer": null, "post_processor": null, "decoder": null,
+            "model": { "type": "BPE", "vocab": { "a": 0, "b": 1, "ab": 2 }, "merges": ["a b"] }
+        }"#,
+        )
+        .unwrap();
+        let counter = load(&file).unwrap();
+        assert_eq!(counter.count("ababba"), 4);
     }
 
     #[test]

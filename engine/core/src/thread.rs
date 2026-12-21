@@ -155,7 +155,7 @@ impl ThreadRt {
     pub fn update<F: FnOnce(&mut Thread)>(&self, f: F) -> Thread {
         let mut m = self.meta.lock().unwrap();
         f(&mut m);
-        m.updated_at = chrono::Utc::now().timestamp_millis();
+        m.updated_at = now_ms();
         let t = m.clone();
         drop(m);
         self.log(RolloutLine::ThreadUpdate { thread: t.clone() });
@@ -194,7 +194,7 @@ impl ThreadRt {
         });
         e.read |= read;
         e.edited |= edited;
-        e.last_touched = chrono::Utc::now().timestamp_millis();
+        e.last_touched = now_ms();
         let mut v: Vec<SourceEntry> = s.values().cloned().collect();
         v.sort_by_key(|x| std::cmp::Reverse(x.last_touched));
         v
@@ -210,7 +210,7 @@ pub fn new_id(prefix: &str) -> String {
 }
 
 pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
 }
 
 /// Stable nickname for subagents from their id.

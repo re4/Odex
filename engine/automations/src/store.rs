@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use chrono::{DateTime, Local};
+use jiff::{Timestamp, ZonedDateTime};
 use odex_protocol::{Automation, AutomationRun};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row};
 
@@ -126,11 +126,11 @@ impl AutomationStore {
     /// server-owned fields (`created_at`, `last_run_at`) of an existing record
     /// and computes `next_run_at`.
     pub fn upsert(&self, a: Automation) -> StoreResult<Automation> {
-        self.upsert_at(a, Local::now())
+        self.upsert_at(a, &ZonedDateTime::now())
     }
 
     /// [`upsert`](Self::upsert) with an explicit clock.
-    pub fn upsert_at(&self, mut a: Automation, now: DateTime<Local>) -> StoreResult<Automation> {
+    pub fn upsert_at(&self, mut a: Automation, now: &ZonedDateTime) -> StoreResult<Automation> {
         let schedule = parse_schedule(&a.schedule).map_err(StoreError::InvalidSchedule)?;
         a.schedule = a.schedule.trim().to_string();
         a.name = a.name.trim().to_string();
@@ -149,7 +149,8 @@ impl AutomationStore {
         if a.id.is_empty() {
             a.id = uuid::Uuid::now_v7().to_string();
         }
-        let computed = || if a.enabled { schedule.next_after(now).map(|t| t.timestamp_millis()) } else { None };
+        let computed =
+            || if a.enabled { schedule.next_after(now).map(|t| t.timestamp().as_millisecond()) } else { None };
         let next = match &existing {
             Some(old) => {
                 let keep = old.schedule == a.schedule && old.enabled && a.enabled && old.next_run_at.is_some();
@@ -166,7 +167,7 @@ impl AutomationStore {
                 a.created_at = old.created_at;
                 a.last_run_at = old.last_run_at;
             }
-            None if a.created_at <= 0 => a.created_at = now.timestamp_millis(),
+            None if a.created_at <= 0 => a.created_at = now.timestamp().as_millisecond(),
             None => {}
         }
         a.next_run_at = next;
@@ -185,24 +186,24 @@ impl AutomationStore {
     }
 
     /// Enabled automations whose `next_run_at` is at or before `now`, oldest first.
-    pub fn due(&self, now: DateTime<Local>) -> Vec<Automation> {
+    pub fn due(&self, now: &ZonedDateTime) -> Vec<Automation> {
         let conn = self.lock();
         query_automations(
             &conn,
             "SELECT data FROM automations WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?1 \
              ORDER BY next_run_at, rowid",
-            [now.timestamp_millis()],
+            [now.timestamp().as_millisecond()],
         )
     }
 
     /// Record that a run started: sets `last_run_at` and moves `next_run_at`
     /// to the first occurrence after `now` (missed runs are skipped, not replayed).
-    pub fn mark_started(&self, id: &str, now: DateTime<Local>) -> StoreResult<()> {
+    pub fn mark_started(&self, id: &str, now: &ZonedDateTime) -> StoreResult<()> {
         let conn = self.lock();
         let mut a = get_automation(&conn, id)?.ok_or_else(|| StoreError::NotFound(id.to_string()))?;
-        a.last_run_at = Some(now.timestamp_millis());
+        a.last_run_at = Some(now.timestamp().as_millisecond());
         a.next_run_at = if a.enabled {
-            parse_schedule(&a.schedule).ok().and_then(|s| s.next_after(now)).map(|t| t.timestamp_millis())
+            parse_schedule(&a.schedule).ok().and_then(|s| s.next_after(now)).map(|t| t.timestamp().as_millisecond())
         } else {
             None
         };
@@ -219,7 +220,7 @@ impl AutomationStore {
             automation_name: a.name.clone(),
             thread_id,
             status: "running".to_string(),
-            started_at: Local::now().timestamp_millis(),
+            started_at: Timestamp::now().as_millisecond(),
             finished_at: None,
             summary: None,
             error: None,
@@ -266,7 +267,7 @@ impl AutomationStore {
         let n = conn.execute(
             "UPDATE automation_runs SET status = ?2, summary = ?3, error = ?4, finished_at = ?5, unread = 1 \
              WHERE id = ?1",
-            params![run_id, status, summary, error, Local::now().timestamp_millis()],
+            params![run_id, status, summary, error, Timestamp::now().as_millisecond()],
         )?;
         if n == 0 {
             return Err(StoreError::NotFound(run_id.to_string()));
@@ -356,7 +357,7 @@ impl AutomationStore {
         Ok(conn.execute(
             "UPDATE automation_runs SET status = 'failed', error = ?1, finished_at = ?2, unread = 1 \
              WHERE status = 'running'",
-            params![reason, Local::now().timestamp_millis()],
+            params![reason, Timestamp::now().as_millisecond()],
         )?)
     }
 }
@@ -427,7 +428,6 @@ fn query_runs<P: rusqlite::Params>(conn: &Connection, sql: &str, p: P) -> Vec<Au
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
     use odex_protocol::{PermissionMode, RunMode};
 
     fn store() -> AutomationStore {
@@ -435,8 +435,8 @@ mod tests {
         AutomationStore::new(conn).unwrap()
     }
 
-    fn local(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {
-        Local.with_ymd_and_hms(y, mo, d, h, mi, 0).earliest().unwrap()
+    fn local(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
+        jiff::civil::datetime(y, mo, d, h, mi, 0, 0).to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap()
     }
 
     fn automation(name: &str, schedule: &str) -> Automation {
@@ -473,13 +473,13 @@ mod tests {
     fn crud_round_trip() {
         let s = store();
         let now = local(2026, 3, 10, 8, 7);
-        let a = s.upsert_at(automation("Triage", "every 15m"), now).unwrap();
+        let a = s.upsert_at(automation("Triage", "every 15m"), &now).unwrap();
         assert!(!a.id.is_empty());
-        assert_eq!(a.created_at, now.timestamp_millis());
-        assert_eq!(a.next_run_at, Some(local(2026, 3, 10, 8, 15).timestamp_millis()));
+        assert_eq!(a.created_at, now.timestamp().as_millisecond());
+        assert_eq!(a.next_run_at, Some(local(2026, 3, 10, 8, 15).timestamp().as_millisecond()));
         assert_eq!(s.get(&a.id), Some(a.clone()));
 
-        let b = s.upsert_at(automation("Nightly", "daily 02:00"), now).unwrap();
+        let b = s.upsert_at(automation("Nightly", "daily 02:00"), &now).unwrap();
         assert_eq!(s.list().iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Triage", "Nightly"]);
 
         // Update: server-owned fields survive, schedule change recomputes next.
@@ -489,21 +489,21 @@ mod tests {
         edit.last_run_at = Some(42);
         edit.schedule = "hourly".into();
         let later = local(2026, 3, 10, 9, 30);
-        let edited = s.upsert_at(edit, later).unwrap();
+        let edited = s.upsert_at(edit, &later).unwrap();
         assert_eq!(edited.created_at, a.created_at);
         assert_eq!(edited.last_run_at, None);
-        assert_eq!(edited.next_run_at, Some(local(2026, 3, 10, 10, 0).timestamp_millis()));
+        assert_eq!(edited.next_run_at, Some(local(2026, 3, 10, 10, 0).timestamp().as_millisecond()));
 
         // Same schedule -> pending next_run_at is kept even if it is in the past.
         let mut rename = edited.clone();
         rename.name = "Triage v3".into();
-        let kept = s.upsert_at(rename, local(2026, 3, 10, 11, 0)).unwrap();
+        let kept = s.upsert_at(rename, &local(2026, 3, 10, 11, 0)).unwrap();
         assert_eq!(kept.next_run_at, edited.next_run_at);
 
         // Disable clears next_run_at.
         let mut off = kept.clone();
         off.enabled = false;
-        assert_eq!(s.upsert_at(off, later).unwrap().next_run_at, None);
+        assert_eq!(s.upsert_at(off, &later).unwrap().next_run_at, None);
 
         s.delete(&b.id).unwrap();
         assert!(s.get(&b.id).is_none());
@@ -531,25 +531,25 @@ mod tests {
     fn due_and_mark_started_skip_missed_runs() {
         let s = store();
         let t0 = local(2026, 3, 10, 8, 0);
-        let a = s.upsert_at(automation("Every 15", "*/15 * * * *"), t0).unwrap();
+        let a = s.upsert_at(automation("Every 15", "*/15 * * * *"), &t0).unwrap();
         let mut off = automation("Off", "*/15 * * * *");
         off.enabled = false;
-        s.upsert_at(off, t0).unwrap();
+        s.upsert_at(off, &t0).unwrap();
 
-        assert!(s.due(local(2026, 3, 10, 8, 14)).is_empty());
-        let due = s.due(local(2026, 3, 10, 8, 15));
+        assert!(s.due(&local(2026, 3, 10, 8, 14)).is_empty());
+        let due = s.due(&local(2026, 3, 10, 8, 15));
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].id, a.id);
 
         // Engine was asleep for hours: one run, next is after "now".
         let late = local(2026, 3, 10, 13, 2);
-        assert_eq!(s.due(late).len(), 1);
-        s.mark_started(&a.id, late).unwrap();
+        assert_eq!(s.due(&late).len(), 1);
+        s.mark_started(&a.id, &late).unwrap();
         let after = s.get(&a.id).unwrap();
-        assert_eq!(after.last_run_at, Some(late.timestamp_millis()));
-        assert_eq!(after.next_run_at, Some(local(2026, 3, 10, 13, 15).timestamp_millis()));
-        assert!(s.due(late).is_empty());
-        assert!(matches!(s.mark_started("nope", late), Err(StoreError::NotFound(_))));
+        assert_eq!(after.last_run_at, Some(late.timestamp().as_millisecond()));
+        assert_eq!(after.next_run_at, Some(local(2026, 3, 10, 13, 15).timestamp().as_millisecond()));
+        assert!(s.due(&late).is_empty());
+        assert!(matches!(s.mark_started("nope", &late), Err(StoreError::NotFound(_))));
     }
 
     #[test]

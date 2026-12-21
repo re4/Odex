@@ -11,4 +11,7 @@ If any Apache-2.0 code is ported in the future, its original license header is
 retained and it is listed below.
 
 Ported third-party code:
-  (none)
+  ptr_hash 2.1.5, Copyright (c) 2026 Ragnar Groot Koerkamp (MIT).
+  tauri-plugin-single-instance 2.5.5, Copyright (c) 2017 - Present
+  The Tauri Programme in the Commons Conservancy (MIT or Apache-2.0).
+  See vendor/README.md for the local changes and license files.

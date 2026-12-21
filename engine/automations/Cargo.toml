@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 odex-protocol.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 croner.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true

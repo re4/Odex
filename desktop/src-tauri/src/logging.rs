@@ -30,7 +30,7 @@ pub fn open_log(name: &str) -> Option<File> {
 /// Append one line to a log file (best effort).
 pub fn append(name: &str, line: &str) {
     if let Some(mut f) = open_log(name) {
-        let _ = writeln!(f, "{} {line}", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+        let _ = writeln!(f, "{:.3} {line}", jiff::Timestamp::now());
     }
 }
 
@@ -93,7 +93,7 @@ pub fn init() {
     let filter = tracing_subscriber::EnvFilter::try_from_env("ODEX_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,odex=info"));
     if let Some(mut log) = RotatingLog::open(&paths::logs_dir(), "engine.log", MAX_LOG_BYTES) {
-        let banner = format!("\n--- {} starting Odex {}\n", chrono::Utc::now().to_rfc3339(), env!("CARGO_PKG_VERSION"));
+        let banner = format!("\n--- {} starting Odex {}\n", jiff::Timestamp::now(), env!("CARGO_PKG_VERSION"));
         let _ = log.write(banner.as_bytes());
         let writer = SharedLog(Arc::new(Mutex::new(log)));
         let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(writer).with_ansi(false).try_init();
