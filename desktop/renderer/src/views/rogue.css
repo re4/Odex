@@ -1,0 +1,20 @@
+.rogue-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 15px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-radius: var(--radius-lg);
+  background: linear-gradient(110deg, var(--bg-selected), transparent 80%), var(--bg-elev);
+}
+.rogue-logo {
+  width: 39px;
+  height: 39px;
+  background: var(--bg-elev) url('../assets/rogue.svg') no-repeat center / 24px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+}
+.rogue-description { flex: 1 1 190px; min-width: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.rogue-actions { flex-wrap: wrap; }
+.rogue-account [role="alert"] { flex-basis: 100%; color: var(--danger); }

@@ -432,7 +432,13 @@ impl Settings {
             let p = ModelProviderToml { base_url: base, ..Default::default() };
             providers.insert(DEFAULT_PROVIDER_ID.into(), ResolvedProvider::from_toml(DEFAULT_PROVIDER_ID, &p));
         }
-        let default_provider = providers.keys().next().cloned().unwrap_or_else(|| DEFAULT_PROVIDER_ID.into());
+        // Linking a second account must not move unqualified model definitions
+        // from an existing vLLM server onto a paid hosted endpoint.
+        let default_provider = providers
+            .keys()
+            .min_by_key(|id| id.as_str() == crate::ROGUE_PROVIDER_ID)
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_PROVIDER_ID.into());
 
         let mut models = BTreeMap::new();
         for (key, m) in &cfg.models {

@@ -6,6 +6,9 @@ import { call } from '@/lib/rpc'
 import * as A from '@/lib/actions'
 import { Modal } from '@/components/ui'
 import { DoctorReportView } from '@/views/settings/ModelsSettings'
+import { RogueAccount } from '@/views/RogueAccount'
+import { ROGUE_ID } from '@/lib/rogue'
+import { isRemote } from '@/lib/remote'
 
 type Step = 'endpoint' | 'roles' | 'doctor' | 'permissions' | 'project'
 const STEPS: Step[] = ['endpoint', 'roles', 'doctor', 'permissions', 'project']
@@ -27,6 +30,7 @@ export function Onboarding() {
   const [doctorRunning, setDoctorRunning] = useState(false)
   const [perm, setPerm] = useState<PermissionMode>('auto')
   const [busy, setBusy] = useState(false)
+  const [connecting, setConnecting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const runTest = async (raw = baseUrl, key = apiKey) => {
@@ -58,6 +62,10 @@ export function Onboarding() {
   }
 
   const saveEndpoint = async () => {
+    if (providerId === ROGUE_ID) {
+      setError('Use a different name. The RogueIntelligence account uses this one.')
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -88,8 +96,13 @@ export function Onboarding() {
       await call('config/write', { edits })
       await useApp.getState().refreshModels()
       setStep('doctor')
+      // Doctor issues inference requests. Let the user opt in on paid models.
+      if (mainModel.startsWith(ROGUE_ID + ':')) {
+        setReports(null)
+        return
+      }
       setDoctorRunning(true)
-      const r = await call('doctor/run', { providerId, model: mainModel.split(':').slice(1).join(':') || null, quick: true }).catch((e: Error) => {
+      const r = await call('doctor/run', { providerId: mainModel.split(':')[0], model: mainModel.split(':').slice(1).join(':') || null, quick: true }).catch((e: Error) => {
         setError(e.message)
         return null
       })
@@ -121,7 +134,13 @@ export function Onboarding() {
 
       {step === 'endpoint' && (
         <div className="col" style={{ gap: 12 }}>
-          <p style={{ margin: 0 }}>Odex talks to an OpenAI-compatible server. Point it at your vLLM endpoint (the URL ends in <code>/v1</code>).</p>
+          <RogueAccount disabled={busy} onBusy={setConnecting} onChoose={(model) => {
+            setError(null)
+            setMainModel(model)
+            setUtility(model)
+            setStep('roles')
+          }} />
+          <strong>{isRemote ? 'Connect a vLLM endpoint' : 'Or use your own vLLM or OpenAI-compatible endpoint'}</strong>
           <div className="field">
             <label htmlFor="ob-url">Base URL</label>
             <input id="ob-url" className="input mono" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} onBlur={() => setBaseUrl(A.normalizeBaseUrl(baseUrl))} placeholder={DEFAULT_URL} />
@@ -136,7 +155,7 @@ export function Onboarding() {
             <input id="ob-id" className="input" value={providerId} onChange={(e) => setProviderId(e.target.value.replace(/[^\w-]/g, ''))} style={{ maxWidth: 200 }} />
           </div>
           <div className="row">
-            <button className="btn" onClick={() => void runTest()} disabled={testing}>
+            <button className="btn" onClick={() => void runTest()} disabled={testing || connecting}>
               {testing ? <Loader2 size={14} className="spin" /> : null} Test connection
             </button>
             {test && (test.ok ? (
@@ -196,7 +215,9 @@ export function Onboarding() {
 
       {step === 'doctor' && (
         <div className="col" style={{ gap: 10 }}>
-          <p style={{ margin: 0 }}>Doctor checks that your server handles streaming, tool calls and reasoning the way Odex expects.</p>
+          <p style={{ margin: 0 }}>{mainModel.startsWith(ROGUE_ID + ':')
+            ? 'Your RogueIntelligence account is connected. Doctor uses paid model requests, so automatic checks are off. You can run them from Settings → Models.'
+            : 'Doctor checks that your server handles streaming, tool calls and reasoning the way Odex expects.'}</p>
           {doctorRunning && (
             <div className="row">
               <span className="spinner" /> Running checks…
@@ -268,7 +289,7 @@ export function Onboarding() {
           {step === 'project' ? 'Done' : 'Skip setup'}
         </button>
         {step === 'endpoint' && (
-          <button className="btn btn-primary" disabled={busy || !baseUrl} onClick={() => void saveEndpoint()}>
+          <button className="btn btn-primary" disabled={busy || connecting || !baseUrl} onClick={() => void saveEndpoint()}>
             {test?.ok ? 'Continue' : 'Save anyway'}
           </button>
         )}

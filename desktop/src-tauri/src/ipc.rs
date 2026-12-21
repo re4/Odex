@@ -318,6 +318,12 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 /// Commands that can take time.
 async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult {
     match cmd {
+        "rogue:connect" | "rogue:cancel" | "rogue:account" | "rogue:disconnect" => {
+            if d.remotes.get(label).is_some() {
+                return Err(CallError::new("Connect your RogueIntelligence account from a local Odex window."));
+            }
+            crate::rogue::command(d, label, cmd).await
+        }
         #[cfg(windows)]
         "speech:transcribe" => crate::speech::transcribe(a.str(0)?).await.map(Value::String).map_err(CallError::new),
         #[cfg(windows)]

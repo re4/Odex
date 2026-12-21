@@ -775,15 +775,23 @@ impl PendingLogin {
 
 fn html_page(title: &str, body: &str) -> String {
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head>\
-         <body style=\"font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto\">\
-         <h2>{title}</h2><p>{body}</p></body></html>"
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>{title} · Odex</title><style>
+        body {{ margin:0; display:grid; place-items:center; min-height:100dvh; color:#f1f2ff;
+          background:radial-gradient(ellipse at top,#24284e,#10111b 68%); font:15px/1.55 system-ui,sans-serif }}
+        main {{ margin:20px; padding:38px; max-width:22rem; text-align:center; border:1px solid #343851;
+          border-radius:20px; background:#1a1d2d; box-shadow:0 20px 60px #08091950 }}
+        b {{ display:inline-block; width:26px; height:26px; border:5px solid white;
+          box-shadow:0 0 0 9px #5969fa; border-radius:50%; margin:12px }}
+        h1 {{ margin:20px 0 6px; font-size:24px; letter-spacing:-.04em }} p {{ margin:0; color:#bdc1dd }}
+        </style></head><body><main><b aria-hidden="true"></b><h1>{title}</h1><p>{body}</p></main></body></html>"#
     )
 }
 
 async fn respond(sock: &mut tokio::net::TcpStream, status: &str, body: &str) {
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = sock.write_all(resp.as_bytes()).await;
@@ -792,7 +800,7 @@ async fn respond(sock: &mut tokio::net::TcpStream, status: &str, body: &str) {
 
 /// Tiny HTTP server on the loopback listener: waits for
 /// `GET /callback?code=..&state=..` with the expected state.
-async fn wait_for_callback(listener: &TcpListener, state: &str, timeout: Duration) -> Result<String, McpError> {
+pub async fn wait_for_callback(listener: &TcpListener, state: &str, timeout: Duration) -> Result<String, McpError> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         let (mut sock, _) = tokio::time::timeout_at(deadline, listener.accept())
@@ -813,7 +821,12 @@ async fn wait_for_callback(listener: &TcpListener, state: &str, timeout: Duratio
             }
         }
         let head = String::from_utf8_lossy(&buf[..n]).into_owned();
-        let target = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/").to_string();
+        let target = head
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("GET "))
+            .and_then(|s| s.split_whitespace().next())
+            .unwrap_or("/");
         let Ok(url) = Url::parse(&format!("http://127.0.0.1{target}")) else {
             respond(&mut sock, "400 Bad Request", &html_page("Bad request", "")).await;
             continue;
@@ -836,8 +849,12 @@ async fn wait_for_callback(listener: &TcpListener, state: &str, timeout: Duratio
             respond(&mut sock, "400 Bad Request", &html_page("Login failed", "Missing authorization code.")).await;
             continue;
         };
-        respond(&mut sock, "200 OK", &html_page("Odex is connected", "You can close this window and return to Odex."))
-            .await;
+        respond(
+            &mut sock,
+            "200 OK",
+            &html_page("Sign-in approved", "Return to Odex to finish connecting. You can close this tab."),
+        )
+        .await;
         return Ok(code);
     }
 }

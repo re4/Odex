@@ -39,6 +39,13 @@ pub enum LlmError {
 }
 
 impl LlmError {
+    pub fn chat_message_limit(&self) -> Option<usize> {
+        match self {
+            Self::BadRequest(message) => chat_message_limit(message),
+            _ => None,
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             LlmError::ContextOverflow(_) => "contextOverflow",
@@ -75,6 +82,18 @@ static PROMPT_LEN: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)prompt \(length (
 // The Responses API: "The engine prompt length 5000 exceeds the max_model_len 4096."
 static ENGINE_PROMPT_LEN: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)prompt length (\d+) exceeds").unwrap());
 static MAX_MODEL_LEN: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)exceeds the max_model_len (\d+)").unwrap());
+
+/// Older gateways report the cap only when rejecting an oversized messages array.
+/// Match a count of messages specifically, never a token or content-length error.
+fn chat_message_limit(message: &str) -> Option<usize> {
+    static LIMIT: Lazy<Regex> = Lazy::new(|| {
+        Regex::new(
+            r"(?i)^(?:provide between 1 and|(?:provide )?(?:at most|a maximum of))\s+(\d+)\s+(?:chat )?messages\b",
+        )
+        .unwrap()
+    });
+    LIMIT.captures(message.trim())?.get(1)?.as_str().parse().ok().filter(|&n| n > 0)
+}
 
 /// Recognize vLLM / OpenAI-style context-length errors in an HTTP 400 body.
 pub fn parse_overflow(body: &str) -> Option<Overflow> {
@@ -166,6 +185,16 @@ pub fn hint_for(body: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_count_is_distinct_from_token_and_tool_errors() {
+        assert_eq!(chat_message_limit("Provide between 1 and 512 chat messages."), Some(512));
+        assert_eq!(chat_message_limit("Provide between 1 and 4096 chat messages."), Some(4096));
+        assert_eq!(chat_message_limit("At most 12 messages are allowed."), Some(12));
+        assert_eq!(chat_message_limit("Provide between 1 and 512 tokens."), None);
+        assert_eq!(chat_message_limit("Provide between 1 and 0 chat messages."), None);
+        assert_eq!(chat_message_limit("Invalid tool_calls on message 512."), None);
+    }
 
     #[test]
     fn classic_vllm_message() {

@@ -50,6 +50,15 @@ struct ProviderState {
     probe: u64,
 }
 
+// Keep pre-existing endpoints first for bare model IDs and the default role.
+// A qualified model selection always takes precedence.
+fn discovery_order(state: &BTreeMap<String, ProviderState>) -> impl Iterator<Item = (&String, &ProviderState)> {
+    state
+        .iter()
+        .filter(|(id, _)| *id != odex_config::ROGUE_PROVIDER_ID)
+        .chain(state.get_key_value(odex_config::ROGUE_PROVIDER_ID))
+}
+
 /// A resolved model ready to call.
 #[derive(Clone)]
 pub struct ModelHandle {
@@ -164,6 +173,10 @@ impl ModelRegistry {
         let mut changed = false;
         for (id, c) in self.clients.read().unwrap().iter() {
             let key = match secrets.get(&secret_key_for_provider(id)) {
+                // Never forward a linked account key to an edited base URL.
+                Some(_) if id == odex_config::ROGUE_PROVIDER_ID && c.provider.base_url != odex_config::ROGUE_API => {
+                    None
+                }
                 Some(k) => Some(k.clone()),
                 None => c.provider.api_key.clone(),
             };
@@ -356,6 +369,17 @@ impl ModelRegistry {
             .or_else(|| self.cached(provider, model_id).and_then(|c| c.max_model_len))
     }
 
+    pub fn chat_message_limit(&self, model: &ResolvedModel) -> Option<usize> {
+        let state = self.state.read().unwrap();
+        state
+            .get(&model.provider_id)?
+            .models
+            .iter()
+            .find(|m| m.id == model.model_id)?
+            .max_chat_messages
+            .map(|n| n as usize)
+    }
+
     /// Models a reachable endpoint currently lists (`None` when it was never
     /// probed, is unreachable, or listed nothing).
     pub fn served_models(&self, provider: &str) -> Option<Vec<DiscoveredModel>> {
@@ -414,8 +438,7 @@ impl ModelRegistry {
             m.clone()
         } else {
             let st = self.state.read().unwrap();
-            let prov = st
-                .iter()
+            let prov = discovery_order(&st)
                 .find(|(p, s)| {
                     s.models.iter().any(|d| d.id == key) && !settings.hidden_models.contains(&format!("{p}:{key}"))
                 })
@@ -473,7 +496,7 @@ impl ModelRegistry {
             return Some(k);
         }
         let st = self.state.read().unwrap();
-        for (p, s) in st.iter() {
+        for (p, s) in discovery_order(&st) {
             if !self.clients.read().unwrap().contains_key(p) {
                 continue;
             }

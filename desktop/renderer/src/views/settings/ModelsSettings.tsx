@@ -5,6 +5,9 @@ import { useApp, useRemovedServed } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
 import * as A from '@/lib/actions'
 import { Modal, Toggle, formatTokens } from '@/components/ui'
+import { RogueAccount } from '@/views/RogueAccount'
+import { ROGUE_ID } from '@/lib/rogue'
+import { isRemote } from '@/lib/remote'
 
 /** How a model's thinking can be switched (`[models.<key>] thinking`). */
 const THINKING_CONTROLS: Array<{ value: ThinkingControl; label: string; hint: string }> = [
@@ -514,7 +517,7 @@ function ProviderEditor({ initial, onClose }: { initial?: ProviderInfo; onClose:
           </button>
           <button
             className="btn btn-primary"
-            disabled={busy || !id || !url}
+            disabled={busy || !id || !url || (!isRemote && id === ROGUE_ID)}
             onClick={async () => {
               setBusy(true)
               try {
@@ -537,6 +540,7 @@ function ProviderEditor({ initial, onClose }: { initial?: ProviderInfo; onClose:
         <div className="field">
           <label htmlFor="pe-id">Id</label>
           <input id="pe-id" className="input" value={id} disabled={!!initial} onChange={(e) => setId(e.target.value.replace(/[^\w-]/g, ''))} placeholder="local" />
+          {!isRemote && id === ROGUE_ID && <span className="hint">This ID is reserved for RogueIntelligence sign-in. Choose another name.</span>}
         </div>
         <div className="field">
           <label htmlFor="pe-name">Display name</label>
@@ -563,6 +567,7 @@ function ProviderEditor({ initial, onClose }: { initial?: ProviderInfo; onClose:
 
 export function ModelsSettings() {
   const providers = useApp((s) => s.providers)
+  const [linked, setLinked] = useState<boolean | undefined>()
   const models = useApp((s) => s.models)
   const roles = useApp((s) => s.roles)
   const hiddenModels = useApp((s) => s.hiddenModels)
@@ -748,6 +753,7 @@ export function ModelsSettings() {
 
   return (
     <div className="col" style={{ gap: 18 }}>
+      <RogueAccount onLinked={setLinked} />
       <section>
         <div className="row" style={{ marginBottom: 8 }}>
           <h3 className="grow" style={{ margin: 0 }}>
@@ -782,21 +788,25 @@ export function ModelsSettings() {
                 <button className="btn btn-sm" disabled={!!doctorBusy} onClick={() => void runDoctor(p.id, null, false)}>
                   <Stethoscope size={13} /> {doctorBusy === p.id ? 'Running…' : 'Doctor'}
                 </button>
-                <button className="btn btn-sm btn-ghost" onClick={() => setEditing(p)}>
-                  Edit
-                </button>
-                <button
-                  className="icon-btn sm"
-                  aria-label={`Remove ${p.name}`}
-                  onClick={async () => {
-                    if (await A.confirmDialog('Remove endpoint', `Remove ${p.name}? Its API key, its model settings and the roles assigned to its models go with it. Threads using its models fall back to the default model.`, 'Remove', true)) {
-                      await call('provider/remove', { id: p.id })
-                      await useApp.getState().refreshModels()
-                    }
-                  }}
-                >
-                  <Trash2 size={13} />
-                </button>
+                {(isRemote || p.id !== ROGUE_ID || linked === false) && (
+                  <>
+                    <button className="btn btn-sm btn-ghost" onClick={() => setEditing(p)}>
+                      Edit
+                    </button>
+                    <button
+                      className="icon-btn sm"
+                      aria-label={`Remove ${p.name}`}
+                      onClick={async () => {
+                        if (await A.confirmDialog('Remove endpoint', `Remove ${p.name}? Its API key, its model settings and the roles assigned to its models go with it. Threads using its models fall back to the default model.`, 'Remove', true)) {
+                          await call('provider/remove', { id: p.id })
+                          await useApp.getState().refreshModels()
+                        }
+                      }}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </>
+                )}
               </div>
               {p.error && <div className="small selectable" style={{ color: 'var(--danger)', marginTop: 4 }}>{p.error}</div>}
               {p.models.length > 0 && (

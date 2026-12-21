@@ -174,6 +174,32 @@ fn plan_compaction_keeps_whole_groups_and_turn_boundary() {
     assert_ne!(st.entries[split].kind, EntryKind::ToolResult);
 }
 
+#[test]
+fn message_limit_keeps_the_active_request_and_whole_tool_groups() {
+    let f = Fixture::new();
+    let mut st = ContextState::new();
+    user(&mut st, &f, 0, "keep my latest instruction verbatim");
+    for i in 0..270 {
+        tool_step(&mut st, &f, 0, "shell", "pwd", &format!("answer {i}"), None);
+    }
+    // Pin one result. Its matching assistant call must survive as well.
+    st.entries[2].pinned = true;
+    let inputs = f.inputs(0);
+    let (next, messages) = st.compact_for_message_limit(&inputs, 512, "t0").unwrap();
+    assert!(messages.len() < 512);
+    assert!(next.entries.iter().any(|e| e.text() == "keep my latest instruction verbatim"));
+    assert!(next.entries.iter().any(|e| e.text() == "answer 0"));
+    assert_eq!(messages.last().unwrap().text_content(), "answer 269");
+    for (i, msg) in messages.iter().enumerate() {
+        if let Some(id) = &msg.tool_call_id {
+            assert_eq!(&messages[i - 1].tool_calls[0].id, id);
+        }
+    }
+    assert!(st.compact_for_message_limit(&inputs, 3, "t0").is_none());
+    assert_eq!(st.entries.len(), 541);
+    assert!(st.compactions.is_empty());
+}
+
 struct FakeSummarizer {
     fail: bool,
     calls: std::sync::Mutex<u32>,

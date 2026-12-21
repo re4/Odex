@@ -17,12 +17,16 @@ fn record(kind: &str, target: &str) -> bool {
 
 /// Open a URL in the user's browser. Callers check the scheme.
 pub fn open_external(url: &str) {
+    if let Err(e) = try_open_external(url) {
+        tracing::warn!("could not open external link: {e}");
+    }
+}
+
+pub fn try_open_external(url: &str) -> std::io::Result<()> {
     if record("external", url) {
-        return;
+        return Ok(());
     }
-    if let Err(e) = open::that_detached(url) {
-        tracing::warn!("could not open {url}: {e}");
-    }
+    open::that_detached(url)
 }
 
 /// Open a file or folder with its default app. Returns `""` or an error message.

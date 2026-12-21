@@ -41,6 +41,8 @@ pub struct MockModel {
 #[derive(Debug, Clone)]
 pub struct MockConfig {
     pub models: Vec<MockModel>,
+    /// Optional gateway message limit to advertise in /v1/models.
+    pub max_chat_messages: Option<u32>,
     pub version: String,
     /// Mock tokenizer: characters per token.
     pub chars_per_token: f64,
@@ -56,6 +58,7 @@ impl Default for MockConfig {
     fn default() -> Self {
         Self {
             models: vec![MockModel { id: "mock-coder".into(), max_model_len: 32768 }],
+            max_chat_messages: None,
             version: "0.30.0-mock".into(),
             chars_per_token: 4.0,
             chunk_delay: Duration::from_millis(0),
@@ -415,8 +418,12 @@ async fn models(State(st): State<MockState>, headers: axum::http::HeaderMap) -> 
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            json!({"id": m.id, "object": "model", "created": 1759600000, "owned_by": "vllm", "root": m.id, "parent": null,
-                   "max_model_len": if i == 0 { ml } else { m.max_model_len }})
+            let mut model = json!({"id": m.id, "object": "model", "created": 1759600000, "owned_by": "vllm", "root": m.id, "parent": null,
+                   "max_model_len": if i == 0 { ml } else { m.max_model_len }});
+            if let Some(limit) = st.cfg.max_chat_messages {
+                model["max_chat_messages"] = json!(limit);
+            }
+            model
         })
         .collect();
     Json(json!({"object": "list", "data": data})).into_response()

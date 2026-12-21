@@ -17,6 +17,8 @@ Open [the local Pages preview](http://127.0.0.1:8788/). You can also open `dist/
 
 ## Upload to Pages
 
+For the RogueIntelligence sign-in preview, deploy the matching Rogue gateway and console first. The separate `getodex-rogue-pages.zip` includes the Windows installer under `downloads/`. Confirm the packaged version and signature before publishing it. Standard builds continue to use the published release in `release.json`.
+
 1. In the Cloudflare dashboard, open **Workers & Pages** and create a **Pages** project using [Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/).
 2. Name it `getodex` if available. Upload `getodex-pages.zip` or the built `dist` folder. The file `index.html` belongs at the root of the upload.
 3. Check the assigned `pages.dev` preview. In the Pages project, open **Custom domains** and add `getodex.app`. The [apex domain](https://developers.cloudflare.com/pages/configuration/custom-domains/) must be an active zone in the same Cloudflare account with Cloudflare nameservers. Wait for the domain and certificate to become active.

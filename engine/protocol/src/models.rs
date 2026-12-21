@@ -89,6 +89,8 @@ pub struct ProviderInfo {
 pub struct DiscoveredModel {
     pub id: String,
     pub max_model_len: Option<u32>,
+    // Optional count limit on Chat Completions' messages array, independent of tokens.
+    pub max_chat_messages: Option<u32>,
     pub owned_by: Option<String>,
     pub root: Option<String>,
 }

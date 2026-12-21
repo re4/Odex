@@ -831,6 +831,7 @@ async fn run_turn(
         }
     }
     let mut overflow_retries = 0u32;
+    let mut rejected_message_limit = None;
     let mut max_tokens_cap: Option<u32> = None;
     let mut empty_responses = 0u32;
     let mut status = TurnStatus::Completed;
@@ -892,13 +893,39 @@ async fn run_turn(
             current_turn: turn_index,
         };
         // context management before every model call
+        let message_limit = if handle.client.provider.wire_api == WireApi::Chat {
+            rejected_message_limit.or_else(|| engine.registry.chat_message_limit(&handle.model))
+        } else {
+            None
+        };
+        let mut reduced = None;
         let (messages, context, raw_est) = {
             let mut ctx = rt.ctx.lock().await;
             if !manage_context(engine, &rt, &turn.id, &handle, &inputs, &mut ctx, None).await {
                 tracing::warn!(thread = %rt.id, "context still over budget after all tiers");
             }
-            let msgs = ctx.build_messages(&inputs);
-            let (context, raw) = engine.context_for_prompt(&rt, &ctx, &s, Some(&handle), &inputs);
+            let mut msgs = ctx.build_messages(&inputs);
+            if let Some(limit) = message_limit.filter(|&limit| msgs.len() > limit) {
+                let Some((candidate, shorter)) = ctx.compact_for_message_limit(&inputs, limit, &turn.id) else {
+                    let message = format!(
+                        "This endpoint accepts {limit} messages. The latest task and its tool results cannot fit together. Try a model with a higher message limit."
+                    );
+                    status = TurnStatus::Failed;
+                    error = Some(TurnError { message: message.clone(), code: Some("contextOverflow".into()) });
+                    emit_item(engine, &rt, &turn.id, ThreadItem::Error { id: new_id("item"), message });
+                    break;
+                };
+                tracing::info!(
+                    limit,
+                    before = msgs.len(),
+                    after = shorter.len(),
+                    "fitting chat to provider message limit"
+                );
+                reduced = Some(candidate);
+                msgs = shorter;
+            }
+            let active = reduced.as_ref().unwrap_or(&ctx);
+            let (context, raw) = engine.context_for_prompt(&rt, active, &s, Some(&handle), &inputs);
             (msgs, context, raw)
         };
         let prompt_est = context.used;
@@ -994,6 +1021,16 @@ async fn run_turn(
             }
             Err(e) => {
                 ui.discard();
+                // Legacy gateways may only reveal the limit in a 400. Retry
+                // the same model step once, without appending new user input.
+                if let Some(limit) = e.chat_message_limit().filter(|&limit| {
+                    rejected_message_limit.is_none()
+                        && handle.client.provider.wire_api == WireApi::Chat
+                        && req.messages.len() > limit
+                }) {
+                    rejected_message_limit = Some(limit);
+                    continue;
+                }
                 status = TurnStatus::Failed;
                 let msg = e.to_string();
                 error = Some(TurnError { message: msg.clone(), code: Some(e.code().into()) });
@@ -1001,6 +1038,22 @@ async fn run_turn(
                 break;
             }
         };
+        // Only commit a shorter context after the gateway accepted it.
+        if let Some(candidate) = reduced {
+            let record = candidate.compactions.last().expect("message compaction recorded");
+            let item = ThreadItem::ContextCompaction {
+                id: new_id("item"),
+                summary_number: record.summary_number,
+                tokens_before: record.tokens_before,
+                tokens_after: record.tokens_after,
+                trigger: record.trigger,
+                llm: record.llm,
+                status: ItemStatus::Completed,
+            };
+            rt.log(RolloutLine::Checkpoint { state: candidate.clone() });
+            *rt.ctx.lock().await = candidate;
+            emit_item(engine, &rt, &turn.id, item);
+        }
         overflow_retries = 0;
         steps += 1;
 

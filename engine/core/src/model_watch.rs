@@ -189,7 +189,7 @@ mod tests {
     use super::*;
 
     fn dm(id: &str) -> DiscoveredModel {
-        DiscoveredModel { id: id.into(), max_model_len: None, owned_by: None, root: None }
+        DiscoveredModel { id: id.into(), max_model_len: None, max_chat_messages: None, owned_by: None, root: None }
     }
 
     #[test]

@@ -129,6 +129,10 @@ pub fn has(key: &str) -> bool {
     load(&file()).contains_key(key)
 }
 
+pub fn get(key: &str) -> Option<String> {
+    load(&file()).get(key).and_then(|value| dec(value))
+}
+
 /// Every secret that can be decrypted, for the engine. Legacy values are
 /// re-encrypted in the current format along the way.
 pub fn all() -> BTreeMap<String, String> {
