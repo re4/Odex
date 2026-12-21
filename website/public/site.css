@@ -119,6 +119,7 @@ nav a .icon, .meta .icon { width: 13px; height: 13px; opacity: .8; }
   box-shadow: inset 0 1px #ffffff0d, 0 3px 6px #0003;
 }
 .secondary .icon { width: 16px; }
+.secondary time { font: 12px var(--mono); color: #bdc3e0; margin-left: 2px; }
 .icon-button { width: 36px; height: 36px; border-radius: 9px; font-size: 16px; }
 .menu { display: none; }
 @media (hover: hover) {
@@ -223,7 +224,7 @@ h1 span, h2 span {
 }
 .screen {
   width: 100%;
-  aspect-ratio: 1220/760;
+  aspect-ratio: 8 / 5;
   object-fit: contain;
   object-position: center;
   background: #13151f;
@@ -281,7 +282,29 @@ figcaption { margin: 32px auto 0; }
 /* Product walkthroughs */
 .section { width: min(1064px, 87%); border-top: 1px solid var(--line); padding: 112px 0; }
 .split { display: grid; grid-template-columns: .93fr 1.07fr; gap: clamp(40px, 7vw, 100px); align-items: center; }
-#swarm { margin-top: 96px; }
+#goals { margin-top: 84px; }
+.goal-preview {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  min-width: 0;
+  gap: 22px;
+  justify-items: center;
+}
+.goal-preview::before {
+  content: "";
+  position: absolute;
+  inset: -12% 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 52% 47%, #43369775, #293d9545 52%, transparent 76%);
+  filter: blur(25px);
+  z-index: -1;
+}
+.goal-display { width: min(100%, 500px); aspect-ratio: 1120 / 1132; display: grid; align-items: center; }
+#goal-screen { width: 100%; border-radius: 12px; box-shadow: 0 24px 55px -16px #0009, 0 0 0 1px #b3c4ff26; }
+.goal-preview .switcher button { height: 35px; padding-inline: 15px; }
+#swarm .prose { order: 1; }
+#swarm { grid-template-columns: 1.07fr .93fr; }
 .eyebrow {
   font-size: 15px;
   font-weight: 560;
@@ -431,10 +454,10 @@ footer .brand { font-size: 21px; }
 footer nav { gap: 26px; }
 footer nav a { font-size: 13px; color: var(--muted); }
 
-/* Screenshot player */
+/* Enlarged screenshots and the recorded walkthrough */
 html:has(dialog[open]) { overflow: hidden; }
 dialog {
-  width: min(1160px, 94vw, (100dvh - 178px) * 1.6);
+  width: min(1280px, 94vw, (100dvh - 188px) * 1.6);
   max-width: 96vw;
   max-height: 96dvh;
   color: var(--ink);
@@ -448,18 +471,65 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
 .tour-bar, .tour-details, .controls { display: flex; align-items: center; }
 .tour-bar { padding: 7px 12px 7px 18px; gap: 8px; color: #eff2ff; font-size: 14px; font-weight: 540; border-bottom: 1px solid var(--line); }
 .demo-note { margin-left: 8px; font-size: 13px; color: var(--muted); font-weight: 400; }
-#full { margin-left: auto; }
-.film { position: relative; aspect-ratio: 1220 / 760; overflow: hidden; background: #13151f; }
+.tour-bar a { margin-left: auto; }
+.film { position: relative; aspect-ratio: 8 / 5; overflow: hidden; background: #13151f; }
 #shot { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.timeline { height: 3px; background: #272a4b; }
-.timeline div { width: 100%; height: 100%; transform: scaleX(0); transform-origin: left; background: linear-gradient(90deg,#728cff,#c3a3ff); }
 .tour-details { justify-content: space-between; gap: 18px; padding: 18px 23px; }
 .tour-details h3 { font-size: 18px; font-weight: 540; letter-spacing: -.02em; }
 .tour-details p { color: var(--muted); font-size: 15px; }
 .controls { gap: 8px; }
 #prev .icon { transform: rotate(180deg); }
-#playback { border-radius: 50%; background: #6364e7; color: white; }
-#counter { font: 13px var(--mono); color: var(--muted); min-width: 44px; }
+#counter { font: 13px var(--mono); color: var(--muted); min-width: 44px; text-align: center; }
+#walkthrough { width: min(1280px, 94vw, (94dvh - 130px) * 1.6); }
+#walkthrough[aria-busy]::after {
+  content: "Loading demo…";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--line);
+  background: #0a0c1bec;
+  border-radius: 10px;
+  padding: 9px 16px;
+  font-size: 14px;
+  pointer-events: none;
+}
+#walkthrough video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 8 / 5;
+  background: #10121f;
+}
+.chapters {
+  display: flex;
+  padding: 12px;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+}
+.chapters button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  padding: 10px 8px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 540;
+  border-radius: 9px;
+  transition: background .2s, color .2s;
+}
+.chapters span { color: #9ea6d1; font: 12px var(--mono); }
+.chapters button:hover { background: #ffffff0c; color: white; }
+.chapters [aria-current] {
+  background: #2d3156;
+  box-shadow: inset 0 0 0 1px #a3acff33;
+  color: white;
+}
+.chapters [aria-current] span { color: #c0c7ff; }
+.movie-status { padding: 12px 20px; }
+.movie-status a { text-decoration: underline; }
 .missing { min-height: 100vh; display: grid; align-content: center; }
 .missing .button { margin: auto; }
 
@@ -497,7 +567,10 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
   .sky { top: -68px; }
   .horizon { width: 138%; height: 750px; bottom: 562px; }
   .section { max-width: 560px; }
-  .split, .faq { grid-template-columns: minmax(0, 1fr); gap: 42px; }
+  .split, #swarm, .faq { grid-template-columns: minmax(0, 1fr); gap: 42px; }
+  #swarm .prose { order: 0; }
+  .chapters button { flex-direction: column; gap: 4px; font-size: 12px; }
+  #walkthrough { width: 95vw; }
   .prose p { font-size: 17px; }
   .flow { width: min(100%, 470px); margin: auto; }
   .report { min-height: 116px; }
@@ -528,6 +601,7 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
   .ctas { gap: 9px; margin-top: 24px; }
   .button { font-size: 14px; padding: 0 15px; height: 47px; border-radius: 11px; gap: 8px; }
   .ctas .secondary { padding: 0 13px; gap: 6px; }
+  .secondary time { display: none; }
   .meta { font-size: 12px; gap: 9px; margin-top: 14px; }
   .showcase { width: 94%; }
   .window { --rim: 3px; border-radius: 11px; }
@@ -537,7 +611,13 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
   .switcher { padding: 4px; border-radius: 14px; }
   .switcher button { font-size: 13px; padding: 0 14px; height: 36px; gap: 6px; }
   #caption { width: 92%; min-height: 4.65em; font-size: 15px; }
-  #swarm { margin-top: 58px; }
+  #goals { margin-top: 58px; }
+  .goal-preview { gap: 15px; }
+  .goal-preview .switcher button { padding-inline: 10px; }
+  .showcase .switcher button { padding-inline: 10px; }
+  .chapters { padding: 8px 5px; gap: 2px; }
+  .chapters button { padding: 8px 3px; font-size: 11px; }
+  .chapters span { font-size: 11px; }
   .section { padding-block: 62px; }
   .section h2 { font-size: clamp(38px, 10vw, 46px); }
   .prose p { font-size: 16px; }
@@ -561,7 +641,7 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
   dialog { width: 94vw; }
   .tour-bar { font-size: 13px; padding: 6px 8px 6px 12px; gap: 5px; }
   .demo-note { font-size: 11px; max-width: 90px; line-height: 1.35; }
-  .film { aspect-ratio: 1.45; }
+  .film { aspect-ratio: 8 / 5; }
   .tour-details { padding: 16px; }
   .tour-details p { min-height: 4.7em; font-size: 14px; }
 }
@@ -569,7 +649,10 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
   .ctas { flex-direction: column; }
   .ctas .button { width: min(245px, 100%); }
   .actions { gap: 10px; }
-  .switcher button { padding: 0 10px; }
+  .showcase .switcher button { padding-inline: 8px; }
+  .showcase .switcher .icon { display: none; }
+  .chapters button { font-size: 10px; }
+  .chapters span { font-size: 10px; }
   .workers button { gap: 5px; font-size: 12px; }
   .workers .icon:last-child { width: 12px; }
   .report { min-height: 156px; }
@@ -579,6 +662,13 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
 @media (max-height: 600px) and (orientation: landscape) {
   dialog { width: 92vw; max-height: 98dvh; }
   .film { height: 52dvh; aspect-ratio: auto; }
+  #walkthrough { width: min(92vw, (96dvh - 108px) * 1.6); max-height: 98dvh; }
+  .chapters { padding: 5px; gap: 2px; }
+  .chapters button { flex-direction: column; padding: 5px 3px; gap: 2px; font-size: 11px; }
+  .chapters span { font-size: 10px; }
+  #walkthrough .tour-bar { gap: 3px; padding-inline: 6px; }
+  #walkthrough .demo-note { font-size: 10px; margin-left: 3px; }
+  .tour-bar .demo-note { max-width: none; }
   .tour-details { padding: 10px 16px; flex-direction: row; align-items: center; }
   .tour-details h3 { font-size: 15px; }
   .tour-details p { min-height: 0; font-size: 13px; }

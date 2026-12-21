@@ -29,13 +29,47 @@ test('every local destination, image, font and SVG reference exists', () => {
     for (const [, link] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
       if (link.startsWith('#')) assert(ids.includes(link.slice(1)), link)
       else if (link.startsWith('https:')) assert(['github.com', 'getodex.app', 'rogueintelligence.lol'].includes(new URL(link).hostname))
-      else if (link !== '/') assert(files.includes(link.replace(/^\//, '')), link)
+      else if (link !== '/') assert(files.includes(link.split('#')[0].replace(/^\//, '')), link)
     }
   }
   for (const [, file] of read('site.css').matchAll(/url\("([^"]+)"\)/g)) assert(files.includes(file), file)
   for (const [, step] of read('site.js').matchAll(/file: '(\w+)'/g)) {
     assert(files.includes('images/' + step + '.png'), step)
   }
+})
+
+test('the gallery and both goal views ship the current desktop captures', () => {
+  const slides = [...read('site.js').matchAll(/file: '(\w+)'/g)].map(m => m[1])
+  const buttons = [...index.matchAll(/data-view="(\d+)"/g)].map(m => slides[Number(m[1])])
+  assert.deepEqual(buttons, ['plan', 'goal', 'swarm', 'review'])
+  assert(!/bookshop|0\.2\.7/i.test(index + read('site.js')))
+  assert(index.includes('id="goals"') && index.includes('Persistent mode'))
+  for (const [, name] of index.matchAll(/data-goal="(\w+)"/g)) {
+    assert(files.includes('images/' + name + '.png'), name)
+  }
+  for (const file of [...slides, 'home']) {
+    const png = readFileSync('dist/images/' + file + '.png')
+    assert.equal(png.readUInt32BE(16), 2560, file)
+    assert.equal(png.readUInt32BE(20), 1600, file)
+  }
+})
+
+test('the walkthrough is on demand, captioned and seekable', () => {
+  assert.match(read('_headers'), /media-src 'self' blob:/)
+  assert.match(index, /<video [^>]*controls[^>]*preload="none"/)
+  const [, src] = index.match(/<source src="([^"]+)" type="video\/mp4"/)
+  const video = readFileSync('dist/' + src)
+  assert.equal(video.toString('ascii', 4, 8), 'ftyp')
+  assert(video.indexOf('moov') > 0 && video.indexOf('moov') < video.indexOf('mdat'))
+  const [, captions] = index.match(/<track kind="captions" src="([^"]+)"/)
+  const times = [...index.matchAll(/data-time="(\d+)"/g)].map(m => Number(m[1]))
+  assert.equal(times[0], 0)
+  assert(times.length >= 4 && times.every((t, i) => !i || t > times[i - 1]))
+  const transcript = read(captions)
+  assert.match(transcript, /^WEBVTT/)
+  assert.match(transcript, /Select Resume/)
+  for (const [, i] of index.matchAll(/data-movie="(\d+)"/g)) assert(Number(i) < times.length)
+  assert(index.includes('href="' + src + '#t=' + times[3] + '"'))
 })
 
 test('setup offers browser sign-in and a separate local vLLM guide', () => {

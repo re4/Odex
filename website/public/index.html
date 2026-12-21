@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Odex — A desktop coding agent for RogueIntelligence and vLLM</title>
-  <meta name="description" content="Sign in with RogueIntelligence or connect your own vLLM server. Plan a fix, edit files, and review the Git diff in Odex. Free and open source.">
+  <meta name="description" content="Set a goal, put Swarm to work and resume from saved checkpoints in Odex. Use RogueIntelligence or your own vLLM server. Free and open source.">
   <meta name="theme-color" content="#060711">
   <link rel="canonical" href="https://getodex.app/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://getodex.app/">
   <meta property="og:title" content="Odex — Your code. Your models.">
-  <meta property="og:description" content="Use RogueIntelligence and self-hosted models in one desktop coding agent. See a real patch from prompt to review.">
+  <meta property="og:description" content="Watch Odex 3.0.0 use a persistent goal and three agents to fix a game, then review the patch.">
   <meta property="og:image" content="https://getodex.app/images/review.png">
-  <meta property="og:image:alt" content="Odex showing the conversation and two Git diffs for a bookshop checkout fix.">
+  <meta property="og:image:alt" content="Odex showing a completed persistent goal, passing tests and the Starfall code changes.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="odex.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
@@ -29,7 +29,9 @@
     <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
     <symbol id="get" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
     <symbol id="play" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M5 4.6c0-1.5 1.5-2.3 2.8-1.6l13 7.4a1.86 1.86 0 0 1 0 3.2l-13 7.4C6.5 21.7 5 21 5 19.4Z"/></symbol>
-    <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M7.5 5v14m9-14v14"/></symbol>
+    <symbol id="goal" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="infinity" viewBox="0 0 24 24"><path d="M12 12C8.5 6.6 6.9 6 5 7a5.5 5.5 0 0 0 0 10c1.9 1 3.5.4 7-5s5.1-6 7-5a5.5 5.5 0 0 1 0 10c-1.9 1-3.5.4-7-5Z"/></symbol>
+    <symbol id="history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2 5.6M3 5v7h6m3-5v5l3 2"/></symbol>
     <symbol id="right" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
     <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14M19 5 5 19"/></symbol>
     <symbol id="expand" viewBox="0 0 24 24"><path d="M14 4h6v6m-10 10H4v-6M20 4l-6 6m-4 4-6 6"/></symbol>
@@ -46,7 +48,8 @@
     <a class="brand" href="#top" aria-label="Odex home"><img src="odex.svg" alt="" width="32" height="32">Odex</a>
     <nav id="links" aria-label="Main">
       <a href="#overview">Overview</a>
-      <a href="#swarm">Swarm Mode</a>
+      <a href="#goals">Goals</a>
+      <a href="#swarm">Swarm</a>
       <a href="#setup">Setup</a>
       <a href="{{repo}}#get-started">Docs <svg class="icon"><use href="#external"/></svg></a>
     </nav>
@@ -70,39 +73,62 @@
           <img src="images/orbit.webp" width="1720" height="432" alt="" fetchpriority="high">
         </div>
         <h1 id="title">Your code. <span>Your models.</span></h1>
-        <p>Plan changes, edit files, and review diffs in one desktop app.<br class="wide"> Sign in with RogueIntelligence or use your own server.</p>
+        <p>Set a goal, work with a team of agents and review the diff.<br class="wide"> Sign in with RogueIntelligence or connect your own server.</p>
         <div class="ctas">
           <a class="button primary" href="{{installer}}"><svg class="icon"><use href="#windows"/></svg>Download for Windows</a>
-          <button class="button secondary" type="button" data-tour="0"><svg class="icon"><use href="#play"/></svg>Watch demo</button>
+          <a class="button secondary" href="media/odex-3.mp4" data-movie="0" aria-haspopup="dialog"><svg class="icon"><use href="#play"/></svg>Watch demo <time datetime="PT36S">0:36</time></a>
         </div>
         <div class="meta"><a href="{{repo}}/releases/tag/v{{version}}">v{{version}}</a><i></i>Windows x64<i></i><a href="{{repo}}/blob/main/LICENSE">Apache 2.0</a></div>
       </div>
 
       <figure class="showcase shell" id="showcase">
         <button class="window" type="button" aria-label="Enlarge the Odex screenshot" aria-haspopup="dialog">
-          <img class="screen" src="images/review.png" width="2440" height="1520" fetchpriority="high" alt="Odex fixing the free shipping cutoff in shipping.py and adding a test beside the conversation.">
+          <img class="screen" src="images/review.png" width="2560" height="1600" fetchpriority="high" alt="Odex shows two passing tests and the Git diff for restoring a player’s saved position in Starfall.">
           <span class="enlarge"><svg class="icon"><use href="#expand"/></svg></span>
         </button>
         <figcaption>
           <div class="switcher" role="group" aria-label="Explore the Odex interface">
-            <button type="button" data-view="1" aria-pressed="false"><svg class="icon"><use href="#list"/></svg>Plan</button>
-            <button type="button" data-view="2" aria-pressed="true"><svg class="icon"><use href="#diff"/></svg>Review</button>
-            <button type="button" data-view="3" aria-pressed="false"><svg class="icon"><use href="#network"/></svg>Swarm</button>
+            <button type="button" data-view="0" aria-pressed="false"><svg class="icon"><use href="#list"/></svg>Plan</button>
+            <button type="button" data-view="1" aria-pressed="false"><svg class="icon"><use href="#goal"/></svg>Goal</button>
+            <button type="button" data-view="2" aria-pressed="false"><svg class="icon"><use href="#network"/></svg>Swarm</button>
+            <button type="button" data-view="3" aria-pressed="true"><svg class="icon"><use href="#diff"/></svg>Review</button>
           </div>
-          <p id="caption" aria-live="polite">See each edit beside the conversation. Stage a change, revert it, or leave a comment on a line.</p>
+          <p id="caption" aria-live="polite">Compare each change with the original code. Stage it, revert it or leave a comment on a line.</p>
         </figcaption>
       </figure>
     </section>
 
+    <section class="section split shell" id="goals" aria-labelledby="goals-title">
+      <div class="prose">
+        <div class="eyebrow"><svg class="icon"><use href="#infinity"/></svg> Persistent goals <span>New in 3.0</span></div>
+        <h2 id="goals-title">Pick up where <span>you left off.</span></h2>
+        <p>Choose <strong>Goal</strong> beside Plan and describe the result you want. Set a time or token budget, then turn on <strong>Persistent mode</strong> to keep the five most recent checkpoints in this chat.</p>
+        <p>Pause when you need a break. The timer stops, too. When you reopen Odex, choose <strong>Resume</strong> to check the project and continue from the last checkpoint.</p>
+        <div class="inline-links">
+          <a class="text-link" data-movie="3" href="media/odex-3.mp4#t=25" aria-haspopup="dialog"><svg class="icon"><use href="#play"/></svg>Watch it resume</a>
+          <a class="text-link subtle" href="{{repo}}#persistent-goals">Goal commands <svg class="icon"><use href="#external"/></svg></a>
+        </div>
+      </div>
+      <div class="goal-preview">
+        <div class="goal-display">
+          <img id="goal-screen" src="images/editor.png" width="1120" height="1050" alt="Set a goal in Starfall with Persistent mode enabled, three Swarm workers, one hour and 100,000 tokens." loading="lazy">
+        </div>
+        <div class="switcher" role="group" aria-label="Goal progress">
+          <button type="button" data-goal="editor" aria-pressed="true"><svg class="icon"><use href="#goal"/></svg>Set a goal</button>
+          <button type="button" data-goal="history" aria-pressed="false"><svg class="icon"><use href="#history"/></svg>Saved checkpoint</button>
+        </div>
+      </div>
+    </section>
+
     <section class="section split shell" id="swarm">
       <div class="prose">
-        <div class="eyebrow"><svg class="icon"><use href="#network"/></svg> Swarm Mode <span>{{swarm}}</span></div>
-        <h2>One question.<br><span>Three agents.</span></h2>
-        <p>Why does a $5 coupon leave the order total unchanged? Ask one agent to trace checkout, another to read the cart, and a third to check the tests.</p>
-        <p>Give each worker its own model. The lead brings their findings back to your chat.</p>
+        <div class="eyebrow"><svg class="icon"><use href="#network"/></svg> Swarm Mode</div>
+        <h2>One goal.<br><span>Three workers.</span></h2>
+        <p>In Starfall, restarting sends the player back to the gate. One worker traces the spawn code, another checks the tests and a third looks for edge cases.</p>
+        <p>Add <strong>2–8 workers</strong> to a regular or persistent goal. They read the project in parallel and share its budget. The lead makes the edits.</p>
         <div class="inline-links">
-          <button class="text-link" type="button" data-tour="3">See the result <svg class="icon"><use href="#right"/></svg></button>
-          <a class="text-link subtle" href="{{repo}}/blob/main/docs/swarm.md">Swarm guide <svg class="icon"><use href="#external"/></svg></a>
+          <button class="text-link" type="button" data-shot="2" aria-haspopup="dialog">See the team board <svg class="icon"><use href="#right"/></svg></button>
+          <a class="text-link subtle" href="{{repo}}/blob/main/docs/swarm.md#use-a-team-on-a-goal">Swarm guide <svg class="icon"><use href="#external"/></svg></a>
         </div>
       </div>
       <div class="flow" aria-label="Example Swarm reports" role="group">
@@ -120,22 +146,22 @@
           </svg>
         </div>
         <div class="workers">
-          <button type="button" aria-pressed="true" data-report="The coupon brings $52 down to $47. Below $50, checkout adds $5 for shipping.">
-            <svg class="icon" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18"/></svg>Checkout
+          <button type="button" aria-pressed="true" data-report="The spawn function always sends the player to the gate. The save already holds the last checkpoint.">
+            <svg class="icon" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18"/></svg>Explorer
             <svg class="icon"><use href="#done"/></svg>
           </button>
-          <button type="button" aria-pressed="false" data-report="The cart promises free shipping at $50. It never says the threshold applies after discounts.">
-            <svg class="icon" viewBox="0 0 24 24"><path d="M4 3h16l2 7H2zm0 7v11h16V10M9 21v-6h6v6"/></svg>Storefront
+          <button type="button" aria-pressed="false" data-report="Test a fresh start at the gate and a restart at the saved coordinates. Run both tests after the change.">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v7L4 19a1.5 1.5 0 0 0 1 2h14a1.5 1.5 0 0 0 1-2l-6-9V3m-7 12h10"/></svg>Verifier
             <svg class="icon"><use href="#done"/></svg>
           </button>
-          <button type="button" aria-pressed="false" data-report="The tests cover the $50 cutoff. A coupon that takes an order below it still needs a test.">
-            <svg class="icon" viewBox="0 0 24 24"><path d="M8 3h8m-6 0v7L4 19a1.5 1.5 0 0 0 1 2h14a1.5 1.5 0 0 0 1-2l-6-9V3m-7 12h10"/></svg>Tests
+          <button type="button" aria-pressed="false" data-report="Keep the gate as the fallback for a new player or a save without a checkpoint.">
+            <svg class="icon" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 6 4 9 8 11 4-2 8-5 8-11V5zM8 12l3 3 5-6"/></svg>Reviewer
             <svg class="icon"><use href="#done"/></svg>
           </button>
         </div>
         <div class="report" aria-live="polite">
-          <strong>Checkout report</strong>
-          <p>The coupon brings $52 down to $47. Below $50, checkout adds $5 for shipping.</p>
+          <strong>Explorer report</strong>
+          <p>The spawn function always sends the player to the gate. The save already holds the last checkpoint.</p>
         </div>
       </div>
     </section>
@@ -185,12 +211,16 @@
           <p>The prebuilt installer is for Windows x64. For Linux or macOS, follow the <a href="{{repo}}/blob/main/docs/development.md">source build instructions</a>. You can also run the Rust engine on its own from the terminal.</p>
         </details>
         <details>
+          <summary>Does a goal keep running after I close Odex?</summary>
+          <p>No. Persistent mode saves progress in the chat. Reopen it and select <strong>Resume</strong> when you’re ready. The pencil beside the goal opens recent checkpoints and lets you change the budget. A goal stops if it finishes, needs your input, repeats a checkpoint or reaches a limit.</p>
+        </details>
+        <details>
           <summary>How do I try Swarm Mode?</summary>
           <p>Open a project and choose Swarm beside Plan, or start a message with <code>/swarm</code>. For longer projects, open Goal, turn on Persistent mode and choose 2–8 workers. They inspect each step while the lead makes the edits. <a href="{{repo}}/blob/main/docs/swarm.md">Read the guide</a>.</p>
         </details>
         <details>
           <summary>What am I seeing in the demo?</summary>
-          <p>These are screenshots of Odex 0.2.7 using a sample bookshop. The model replies are scripted. The code edits and Git diffs are real. <a href="{{repo}}#why-did-a-50-order-cost-55">Explore the example on GitHub</a>.</p>
+          <p>The video and screenshots show Odex 3.0.0 on Windows with Starfall, a sample game project. The model replies are scripted. Odex writes the code, runs the tests and displays the Git diff. The video skips waiting time and has no audio.</p>
         </details>
       </div>
     </section>
@@ -217,28 +247,46 @@
   </footer>
 
   <dialog id="tour" aria-labelledby="tour-title">
-    <div class="tour-body">
-      <div class="tour-bar">
-        <img alt="" width="21" height="21" src="odex.svg">
-        <span>Odex 0.2.7</span><span class="demo-note">Bookshop demo · Scripted replies</span>
-        <a class="icon-button" id="full" title="Open original screenshot" aria-label="Open original screenshot" href="images/review.png" target="_blank" rel="noopener"><svg class="icon"><use href="#expand"/></svg></a>
-        <button class="icon-button" id="dismiss" aria-label="Close demo" autofocus><svg class="icon"><use href="#close"/></svg></button>
+    <div class="tour-bar">
+      <img alt="" width="21" height="21" src="odex.svg">
+      <span>Odex 3.0.0</span><span class="demo-note">Starfall · Scripted replies</span>
+      <a class="icon-button" id="full" title="Open original screenshot" aria-label="Open original screenshot" href="images/review.png" target="_blank" rel="noopener"><svg class="icon"><use href="#expand"/></svg></a>
+      <button class="icon-button" aria-label="Close screenshot" autofocus><svg class="icon"><use href="#close"/></svg></button>
+    </div>
+    <div class="film"><img id="shot" alt=""></div>
+    <div class="tour-details">
+      <div aria-live="polite">
+        <h3 id="tour-title"></h3>
+        <p id="tour-copy"></p>
       </div>
-      <div class="film"><img id="shot" alt=""></div>
-      <div class="timeline" aria-hidden="true"><div></div></div>
-      <div class="tour-details">
-        <div aria-live="polite">
-          <h3 id="tour-title"></h3>
-          <p id="tour-copy"></p>
-        </div>
-        <div class="controls">
-          <button class="icon-button" id="prev" aria-label="Previous step"><svg class="icon"><use href="#right"/></svg></button>
-          <button class="icon-button" id="playback" aria-label="Pause demo"><svg class="icon"><use href="#pause"/></svg></button>
-          <button class="icon-button" id="next" aria-label="Next step"><svg class="icon"><use href="#right"/></svg></button>
-          <span id="counter"></span>
-        </div>
+      <div class="controls">
+        <button class="icon-button" id="prev" aria-label="Previous screenshot"><svg class="icon"><use href="#right"/></svg></button>
+        <span id="counter"></span>
+        <button class="icon-button" id="next" aria-label="Next screenshot"><svg class="icon"><use href="#right"/></svg></button>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="walkthrough" aria-labelledby="movie-title">
+    <div class="tour-bar">
+      <img alt="" width="21" height="21" src="odex.svg">
+      <span id="movie-title">Odex 3.0.0</span><span class="demo-note">Starfall · Scripted replies</span>
+      <a class="icon-button" title="Download video" aria-label="Download video" download href="media/odex-3.mp4"><svg class="icon"><use href="#get"/></svg></a>
+      <button class="icon-button" aria-label="Close video" autofocus><svg class="icon"><use href="#close"/></svg></button>
+    </div>
+    <video controls playsinline muted preload="none" width="1280" height="800" aria-label="Set a goal, pause and resume work, then review the Starfall fix">
+      <source src="media/odex-3.mp4" type="video/mp4">
+      <track kind="captions" src="media/odex-3.vtt" srclang="en" label="English">
+      <a href="media/odex-3.mp4">Download the recording</a>
+    </video>
+    <div class="chapters" role="group" aria-label="Video chapters">
+      <button type="button" data-time="0" aria-current="true"><span>0:00</span>Set a goal</button>
+      <button type="button" data-time="12"><span>0:12</span>Swarm</button>
+      <button type="button" data-time="19"><span>0:19</span>Checkpoint</button>
+      <button type="button" data-time="25"><span>0:25</span>Resume</button>
+      <button type="button" data-time="31"><span>0:31</span>Review</button>
+    </div>
+    <p class="movie-status" aria-live="polite" hidden>Playback is unavailable. <a href="media/odex-3.mp4" download>Download the MP4</a> or use the screenshot gallery.</p>
   </dialog>
 </body>
 </html>
