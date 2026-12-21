@@ -157,7 +157,7 @@ async fn origin_repo(cwd: &Path) -> Result<GithubRepo> {
 
 /// Unix milliseconds from an RFC 3339 timestamp (0 when missing/invalid).
 fn millis(v: &Value) -> i64 {
-    v.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).map(|d| d.timestamp_millis()).unwrap_or(0)
+    v.as_str().and_then(|s| s.parse::<jiff::Timestamp>().ok()).map(|d| d.as_millisecond()).unwrap_or(0)
 }
 
 fn s(v: &Value) -> String {

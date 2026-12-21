@@ -73,11 +73,11 @@ pub struct RolloutWriter {
 
 impl RolloutWriter {
     pub fn create(sessions_dir: &Path, thread_id: &str) -> std::io::Result<Self> {
-        let now = chrono::Local::now();
+        let now = jiff::ZonedDateTime::now();
         let dir = sessions_dir
-            .join(now.format("%Y").to_string())
-            .join(now.format("%m").to_string())
-            .join(now.format("%d").to_string());
+            .join(now.strftime("%Y").to_string())
+            .join(now.strftime("%m").to_string())
+            .join(now.strftime("%d").to_string());
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(format!("{thread_id}.jsonl"));
         Self::open(&path)
@@ -113,7 +113,7 @@ impl RolloutWriter {
     }
 
     pub fn append(&mut self, line: &RolloutLine) {
-        let stamped = Stamped { ts: chrono::Utc::now().timestamp_millis(), line };
+        let stamped = Stamped { ts: crate::thread::now_ms(), line };
         match serde_json::to_string(&stamped) {
             Ok(mut s) => {
                 s.push('\n');

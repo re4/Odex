@@ -2608,7 +2608,7 @@ pub fn automation_run_now(engine: &Engine, p: IdParams) -> EResult<EmptyResponse
     let store = astore(engine)?;
     let a = store.get(&p.id).ok_or_else(|| bad("automation not found"))?;
     // a manual run counts as the latest run (next_run_at stays the next future slot)
-    let _ = store.mark_started(&p.id, chrono::Local::now());
+    let _ = store.mark_started(&p.id, &jiff::ZonedDateTime::now());
     let e2 = engine.clone();
     tokio::spawn(async move { crate::background::run_automation(&e2, a).await });
     Ok(EmptyResponse {})
@@ -2633,7 +2633,7 @@ pub fn automation_archive(engine: &Engine, p: IdsParams) -> EResult<EmptyRespons
 }
 
 pub fn automation_validate(p: ScheduleValidateParams) -> ScheduleValidateResponse {
-    odex_automations::validate(&p.schedule, chrono::Local::now())
+    odex_automations::validate(&p.schedule, &jiff::ZonedDateTime::now())
 }
 
 // ================================================================= memories

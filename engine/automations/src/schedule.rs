@@ -1,9 +1,9 @@
 //! Schedule parsing: cron expressions plus a small set of friendly phrases,
 //! all normalized to a cron expression that `croner` evaluates.
 
-use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
 use croner::parser::{CronParser, Seconds, Year};
-use croner::Cron;
+use croner::{Cron, CronDateTime};
+use jiff::{Timestamp, ZonedDateTime};
 use odex_protocol::ScheduleValidateResponse;
 
 /// A parsed, validated schedule. Internally always a cron expression
@@ -26,53 +26,19 @@ impl Schedule {
         &self.cron
     }
 
-    /// Next occurrence strictly after `t`, in local time.
-    pub fn next_after(&self, t: DateTime<Local>) -> Option<DateTime<Local>> {
+    /// Next occurrence strictly after the supplied instant, in its time zone.
+    pub fn next_after(&self, t: &ZonedDateTime) -> Option<ZonedDateTime> {
         self.next_after_in(t)
     }
 
-    /// Next occurrence strictly after `t` in any time zone.
-    ///
-    /// Guarantees the result is later than `t` even around DST transitions
-    /// (when a wall-clock time is ambiguous the evaluator may pick the earlier
-    /// instant; such candidates are skipped).
-    pub fn next_after_in<Tz: TimeZone>(&self, t: DateTime<Tz>) -> Option<DateTime<Tz>> {
-        // Truncate to whole seconds on the absolute timeline (`with_nanosecond`
-        // fails for ambiguous wall-clock times).
-        let mut cursor = t.clone() - chrono::Duration::nanoseconds(i64::from(t.nanosecond()));
-        let tz = t.timezone();
-        for _ in 0..1_000 {
-            let candidate = self.parsed.find_next_occurrence(&cursor, false).ok()?;
-            if candidate > t {
-                return Some(candidate);
-            }
-            // During a "fall back" hour the evaluator resolves an ambiguous
-            // wall-clock time to its earlier instant; try the later one.
-            if let Some(alt) = tz.from_local_datetime(&candidate.naive_local()).latest() {
-                if alt > t {
-                    return Some(alt);
-                }
-            }
-            let delta = (candidate.naive_local() - cursor.naive_local()).max(chrono::Duration::seconds(1));
-            cursor += delta;
-        }
-        None
+    /// Croner resolves skipped and repeated wall-clock times on the absolute timeline.
+    pub fn next_after_in<T: CronDateTime>(&self, t: &T) -> Option<T> {
+        self.parsed.find_next_occurrence(t, false).ok()
     }
 
     /// The next `n` occurrences after `t`.
-    pub fn upcoming(&self, t: DateTime<Local>, n: usize) -> Vec<DateTime<Local>> {
-        let mut out = Vec::with_capacity(n);
-        let mut cursor = t;
-        while out.len() < n {
-            match self.next_after(cursor) {
-                Some(next) => {
-                    out.push(next);
-                    cursor = next;
-                }
-                None => break,
-            }
-        }
-        out
+    pub fn upcoming(&self, t: &ZonedDateTime, n: usize) -> Vec<ZonedDateTime> {
+        self.parsed.iter_after(t.clone()).take(n).collect()
     }
 
     /// Human-readable description, e.g. "Every 15 minutes", "Weekdays at 09:00".
@@ -101,20 +67,20 @@ pub fn parse_schedule(s: &str) -> Result<Schedule, String> {
         .parse(&cron)
         .map_err(|e| format!("invalid cron expression `{cron}`: {e}"))?;
     // Reject expressions that can never fire (e.g. February 30th).
-    if parsed.find_next_occurrence(&Utc::now(), false).is_err() {
+    if parsed.find_next_occurrence(&Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC), false).is_err() {
         return Err(format!("schedule `{source}` never runs"));
     }
     Ok(Schedule { source: source.to_string(), cron, parsed })
 }
 
 /// Validate a schedule for the UI: description plus the next five runs (epoch ms).
-pub fn validate(s: &str, now: DateTime<Local>) -> ScheduleValidateResponse {
+pub fn validate(s: &str, now: &ZonedDateTime) -> ScheduleValidateResponse {
     match parse_schedule(s) {
         Ok(schedule) => ScheduleValidateResponse {
             valid: true,
             error: None,
             description: Some(schedule.describe()),
-            next_runs: schedule.upcoming(now, 5).into_iter().map(|t| t.timestamp_millis()).collect(),
+            next_runs: schedule.upcoming(now, 5).into_iter().map(|t| t.timestamp().as_millisecond()).collect(),
         },
         Err(e) => ScheduleValidateResponse { valid: false, error: Some(e), description: None, next_runs: Vec::new() },
     }
@@ -576,10 +542,10 @@ fn parse_dow_list(field: &str) -> Option<Vec<u32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Duration, FixedOffset, NaiveDate};
+    use jiff::{civil::datetime, tz::TimeZone, SignedDuration};
 
-    fn local(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<Local> {
-        Local.with_ymd_and_hms(y, mo, d, h, mi, 0).earliest().expect("valid local time")
+    fn local(y: i16, mo: i8, d: i8, h: i8, mi: i8) -> ZonedDateTime {
+        datetime(y, mo, d, h, mi, 0, 0).to_zoned_datetime(TimeZone::system()).expect("valid local time")
     }
 
     fn cron_of(s: &str) -> String {
@@ -677,35 +643,43 @@ mod tests {
         // Thursday 2026-01-15 08:07 local.
         let now = local(2026, 1, 15, 8, 7);
         let s = parse_schedule("every 15m").unwrap();
-        assert_eq!(s.next_after(now).unwrap(), local(2026, 1, 15, 8, 15));
+        assert_eq!(s.next_after(&now).unwrap(), local(2026, 1, 15, 8, 15));
 
         let s = parse_schedule("weekdays 09:00").unwrap();
-        let runs = s.upcoming(now, 3);
+        let runs = s.upcoming(&now, 3);
         assert_eq!(runs, vec![local(2026, 1, 15, 9, 0), local(2026, 1, 16, 9, 0), local(2026, 1, 19, 9, 0)]);
 
         let s = parse_schedule("weekly mon 09:00").unwrap();
-        assert_eq!(s.next_after(now).unwrap(), local(2026, 1, 19, 9, 0));
+        assert_eq!(s.next_after(&now).unwrap(), local(2026, 1, 19, 9, 0));
 
         // Exactly on a boundary -> strictly after.
         let s = parse_schedule("daily 09:00").unwrap();
-        assert_eq!(s.next_after(local(2026, 1, 15, 9, 0)).unwrap(), local(2026, 1, 16, 9, 0));
+        assert_eq!(s.next_after(&local(2026, 1, 15, 9, 0)).unwrap(), local(2026, 1, 16, 9, 0));
 
         // Sub-second precision does not cause a duplicate fire.
-        let almost = local(2026, 1, 15, 9, 0) + Duration::milliseconds(250);
-        assert_eq!(s.next_after(almost).unwrap(), local(2026, 1, 16, 9, 0));
+        let almost = local(2026, 1, 15, 9, 0) + SignedDuration::from_millis(250);
+        assert_eq!(s.next_after(&almost).unwrap(), local(2026, 1, 16, 9, 0));
 
         let s = parse_schedule("monthly 31 12:00").unwrap();
-        assert_eq!(s.next_after(local(2026, 2, 1, 0, 0)).unwrap(), local(2026, 3, 31, 12, 0));
+        assert_eq!(s.next_after(&local(2026, 2, 1, 0, 0)).unwrap(), local(2026, 3, 31, 12, 0));
     }
 
     #[test]
     fn fixed_offset_zones_work() {
-        let tz = FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
-        let now =
-            tz.from_local_datetime(&NaiveDate::from_ymd_opt(2026, 6, 1).unwrap().and_hms_opt(23, 59, 30).unwrap());
-        let s = parse_schedule("@daily").unwrap();
-        let next = s.next_after_in(now.single().unwrap()).unwrap();
-        assert_eq!(next.naive_local(), NaiveDate::from_ymd_opt(2026, 6, 2).unwrap().and_hms_opt(0, 0, 0).unwrap());
+        let tz = jiff::tz::Offset::from_seconds(5 * 3600 + 1800).unwrap().to_time_zone();
+        let now = datetime(2026, 6, 1, 23, 59, 30, 0).to_zoned_datetime(tz).unwrap();
+        let next = parse_schedule("@daily").unwrap().next_after_in(&now).unwrap();
+        assert_eq!(next.datetime(), datetime(2026, 6, 2, 0, 0, 0, 0));
+        assert_eq!(next.offset(), now.offset());
+    }
+
+    #[test]
+    fn interval_visits_both_sides_of_a_repeated_hour() {
+        let start: ZonedDateTime = "2026-11-01T01:30:00-04:00[America/New_York]".parse().unwrap();
+        let runs = parse_schedule("every 30m").unwrap().upcoming(&start, 2);
+        assert_eq!(runs[0].datetime(), datetime(2026, 11, 1, 1, 0, 0, 0));
+        assert_eq!(runs[0].duration_since(&start), SignedDuration::from_mins(30));
+        assert_eq!(runs[1].duration_since(&start), SignedDuration::from_hours(1));
     }
 
     #[test]
@@ -717,9 +691,9 @@ mod tests {
             let end = local(2027, 1, 1, 0, 0);
             let mut count = 0;
             while t < end {
-                let next = s.next_after(t).unwrap_or_else(|| panic!("{expr}: no next run after {t}"));
+                let next = s.next_after(&t).unwrap_or_else(|| panic!("{expr}: no next run after {t}"));
                 assert!(next > t, "{expr}: {next} <= {t}");
-                assert!(next - t <= Duration::hours(26), "{expr}: gap too large after {t}");
+                assert!(next.duration_since(&t) <= SignedDuration::from_hours(26), "{expr}: gap too large after {t}");
                 t = next;
                 count += 1;
             }
@@ -730,14 +704,14 @@ mod tests {
     #[test]
     fn validate_reports_next_five_runs() {
         let now = local(2026, 1, 15, 8, 7);
-        let ok = validate("every 15m", now);
+        let ok = validate("every 15m", &now);
         assert!(ok.valid);
         assert_eq!(ok.description.as_deref(), Some("Every 15 minutes"));
         assert_eq!(ok.next_runs.len(), 5);
-        assert_eq!(ok.next_runs[0], local(2026, 1, 15, 8, 15).timestamp_millis());
+        assert_eq!(ok.next_runs[0], local(2026, 1, 15, 8, 15).timestamp().as_millisecond());
         assert_eq!(ok.next_runs[1] - ok.next_runs[0], 15 * 60 * 1000);
 
-        let bad = validate("every blue moon", now);
+        let bad = validate("every blue moon", &now);
         assert!(!bad.valid);
         assert!(bad.error.unwrap().contains("unrecognized"));
         assert!(bad.next_runs.is_empty());

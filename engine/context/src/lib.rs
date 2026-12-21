@@ -422,7 +422,7 @@ impl ContextState {
         }
         next.compactions.push(CompactionRecord {
             summary_number: number,
-            at: chrono::Utc::now().timestamp_millis(),
+            at: jiff::Timestamp::now().as_millisecond(),
             tokens_before: self.estimate(p),
             tokens_after: next.estimate(p),
             trigger: CompactionTrigger::Auto,
@@ -781,7 +781,7 @@ pub async fn compact(
     let after = state.estimate(p);
     let record = CompactionRecord {
         summary_number: state.summary.as_ref().map(|x| x.number).unwrap_or(0),
-        at: chrono::Utc::now().timestamp_millis(),
+        at: jiff::Timestamp::now().as_millisecond(),
         tokens_before: before,
         tokens_after: after,
         trigger,

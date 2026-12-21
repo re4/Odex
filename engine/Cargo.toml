@@ -54,7 +54,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/odex-app/odex"
@@ -101,7 +101,7 @@ bytes = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
+jiff = "1.1"
 clap = { version = "4", features = ["derive"] }
 ts-rs = { version = "12", features = ["serde-json-impl", "uuid-impl", "no-serde-warnings"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -119,9 +119,9 @@ hex = "0.4"
 base64 = "0.23"
 rand = "0.10"
 axum = "0.8"
-portable-pty = "0.8"
+portable-pty = "0.9"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
-croner = "5"
+croner = { version = "5.1", default-features = false, features = ["jiff"] }
 tempfile = "3"
 tokio-tungstenite = "0.30"
 url = "2"
@@ -130,7 +130,9 @@ pretty_assertions = "1"
 wildmatch = "2"
 # Exact local token counts from a model's tokenizer.json (odex-llm feature `hf-tokenizer`).
 # Pure Rust: no onig, no C++ suffix arrays, no HTTP.
-tokenizers = { version = "0.23", default-features = false, features = ["fancy-regex"] }
+tokenizers = { version = "1", default-features = false, features = [
+    "convert", "normalizers", "bpe", "unigram", "wordpiece", "wordlevel", "unicode-scripts", "regex",
+] }
 
 # Release builds ship to users: optimize across crates and drop symbols (a smaller, faster binary;
 # the build takes longer).
@@ -138,3 +140,9 @@ tokenizers = { version = "0.23", default-features = false, features = ["fancy-re
 lto = "thin"
 codegen-units = 8
 strip = true
+
+# Temporary upstream fixes for dependencies without a compatible published release.
+# See vendor/README.md for provenance and removal instructions.
+[patch.crates-io]
+ptr_hash = { path = "../vendor/ptr_hash" }
+tauri-plugin-single-instance = { path = "../vendor/tauri-plugin-single-instance" }

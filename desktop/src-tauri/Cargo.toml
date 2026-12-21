@@ -51,7 +51,7 @@ hex.workspace = true
 rand.workspace = true
 url.workspace = true
 dirs.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 portable-pty.workspace = true
 
 rfd = { version = "0.18", default-features = false, features = ["gtk3", "common-controls-v6"] }

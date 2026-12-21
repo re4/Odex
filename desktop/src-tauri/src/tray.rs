@@ -173,7 +173,7 @@ async fn refresh_usage() {
     if d.engine.state() != "ready" {
         return;
     }
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let today = jiff::ZonedDateTime::now().date().to_string();
     let Ok(r) = d.engine.request("usage/stats", json!({ "since": today })).await else { return };
     let total: u64 = r
         .get("rows")

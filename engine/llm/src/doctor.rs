@@ -586,7 +586,7 @@ fn finish(c: Ctx<'_>, h: &ModelHandle, version: Option<String>, preset_cmd: Opti
         checks: c.checks,
         suggested_flags: flags,
         suggested_command,
-        ran_at: chrono::Utc::now().timestamp_millis(),
+        ran_at: jiff::Timestamp::now().as_millisecond(),
         inferred_capabilities: c.caps,
     }
 }

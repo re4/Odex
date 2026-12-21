@@ -275,7 +275,7 @@ impl Store {
     // -------------------------------------------------------------- usage
 
     pub fn record_usage(&self, model: &str, u: &TokenUsage) {
-        let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let day = jiff::ZonedDateTime::now().date().to_string();
         let c = self.conn.lock().unwrap();
         let _ = c.execute(
             "INSERT INTO usage (day, model, requests, input, cached, output, reasoning) VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6)

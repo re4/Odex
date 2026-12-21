@@ -15,6 +15,31 @@ use odex_protocol::ExecSessionInfo;
 
 const MAX_BUFFER: usize = 2 * 1024 * 1024;
 
+/// portable-pty 0.9 asks ConPTY to inherit the cursor. Answer its initial
+/// position query on the reader thread so even a headless shell can start.
+/// A new terminal starts at the origin. Leave subsequent queries to the UI.
+#[cfg(any(windows, test))]
+pub fn conpty_reader(mut reader: impl Read, reply: impl FnOnce(&[u8])) -> impl Read {
+    const QUERY: &[u8] = b"\x1b[6n";
+    let mut prefix = [0; QUERY.len()];
+    let mut used = 0;
+    while used < QUERY.len() {
+        match reader.read(&mut prefix[used..]) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Ok(0) | Err(_) => break,
+            Ok(n) => used += n,
+        }
+        if !QUERY.starts_with(&prefix[..used]) {
+            break;
+        }
+    }
+    if &prefix[..used] == QUERY {
+        reply(b"\x1b[1;1R");
+        used = 0;
+    }
+    std::io::Cursor::new(prefix).take(used as u64).chain(reader)
+}
+
 /// Called with each new local dev-server URL a session prints (once per port).
 pub type UrlHook = Arc<dyn Fn(String) + Send + Sync>;
 
@@ -301,7 +326,7 @@ impl Sessions {
             pid: None,
             running: true,
             exit_code: None,
-            started_at: chrono::Utc::now().timestamp_millis(),
+            started_at: crate::thread::now_ms(),
         };
         let mut urls = spec.on_url.clone().map(|hook| UrlScan { hook, partial: String::new(), seen: HashSet::new() });
         let session = match spec.sandbox {
@@ -362,7 +387,7 @@ impl Sessions {
                 }
                 let mut child = pair.slave.spawn_command(cmd)?;
                 drop(pair.slave);
-                let mut reader = pair.master.try_clone_reader()?;
+                let reader = pair.master.try_clone_reader()?;
                 let writer = pair.master.take_writer()?;
                 let killer = child.clone_killer();
                 let mut info = info;
@@ -382,6 +407,13 @@ impl Sessions {
                 let master = pair.master;
                 std::thread::spawn(move || {
                     let _keep = master; // keep the PTY open while reading
+                    #[cfg(windows)]
+                    let reader = conpty_reader(reader, |reply| {
+                        if let Input::Pty(writer) = &s2.input {
+                            let _ = writer.lock().unwrap().write_all(reply);
+                        }
+                    });
+                    let mut reader = reader;
                     let mut buf = [0u8; 8192];
                     loop {
                         match reader.read(&mut buf) {
@@ -477,6 +509,21 @@ mod tests {
     #[test]
     fn ansi() {
         assert_eq!(strip_ansi("\x1b[31mred\x1b[0m\r\n\x1b]0;title\x07ok"), "red\nok");
+    }
+
+    #[test]
+    fn cursor_handshake_consumes_only_the_initial_query() {
+        let input = b"\x1b[".as_slice().chain(b"6nshell\x1b[6n".as_slice());
+        let mut reply = Vec::new();
+        let mut output = String::new();
+        conpty_reader(input, |v| reply.extend_from_slice(v)).read_to_string(&mut output).unwrap();
+        assert_eq!(reply, b"\x1b[1;1R");
+        assert_eq!(output, "shell\x1b[6n");
+        for input in ["", "\x1b[", "\x1b[31mhello", "normal prompt"] {
+            let mut output = String::new();
+            conpty_reader(input.as_bytes(), |_| panic!("unexpected reply")).read_to_string(&mut output).unwrap();
+            assert_eq!(output, input);
+        }
     }
 
     #[tokio::test]
