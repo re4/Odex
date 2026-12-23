@@ -7,7 +7,7 @@ mod security;
 mod uia;
 mod window;
 
-pub use capture::screenshot;
+pub use capture::{screenshot, window_screenshot};
 pub use clipboard::{clipboard_get, clipboard_set};
 pub use input::{keyboard_keys, keyboard_type, mouse, post_click};
 pub use security::security_check;

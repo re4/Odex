@@ -17,6 +17,7 @@ pub mod followups;
 pub mod hooks_rt;
 pub mod ide_context;
 pub mod model_watch;
+mod odive;
 pub mod plugins;
 pub mod pr_watch;
 pub mod prompt;

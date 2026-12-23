@@ -1,6 +1,12 @@
 use std::path::Path;
 
 fn main() {
+    // A cargo check may run before the first Tauri build prepares the ignored model and DLLs.
+    // Watch the directory so adding those files also refreshes the unpacked Windows app.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=windows/nemotron");
+    }
+
     // The UI bundle (desktop/dist, built by Vite) is embedded at compile time. On a checkout
     // where it hasn't been built yet, a placeholder keeps `cargo check` / `clippy` / `test`
     // working without Node; `npm run build` (or `tauri dev`) produces the real one.

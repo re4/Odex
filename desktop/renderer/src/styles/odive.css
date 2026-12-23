@@ -1,0 +1,372 @@
+/* The panel sizes the native window to its content. Keep height limits independent of the viewport. */
+body:has(.odive) {
+  overflow-y: auto;
+}
+.odive {
+  padding: 0 10px 10px;
+  background:
+    radial-gradient(ellipse 95% 145px at 0 0, var(--orbit-sky), transparent 75%),
+    radial-gradient(ellipse 65% 140px at 100% 0, var(--orbit-haze), transparent 80%),
+    var(--bg-sunken);
+  min-height: 90px;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.odive.takeover {
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+.odive .titlebar {
+  background: none;
+  border: none;
+  height: 44px;
+  padding: 0 0 0 4px;
+  gap: 3px;
+}
+.odive .titlebar strong {
+  margin: 0 7px 0 4px;
+  font-size: 14px;
+  letter-spacing: -0.35px;
+}
+.odive-mark {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: white;
+  background: linear-gradient(145deg, #ffffff45, transparent 70%), var(--accent);
+  box-shadow: inset 0 1px 1px #ffffff65, 0 2px 4px #1710601f;
+  flex-shrink: 0;
+}
+.odive-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+  min-width: 0;
+}
+.odive-state .spinner {
+  width: 12px;
+  height: 12px;
+}
+.odive-hint::before {
+  content: '·';
+  margin: 0 5px 0 2px;
+}
+.odive .odive-stop {
+  background: var(--del-bg);
+  color: var(--del-fg);
+  border: none;
+  border-radius: 20px;
+  margin-right: 4px;
+  font-weight: 600;
+}
+.odive .odive-stop:hover:not(:disabled) {
+  background: var(--danger);
+  color: white;
+}
+.odive-setup, .odive-picker, .odive-compose {
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+  box-shadow: 0 1px 4px #1623600c;
+  border: 1px solid var(--border);
+  padding: 14px 16px;
+}
+.odive-setup h2 {
+  font-size: 17px;
+  margin: 0;
+  letter-spacing: -0.4px;
+}
+.odive-setup p {
+  margin: 6px 0 12px;
+  color: var(--fg-muted);
+  text-wrap: pretty;
+}
+.odive-setup .row {
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+.odive-setup .btn {
+  height: 32px;
+  border-radius: 7px;
+}
+.odive-log, .odive-picker {
+  overflow-y: auto;
+  max-height: 353px;
+  padding: 4px 6px 10px;
+  margin-bottom: 4px;
+}
+.odive-turn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+}
+.odive-turn + .odive-turn {
+  margin-top: 16px;
+}
+.odive-request {
+  align-self: flex-end;
+  max-width: 92%;
+  white-space: pre-wrap;
+  padding: 7px 11px;
+  background: var(--bg-selected);
+  border-radius: 12px 12px 3px 12px;
+}
+.odive-request small, .odive-step summary, .odive-window, .odive-model-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-muted);
+}
+.odive-step {
+  max-width: 100%;
+  font-size: var(--font-size-sm);
+}
+.odive-step summary {
+  cursor: pointer;
+}
+.odive-step summary:hover {
+  color: var(--accent-ink);
+}
+.odive-step b {
+  color: var(--danger);
+}
+.odive-step pre, .odive .approval-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.odive-step img, .odive-log .markdown {
+  max-width: 100%;
+}
+.odive-log .markdown {
+  font-size: var(--font-size);
+  line-height: 1.55;
+}
+.odive .approval {
+  margin-top: 0;
+}
+.odive .approval-body {
+  max-height: 240px;
+  overflow-y: auto;
+}
+.odive .approval-body img {
+  display: block;
+  margin: 6px auto;
+}
+.odive .approval-actions .btn {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 24px;
+}
+.odive-picker {
+  padding: 10px;
+  max-height: 206px;
+  margin-bottom: 8px;
+  font-size: var(--font-size-sm);
+}
+.odive-window, .odive-model-option {
+  width: 100%;
+  font: inherit;
+  background: transparent;
+  border: none;
+  padding: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  text-align: left;
+}
+.odive-window:hover, .odive-model-option:hover, .odive-bar button[aria-pressed='true'].icon-btn,
+.odive-model:hover:not(:disabled), .odive-model[aria-expanded='true'], .odive-model-option[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--accent-ink);
+}
+.odive-model {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  margin-left: auto;
+  min-width: 0;
+  height: 29px;
+  padding: 0 3px;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  color: var(--fg-muted);
+  background: none;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.odive-model:disabled { cursor: default; }
+.odive-model svg, .odive-model-option svg { flex-shrink: 0; }
+.odive-models {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 304px;
+}
+.odive-models .input { flex-shrink: 0; }
+.odive-model-list { overflow-y: auto; }
+.odive-provider {
+  margin: 5px 0 2px;
+  padding: 8px 7px 3px;
+  border-top: 1px solid var(--border);
+  font-weight: 600;
+}
+.odive-model-option[aria-pressed='false'] svg { visibility: hidden; }
+.odive-model-option span:last-child { max-width: 50%; }
+.odive-model-option[aria-pressed='true'] { font-weight: 600; }
+.odive-shot {
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  font-size: var(--font-size-sm);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+}
+.odive-shot img {
+  width: 46px;
+  height: 32px;
+  object-fit: contain;
+}
+.odive-compose {
+  padding: 9px;
+  transition: border-color var(--transition);
+}
+.odive-compose:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
+}
+.odive-compose.is-live {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+  box-shadow: 0 0 0 3px var(--bg-selected);
+}
+.odive-live {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  background: var(--bg-selected);
+  color: var(--accent-ink);
+  border-radius: 20px;
+  border: none;
+}
+.odive-live:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.odive-live:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.live-voice {
+  padding: 0 3px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+.live-signal {
+  width: 7px;
+  height: 7px;
+  margin-left: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--bg-selected);
+}
+.live-voice canvas {
+  color: var(--accent);
+}
+.odive-compose textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  min-height: 28px;
+  max-height: 80px;
+  resize: none;
+  color: var(--fg);
+  background: transparent;
+  font: inherit;
+  font-size: max(14px, var(--font-size));
+  line-height: 1.5;
+  padding: 1px 4px;
+  border: none;
+  outline: none;
+}
+.odive-compose textarea::placeholder {
+  color: var(--fg-subtle);
+}
+.odive-bar {
+  margin-top: 7px;
+  gap: 4px;
+  min-height: 34px;
+}
+.odive-modes {
+  display: inline-flex;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-sunken);
+}
+.odive-modes button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  height: 25px;
+  background: transparent;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 550;
+  border: none;
+  border-radius: 6px;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.odive-modes button:hover:not(:disabled) {
+  color: var(--accent-ink);
+}
+.odive-modes button:disabled {
+  cursor: default;
+}
+.odive-modes button[aria-pressed='true'] {
+  background: var(--bg-elev);
+  box-shadow: 0 1px 4px #16236022;
+  color: var(--accent-ink);
+}
+.odive-point {
+  align-self: center;
+  margin: 4px 0;
+  max-width: 100%;
+  text-align: center;
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+}
+.odive-point > div {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+}
+.odive-point img {
+  display: block;
+  border-radius: 6px;
+  max-width: 100%;
+  max-height: 205px;
+}
+.odive-point span {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border: 3px solid var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px white, inset 0 0 0 1px white, 0 1px 6px #112356aa;
+  transform: translate(-50%, -50%);
+}

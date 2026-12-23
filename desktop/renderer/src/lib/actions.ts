@@ -51,7 +51,7 @@ export async function createThread(opts: NewThreadOpts = {}): Promise<string | n
     const s = useApp.getState()
     s.applyNotification('thread/started', { thread: r.thread })
     // `/ide-context` was turned on before the thread existed
-    if (origin.ui.newThreadIdeContext && !opts.ephemeral) await call('thread/update', { threadId: r.thread.id, ideContext: true }).catch(() => {})
+    if (origin.ui.newThreadIdeContext && !opts.ephemeral && opts.kind !== 'odive') await call('thread/update', { threadId: r.thread.id, ideContext: true }).catch(() => {})
     if (sessionScope(origin) === sessionScope(useApp.getState())) await s.selectThread(r.thread.id)
     return r.thread.id
   } catch (e) {
@@ -414,6 +414,14 @@ export function copy(text: string, what = 'Copied'): void {
 
 export function openSettings(panel = 'general'): void {
   useApp.getState().setUi({ view: 'settings', settingsPanel: panel })
+}
+
+export async function openOdive() {
+  try {
+    await window.odex.win.odive()
+  } catch (e) {
+    toast(`Could not open Odive: ${(e as Error).message}`, 'error')
+  }
 }
 
 /** Show the assistant page, optionally on one of its tabs. */

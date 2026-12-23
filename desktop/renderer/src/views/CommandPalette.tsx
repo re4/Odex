@@ -5,6 +5,7 @@ import { useApp } from '@/store/app'
 import { call } from '@/lib/rpc'
 import { SHORTCUTS, displayKeys } from '@/lib/shortcuts'
 import * as A from '@/lib/actions'
+import { isRemote } from '@/lib/remote'
 import { openFileInPanel } from '@/views/items'
 import { SETTINGS_PANELS } from '@/views/settings/registry'
 
@@ -133,6 +134,7 @@ export function CommandPalette() {
         run: () => void useApp.getState().selectThread(t!.id),
       }))
     const extra: Entry[] = [
+      ...(!isRemote ? [{ id: 'odive', label: 'Open Odive', detail: 'Get help in desktop apps', run: () => void A.openOdive() }] : []),
       { id: 'onboarding', label: 'Run setup', run: () => setUi({ onboardingOpen: true }) },
       { id: 'restart-engine', label: 'Restart engine', run: () => void window.odex.restartEngine() },
       { id: 'search', label: 'Search threads', run: () => setUi({ view: 'search' }) },

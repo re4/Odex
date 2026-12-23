@@ -523,12 +523,29 @@ Enable this in Settings → Computer Use. It defaults to off. Windows uses the b
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `enabled` | bool | `false` | Expose the computer-use tools (`screenshot`, `ui_tree`, `ui_action`, `mouse`, `keyboard`, `window`, `clipboard`, `wait`). |
-| `allowed_apps` | array of strings | `[]` | Executables the agent may act on, for example `notepad.exe` or `Code.exe`. |
+| `odive_full_access` | bool | `true` | Start new Odive tasks in Act with Full access. This setting leaves coding chat permissions unchanged. |
+| `allowed_apps` | array of strings | `[]` | Executables the agent may act on, for example `notepad.exe` or `Code.exe`. With Full access, Odive can control all eligible apps when this list is empty. Adding entries limits Odive to those apps. |
 | `require_approval` | bool | `true` | Ask before each action unless the chat has Full access. |
 | `kill_switch` | string | `"Ctrl+Alt+Escape"` | Global hotkey that stops all computer and browser actions. The desktop app registers it (Settings → Computer Use). |
 | `prefer_background` | bool | `true` | Prefer non-intrusive UI Automation patterns and background capture over real mouse and keyboard input. |
 
 Password fields, UAC and credential prompts are never touched, whatever these settings say.
+
+### Odive
+
+Open **Odive** from the local desktop sidebar, command palette or tray. **Ctrl+Shift+Space** brings the floating panel to the front. Change or clear this shortcut in **Settings → Computer Use**. The desktop stores it as `odiveHotkey` in `desktop.json`.
+
+Odive uses the user-level computer use settings. Enabling computer use from the panel enables it across Odex. New Odive tasks start in **Act** with **Full access**. Odive can inspect windows, focus or restore them, click and type without app or action approval prompts. The kill switch and any configured app limits still apply.
+
+Choose **Guide** for view-only help. It can list open windows, inspect a window’s accessible controls, capture it and highlight a location. To start new tasks in Guide and use the usual approval settings when you switch to Act, turn off **Settings → Computer use → Full access for Odive**. A session approval to inspect an app does not authorize input. Both modes leave out the shell, file tools, clipboard and MCP servers.
+
+The model name beside the microphone shows which model handles Odive requests. Click it or press **Ctrl+Shift+M** between turns to switch models. During Live voice, the name appears in the title bar. Mute first to switch. Your choice applies to this task and future Odive tasks. The desktop saves the model key as `odiveModel` in `desktop.json`. Choose **Use Odex default** to follow the [main model](#roles) again. This choice leaves coding chats and local speech recognition unchanged.
+
+Choose a model with **Tools** to control apps. For screenshots, choose one with **Vision** or assign a [vision model](#roles). Open **Models & endpoints** from the picker to connect another model. If a selected model disappears, choose a replacement before continuing.
+
+Odive captures individual windows on request. The camera lets you preview and remove a snapshot before sending it. On Windows, choose [Live voice or dictation](#windows-dictation). Conversations and captured previews are kept in Odex chat history.
+
+Send an update to interrupt a pending reply or approval. Use **Stop** or press **Esc** twice in the panel to interrupt just this task. An action already sent to another app may finish. The global kill switch stops computer use across Odex until you release it.
 
 ## `[browser]`
 
@@ -556,9 +573,20 @@ In **Full access**, Odex skips site approvals and saves downloads from active ag
 
 ## Windows dictation
 
-Select the microphone beside Send and allow microphone access. Speak for up to one minute, then select the check mark to insert the transcript at the cursor. Review the draft before sending. Press Escape or select the X to discard it.
+**Live voice** in Odive listens until you mute it or stop the task. Start with an empty draft and choose Guide or Act before turning it on. Captions update as you speak. After about 0.85 seconds of quiet, Odive automatically sends the confirmed text to your configured model as soon as it is ready. Speaking again while the task runs steers the same turn. A continuous phrase is limited to one minute.
 
-Odex passes the recording in memory to the [Windows desktop speech recognizer](https://learn.microsoft.com/en-us/dotnet/api/system.speech.recognition.dictationgrammar?view=netframework-4.8.1) on this PC. It uses an installed speech language matching the Windows interface language when available, otherwise the first installed recognizer. Audio stays on the PC and Odex does not save a recording. If the recognizer is missing, check **Windows Settings → Time & language → Speech**.
+**Mute** or **Esc** discards pending speech while leaving the current task running. **Stop** ends listening and interrupts the task. You can also say “Stop” as a separate phrase. Use the button for an immediate interruption. Speech can be misheard, and nearby voices may be picked up. Keep the mic muted when discussing sensitive information.
+
+For an **editable draft**, select the regular microphone in Odive or beside Send in a chat. You’ll see captions as you speak. Select the check mark to insert the final transcript, or press Esc to discard. This mode stops recording at one minute and leaves sending to you.
+
+The Windows x64 installer includes [NVIDIA Nemotron 3.5 ASR Streaming 0.6B](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) and [NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp). Recognition works offline. The audio stays in memory on this PC. Live voice sends the recognized text to your configured chat model, which may be hosted elsewhere.
+
+Open **Settings → Computer use → Voice input** to change recognition for both Odive and chat dictation.
+
+- **Spoken language** defaults to **Detect automatically**. Pick a language for short commands or a regional accent. The list covers 32 supported language and region combinations, including English, German, Spanish, French, Arabic, Mandarin, Korean, Japanese and Hindi. Start the microphone again to apply a change.
+- **Use GPU for voice** defaults to on. Live captions use Vulkan when available, with automatic CPU fallback. The indicator beside **Auto-send on pause** shows the caption device. Short recordings use a separate full-phrase CPU pass with the same model. Turn off GPU use to keep recognition on the CPU. The app releases idle speech workers after 30 seconds.
+
+Captions can change as more audio arrives. In live English greetings, Odive uses the product spelling for close pronunciations of “Odex”. Use the editable microphone mode for names that need review.
 
 ## `[notifications]`
 

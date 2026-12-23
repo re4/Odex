@@ -248,6 +248,25 @@ fn inline(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> Option<CallResu
             }
             done()
         }
+        "win:odiveHeight" if label == windows::ODIVE => {
+            if let Some(h) = a.f64(0) {
+                windows::size_odive(d, h);
+            }
+            done()
+        }
+        "win:odiveSettings" if label == windows::ODIVE => {
+            if let Some(w) = window() {
+                let _ = w.minimize();
+            }
+            let command = if a.opt_str(0) == Some("models") { "modelsSettings" } else { "computerUseSettings" };
+            windows::command_main(d, command, None);
+            done()
+        }
+        "win:odiveClear" if label == windows::ODIVE => {
+            #[cfg(windows)]
+            windows::clear_odive_point(d);
+            done()
+        }
         "win:close" => {
             if let Some(w) = window() {
                 let _ = w.close();
@@ -365,7 +384,27 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
             crate::rogue::command(d, label, cmd).await
         }
         #[cfg(windows)]
-        "speech:transcribe" => crate::speech::transcribe(a.str(0)?).await.map(Value::String).map_err(CallError::new),
+        "speech:transcribe" | "speech:preview" | "speech:warm" => {
+            let dir = d.app.path().resource_dir().map_err(|_| CallError::new("Odex resource folder unavailable."))?;
+            let dir = dir.join("speech");
+            let gpu = d.settings.bool("speechGpu");
+            if cmd == "speech:warm" {
+                crate::speech::warm(&dir, gpu).await;
+                return Ok(Value::Null);
+            }
+            crate::speech::Request {
+                window: label,
+                id: a.opt_str(3).unwrap_or_default(),
+                language: a.opt_str(2).unwrap_or("auto"),
+                preview: cmd == "speech:preview",
+                live: a.bool(1).unwrap_or(false),
+                offset: a.u64(4).unwrap_or(0) as usize,
+                gpu,
+            }
+            .transcribe(&dir, a.str(0)?)
+            .await
+            .map_err(CallError::new)
+        }
         #[cfg(windows)]
         "notifications:test" => {
             blocking(crate::notify::test_notification).await?.map_err(CallError::new)?;
@@ -394,10 +433,23 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
+            let odive_turn = (label == windows::ODIVE && method == "turn/start")
+                .then(|| params["threadId"].as_str().map(String::from))
+                .flatten();
             let result = d.engine.request(&method, params).await;
+            // Also cover a window closed while turn/start was still in flight.
+            if let Some(id) = odive_turn {
+                if d.browser.scope(label) != Some(browser::thread_scope(&id)) {
+                    d.engine.interrupt_odive(&id);
+                }
+            }
             if let ("config/write", Ok(config)) = (method.as_str(), &result) {
                 // `[notifications]` may have changed
                 engine::apply_notify_overrides(d, config);
+                // Odive can keep listening while settings are changed in another window.
+                if label != windows::ODIVE {
+                    d.hub.emit_to(windows::ODIVE, "odex:command", &json!({"command": "refreshOdive"}));
+                }
             }
             if result.is_ok() && !forgotten.is_empty() {
                 // the tray counts threads by status: forget the ones that are gone
@@ -558,6 +610,11 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
         "win:quickChat" => {
             let d2 = d.clone();
             blocking(move || windows::open_quick_chat(&d2)).await?;
+            Ok(Value::Null)
+        }
+        "win:odive" => {
+            let d2 = d.clone();
+            blocking(move || windows::open_odive(&d2)).await??;
             Ok(Value::Null)
         }
 

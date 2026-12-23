@@ -92,6 +92,14 @@ impl Default for EngineHost {
 }
 
 impl EngineHost {
+    pub fn interrupt_odive(&self, id: &str) {
+        if let Some(rt) = self.running.read().unwrap().as_ref().and_then(|r| r.engine.loaded(id)) {
+            if rt.thread().kind == odex_protocol::ThreadKind::Odive {
+                odex_core::turn::interrupt(&rt);
+            }
+        }
+    }
+
     pub fn full_access_running(&self, thread: &str) -> bool {
         let running = self.running.read().unwrap().clone();
         running.is_some_and(|r| {
@@ -375,6 +383,16 @@ fn on_notification(d: &Arc<Desktop>, method: String, params: Value) -> Option<Ui
         }
         "item/completed" => {
             if let (Some(thread), Some(turn)) = (params["threadId"].as_str(), params["turnId"].as_str()) {
+                #[cfg(windows)]
+                if params["item"]["type"] == "computerUse"
+                    && params["item"]["action"] == "point"
+                    && d.browser.scope(windows::ODIVE) == Some(crate::browser::thread_scope(thread))
+                {
+                    let marker = &params["item"]["arguments"];
+                    if let (Some(x), Some(y)) = (marker["screenX"].as_i64(), marker["screenY"].as_i64()) {
+                        let _ = windows::point_odive(d, x as i32, y as i32);
+                    }
+                }
                 if let Some(t) = d.threads.lock().unwrap().get_mut(thread) {
                     t.attention.observe(turn, &params["item"]);
                 }
@@ -592,6 +610,10 @@ static KILL_BUSY: AtomicBool = AtomicBool::new(false);
 pub async fn toggle_kill_switch(d: &Arc<Desktop>, force: Option<bool>) {
     let on = force.unwrap_or(!d.kill_switch.load(Ordering::SeqCst));
     d.kill_switch.store(on, Ordering::SeqCst);
+    #[cfg(windows)]
+    if on {
+        windows::clear_odive_point(d);
+    }
     d.browser.set_kill_switch(d, on);
     if !KILL_BUSY.swap(true, Ordering::SeqCst) {
         let _ = d.engine.request("computerUse/killSwitch", json!({ "engaged": on })).await;

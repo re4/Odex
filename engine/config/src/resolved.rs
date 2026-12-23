@@ -340,6 +340,7 @@ pub struct ComputerUseSettings {
     pub enabled: bool,
     pub allowed_apps: Vec<String>,
     pub require_approval: bool,
+    pub odive_full_access: bool,
     pub kill_switch: String,
     pub prefer_background: bool,
 }
@@ -502,6 +503,7 @@ impl Settings {
                 enabled: cu.enabled.unwrap_or(false),
                 allowed_apps: cu.allowed_apps,
                 require_approval: cu.require_approval.unwrap_or(true),
+                odive_full_access: cu.odive_full_access.unwrap_or(true),
                 kill_switch: cu.kill_switch.unwrap_or_else(|| "Ctrl+Alt+Escape".into()),
                 prefer_background: cu.prefer_background.unwrap_or(true),
             },

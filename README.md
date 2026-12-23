@@ -138,6 +138,23 @@ Check the [Doctor results](docs/vllm-setup.md#doctor) against your [model’s la
 | Use different models for coding and review | Set [model roles](docs/config.md#roles) and adjust [thinking levels](docs/config.md#thinking-modes). |
 | Connect other tools | Add an [MCP server](docs/config.md#mcp_serversname), install a [plugin](docs/plugins.md) or enable [computer use](docs/config.md#computer_use). |
 | Schedule a morning briefing | Set up a routine in [Assistant](docs/assistant.md) and review its activity. |
+| Get help in an open app | Open [Odive](#odive) from the sidebar or press **Ctrl+Shift+Space**. |
+
+### Odive
+
+Odive stays above your apps while you work. Open it from the sidebar or tray and enable [computer use](docs/config.md#computer_use) when you're ready. The setting applies across Odex.
+
+New Odive tasks start in **Act** with **Full access**. Odive can focus windows, click and type without approval prompts. To restore prompts, turn off **Settings → Computer use → Full access for Odive**. Coding chats keep their own permissions.
+
+Click the model name beside the microphone or press **Ctrl+Shift+M** to choose the model that controls your apps. Odive remembers your choice for typed and spoken requests. Choose **Use Odex default** to follow the main model again. Coding chats keep their own model settings.
+
+Choose **Guide** for view-only help. Try asking “Where can I turn on line numbers in this editor?” Odive can inspect a window and mark a control on a screenshot. On Windows, a ring also appears over the control when it’s visible.
+
+On Windows, select **Live voice** to see captions while you speak. After a short pause, Odive sends the phrase to your model and keeps listening for corrections while it works. **Mute** ends listening. To review your words before sending, use the microphone button for [offline dictation](docs/config.md#windows-dictation). Nemotron 3.5 recognizes speech locally, detects the language automatically and uses a compatible GPU when available.
+
+The camera attaches a single window snapshot and its accessible text. Window titles, screenshots and text can reach your configured model and be saved in chat history.
+
+Send a correction while Odive is working to change direction. **Stop** or closing the panel interrupts the task. Minimize the panel to let it continue. Press **Ctrl+Alt+Esc** to stop computer use across Odex.
 
 ### Persistent goals
 

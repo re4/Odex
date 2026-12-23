@@ -229,6 +229,8 @@ pub enum ThreadKind {
     #[default]
     Normal,
     QuickChat,
+    /// A desktop assistance session in the floating Odive window.
+    Odive,
     Side,
     Subagent,
     Automation,

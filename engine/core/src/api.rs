@@ -130,7 +130,16 @@ pub async fn thread_fork(engine: &Engine, p: ThreadForkParams) -> EResult<Thread
         name: Some(format!("{} (fork)", st.name.clone().unwrap_or_else(|| "Thread".into()))),
         model: st.model.clone(),
         effort: st.effort,
-        permission_mode: Some(st.permission_mode),
+        // Odive's desktop-only permission must not grant shell or file access
+        // when a conversation is forked into a general-purpose chat.
+        permission_mode: if st.kind == ThreadKind::Odive
+            && kind != ThreadKind::Odive
+            && st.permission_mode == PermissionMode::FullAccess
+        {
+            None
+        } else {
+            Some(st.permission_mode)
+        },
         run_mode: p.run_mode.or(Some(RunMode::Local)),
         parent_thread_id: Some(st.id.clone()),
         // a fork keeps the source thread's explicit environment (as in effect now: it may be gone)
@@ -2677,6 +2686,7 @@ pub fn usage_stats(engine: &Engine, p: UsageStatsParams) -> EResult<UsageStats> 
 pub fn computer_status(engine: &Engine) -> ComputerUseStatus {
     let s = engine.user_settings();
     let mut st = odex_computer_use::status(s.computer_use.enabled, &s.computer_use.allowed_apps);
+    st.odive_full_access = s.computer_use.odive_full_access;
     st.killed = engine.kill_switch.load(std::sync::atomic::Ordering::SeqCst);
     st
 }

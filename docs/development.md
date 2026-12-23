@@ -100,6 +100,10 @@ npm run test:e2e
 
 For Swarm and goal tests, run `npm run test:e2e -- swarm.spec.ts long-work.spec.ts` in `desktop/`. The optional real-model suite in `engine/core/tests/real_vllm.rs` requires `ODEX_E2E_BASE_URL`. The Notepad harness requires an interactive Windows desktop.
 
+On Windows, `npm run test:e2e -- dictation.spec.ts` tests silence, draft editing, live voice, steering and mute with simulated audio. Set `ODEX_SPEECH_TEST_WAV` to a local copy of the [JFK test recording](https://github.com/NVIDIA/NeMo-Speech.cpp/blob/v0.3.1/test_files/asr/wav/test/jfk.wav) to exercise streaming and measure latency. The tests use a virtual audio stream and a local mock chat endpoint.
+
+Set `ODEX_SPEECH_SAMPLES` to a fixture directory for additional speech tests. Supply mono 16 kHz signed 16-bit PCM WAVs. The greeting test plays `clips/David-Hello Odex.wav`, `clips/David-Hi.wav`, `clips/David-Bye.wav` and `clips/David-Hello Rex.wav` through the WebView. The multilingual test uses the first training recording from each [MINDS-14](https://huggingface.co/datasets/PolyAI/minds14) subset in `langs/{fr-FR,es-ES,de-DE,zh-CN,ko-KR}.wav`. It checks automatic and explicit recognition and verifies the CPU-only setting.
+
 ## Computer use
 
 Windows uses the built-in backend. For the experimental macOS and Linux X11 adapters, install PyWinCtl, PyAutoGUI, Pyperclip, MSS and Pillow 12.1 or newer in a trusted Python 3 environment. Set `ODEX_DESKTOP_PYTHON` to the absolute interpreter path if needed. Python runs in isolated mode, so use a virtual environment or system packages.
@@ -118,6 +122,8 @@ Run the command for your platform in `desktop/` after `npm ci`. Each command bui
 | Windows | `npm run dist:win` | `nsis/` |
 | macOS | `npm run dist:mac` | `dmg/` and `macos/` |
 | Linux | `npm run dist:linux` | `appimage/` and `deb/` |
+
+Windows Tauri builds run [prepare-speech.mjs](../desktop/scripts/prepare-speech.mjs) before starting the UI. The first build downloads the pinned x64 Vulkan and CPU archives of [NeMo-Speech.cpp v0.3.1](https://github.com/NVIDIA/NeMo-Speech.cpp/releases/tag/v0.3.1) and NVIDIA’s multilingual [Nemotron 3.5 ASR Streaming Q8_0](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) model (about 773 MB combined). The script checks SHA-256 hashes, caches downloads in `desktop/out/nemo/` and compiles [the private speech worker](../desktop/scripts/speech-worker.cpp) using the Visual Studio x64 C++ build tools. Both runtimes use a single copy of the weights. The installer places them and their licenses under `speech/` beside `odex.exe`. Keep this folder with the executable when testing an unpacked build.
 
 Pushing a `v*` tag triggers [CI installer builds](../.github/workflows/ci.yml) and creates a draft GitHub release if the tag has no release yet.
 

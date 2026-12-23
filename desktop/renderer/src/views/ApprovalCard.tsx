@@ -5,7 +5,7 @@ import { useApp, type ServerRequest } from '@/store/app'
 import { MiniDiff } from '@/views/items'
 import '@/styles/approval-extra.css'
 
-function describe(p: ApprovalRequestParams): { title: string; detail: React.ReactNode } {
+function describe(p: ApprovalRequestParams, odiveRead: boolean): { title: string; detail: React.ReactNode } {
   const a = p.approval
   switch (a.kind) {
     case 'exec': {
@@ -68,18 +68,22 @@ function describe(p: ApprovalRequestParams): { title: string; detail: React.Reac
           </>
         ),
       }
-    case 'computerUse':
+    case 'computerUse': {
+      const args = <pre className="selectable xs" style={{ margin: '4px 0', padding: 8, background: 'var(--code-bg)', borderRadius: 6 }}>
+        {JSON.stringify(a.arguments, null, 2)}
+      </pre>
       return {
-        title: `Control ${a.app}: ${a.action}?`,
+        title: odiveRead
+          ? a.action === 'screenshot' ? `Let Odive capture this ${a.app} window?` : `Let Odive read the controls in ${a.app}?`
+          : `Control ${a.app}: ${a.action}?`,
         detail: (
           <>
-            <pre className="selectable xs" style={{ margin: '4px 0', padding: 8, background: 'var(--code-bg)', borderRadius: 6 }}>
-              {JSON.stringify(a.arguments, null, 2)}
-            </pre>
+            {odiveRead ? <details className="xs muted"><summary>View request details</summary>{args}</details> : args}
             {a.screenshot && <img src={a.screenshot} alt="window" style={{ maxWidth: '100%', maxHeight: 200, borderRadius: 6, border: '1px solid var(--border)' }} />}
           </>
         ),
       }
+    }
     case 'browser':
       return { title: `Let the agent use ${a.site}?`, detail: <div className="small">Action: {a.action}</div> }
     case 'download':
@@ -91,21 +95,25 @@ function describe(p: ApprovalRequestParams): { title: string; detail: React.Reac
 
 export function ApprovalCard({ req }: { req: ServerRequest }) {
   const p = req.params as ApprovalRequestParams
+  const odive = useApp((s) => s.threads[p.threadId]?.thread.kind === 'odive')
+  const odiveRead = odive && p.approval.kind === 'computerUse' && ['screenshot', 'ui_tree'].includes(p.approval.action)
   const resolve = useApp((s) => s.resolveServerRequest)
   const [feedback, setFeedback] = useState('')
   const [showFeedback, setShowFeedback] = useState(false)
   const [command, setCommand] = useState(p.approval.kind === 'exec' ? p.approval.command : '')
   const ref = useRef<HTMLDivElement>(null)
   const [confirmAlways, setConfirmAlways] = useState(false)
-  const { title, detail } = describe(p)
+  const { title, detail } = describe(p, odiveRead)
   const decide = (decision: ApprovalDecision) => void resolve(req.id, { decision })
   // "Always allow <prefix>": approve and persist an allow rule (~/.odex/rules/default.toml)
   const alwaysPrefix = p.approval.kind === 'exec' && p.approval.prefix.length > 0 ? p.approval.prefix.join(' ') : null
   const approveAlways = () => void resolve(req.id, { decision: { type: 'approveForSession' }, persist: true })
 
   useEffect(() => {
+    // A request may arrive while someone is typing a correction in Odive.
+    if (odive && document.activeElement instanceof HTMLTextAreaElement) return
     ref.current?.focus()
-  }, [])
+  }, [odive])
 
   const sessionLabel =
     p.approval.kind === 'exec'
@@ -113,7 +121,7 @@ export function ApprovalCard({ req }: { req: ServerRequest }) {
       : p.approval.kind === 'mcp'
         ? "Don't ask again for this tool"
         : p.approval.kind === 'computerUse'
-          ? `Always allow ${p.approval.app} this session`
+          ? odiveRead ? `Allow viewing ${p.approval.app} this session` : `Always allow ${p.approval.app} this session`
           : p.approval.kind === 'browser'
             ? `Allow ${p.approval.site} this session`
             : 'Approve for this session'

@@ -1,0 +1,9 @@
+NVIDIA Nemotron 3.5 ASR Streaming 0.6B
+Original model and Q8_0 quantization provided by NVIDIA
+https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b/tree/ea30d66debe3740a08b573244286791d423d6b3e
+Distributed under OpenMDW-1.1 (see OpenMDW-1.1.txt).
+https://openmdw.ai/license/1-1/
+
+NVIDIA NeMo-Speech.cpp v0.3.1
+https://github.com/NVIDIA/NeMo-Speech.cpp/releases/tag/v0.3.1
+The runtime's license, notices and third-party licenses are in licenses/.

@@ -199,10 +199,11 @@ const defaultUi: UiState = {
   sidePanelSwap: false,
 }
 
-/** The Quick Chat window (`?quickchat=1`) never writes UI state to the shared localStorage either. */
-const IS_QUICKCHAT = (() => {
+/** Floating windows never write their UI state to the main window's storage. */
+const IS_FLOATING = (() => {
   try {
-    return new URLSearchParams(location.search).has('quickchat')
+    const params = new URLSearchParams(location.search)
+    return params.has('quickchat') || params.has('odive')
   } catch {
     return false
   }
@@ -336,7 +337,7 @@ export const useApp = create<AppState>((set, get) => ({
       if (ui.newThreadRunMode !== prev.newThreadRunMode) get().patchHome({ branch: null })
       set({ ui })
     }
-    if (IS_POPOUT || IS_QUICKCHAT || ui.popout) return
+    if (IS_POPOUT || IS_FLOATING || ui.popout) return
     try {
       const { view: _v, paletteOpen: _p, contextViewOpen: _c, onboardingOpen: _o, popout: _w, swarmSetup: _swarm, ...persist } = ui
       localStorage.setItem('odex.ui', JSON.stringify(persist))

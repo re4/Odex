@@ -271,11 +271,17 @@ impl Engine {
             .or_else(|| project.as_ref().map(|pr| pr.primary_folder().to_string()))
             .or(assistant_home)
             .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).to_string_lossy().to_string());
-        let settings = self.settings_for(Some(Path::new(&cwd)));
+        let settings =
+            if kind == ThreadKind::Odive { self.user_settings() } else { self.settings_for(Some(Path::new(&cwd))) };
         let id = new_id("th");
         let now = now_ms();
         // risky steps of the assistant ask first, whatever the default for coding threads is
-        let default_mode = if kind == ThreadKind::Assistant { PermissionMode::Auto } else { settings.permission_mode };
+        let default_mode = match kind {
+            ThreadKind::Assistant => PermissionMode::Auto,
+            ThreadKind::Odive if settings.computer_use.odive_full_access => PermissionMode::FullAccess,
+            ThreadKind::Odive => PermissionMode::ReadOnly,
+            _ => settings.permission_mode,
+        };
         let thread = Thread {
             id: id.clone(),
             name: p.name.clone(),
@@ -297,7 +303,7 @@ impl Engine {
             preview: String::new(),
             parent_thread_id: p.parent_thread_id.clone(),
             goal: None,
-            memories_enabled: settings.memories_enabled,
+            memories_enabled: kind != ThreadKind::Odive && settings.memories_enabled,
             ephemeral: p.ephemeral.unwrap_or(matches!(kind, ThreadKind::Side)),
             diff_stats: None,
             usage: TokenUsage::default(),
@@ -382,6 +388,9 @@ impl Engine {
     }
 
     pub fn thread_settings(&self, t: &Thread) -> Settings {
+        if t.kind == ThreadKind::Odive {
+            return self.user_settings();
+        }
         let root = self.thread_root(t);
         self.settings_for(Some(&root))
     }
@@ -426,6 +435,16 @@ impl Engine {
 
     /// Main model for a thread (thread override → role → first discovered).
     pub fn main_model(&self, t: &Thread) -> EResult<ModelHandle> {
+        // A removed Odive endpoint must not silently route desktop actions
+        // and window contents to a different provider.
+        if let Some(key) = t.model.as_deref().filter(|_| t.kind == ThreadKind::Odive) {
+            return self.registry.resolve(key).ok_or_else(|| {
+                EngineError::new(
+                    jsonrpc::error_codes::MODEL_UNAVAILABLE,
+                    format!("The selected Odive model {key} is unavailable. Choose another model in Odive."),
+                )
+            });
+        }
         self.registry.resolve_role(ModelRole::Main, t.model.as_deref()).ok_or_else(|| {
             // An endpoint that serves only models taken off the list is not a missing endpoint:
             // say which models, and where they are restored.
@@ -461,6 +480,9 @@ impl Engine {
     // -------------------------------------------------------------- prompt
 
     pub fn system_parts(&self, t: &Thread, s: &Settings, mode: TurnMode) -> SystemParts {
+        if t.kind == ThreadKind::Odive {
+            return crate::odive::prompt(t, s, mode);
+        }
         let root = self.thread_root(t);
         let cwd = PathBuf::from(&t.cwd);
         let window = self.main_model(t).map(|h| h.context_window).unwrap_or(32768);

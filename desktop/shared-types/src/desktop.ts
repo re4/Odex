@@ -33,6 +33,11 @@ export interface DesktopSettings {
   fgColor: string
   /** OS-wide hotkey that opens the Quick Chat window ('' = off). */
   quickChatHotkey: string
+  odiveHotkey: string
+  /** Model for new Odive tasks. An empty key follows the Odex default. */
+  odiveModel: string
+  speechLanguage: string
+  speechGpu: boolean
   /** Keep the Quick Chat window above other windows. */
   quickChatOnTop: boolean
   /** Open local dev-server URLs printed by agent processes and project actions in the browser panel. */

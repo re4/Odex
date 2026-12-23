@@ -345,6 +345,8 @@ pub struct Appshot {
 pub struct ComputerUseStatus {
     pub supported: bool,
     pub enabled: bool,
+    #[serde(default)]
+    pub odive_full_access: bool,
     pub platform: String,
     pub allowed_apps: Vec<String>,
     pub active_thread_id: Option<String>,

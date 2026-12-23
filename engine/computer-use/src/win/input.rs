@@ -335,7 +335,7 @@ fn send_keys_paced(events: &[INPUT], target: HWND) -> Result<()> {
     Ok(())
 }
 
-pub fn keyboard_type(text: &str) -> Result<()> {
+pub fn keyboard_type(text: &str, check: impl Fn() -> Result<()>) -> Result<()> {
     init_dpi_awareness();
     security::security_check()?;
     refuse_if_password_focus()?;
@@ -344,6 +344,7 @@ pub fn keyboard_type(text: &str) -> Result<()> {
     settle(target);
     let mut buf = [0u16; 2];
     for c in normalized.chars() {
+        check()?;
         match c {
             // Enter/Tab can move focus (e.g. into the password field of a login form): check again afterwards.
             '\n' | '\t' => {
@@ -472,7 +473,7 @@ fn combo_events(combo: &KeyCombo) -> Result<Vec<INPUT>> {
     Ok(events)
 }
 
-pub fn keyboard_keys(combos: &[KeyCombo]) -> Result<()> {
+pub fn keyboard_keys(combos: &[KeyCombo], check: impl Fn() -> Result<()>) -> Result<()> {
     init_dpi_awareness();
     security::security_check()?;
     let all: Vec<Vec<INPUT>> = combos.iter().map(combo_events).collect::<Result<_>>()?;
@@ -482,6 +483,7 @@ pub fn keyboard_keys(combos: &[KeyCombo]) -> Result<()> {
         if i > 0 {
             settle(target);
         }
+        check()?;
         // Earlier combos may have moved focus, so check before every text-entering combo.
         if combo.enters_text() {
             refuse_if_password_focus()?;

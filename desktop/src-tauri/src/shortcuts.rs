@@ -1,4 +1,4 @@
-//! OS-wide hotkeys: the kill switch, appshots and Quick Chat.
+//! OS-wide hotkeys: the kill switch, appshots, Quick Chat and Odive.
 
 use std::sync::Arc;
 
@@ -67,4 +67,5 @@ pub fn register(d: &Arc<Desktop>) {
         });
     });
     bind(d, &d.settings.str("quickChatHotkey"), |d| windows::open_quick_chat(&d));
+    bind(d, &d.settings.str("odiveHotkey"), |d| windows::launch_odive(&d));
 }

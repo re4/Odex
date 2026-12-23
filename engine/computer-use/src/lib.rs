@@ -304,6 +304,15 @@ pub fn screenshot(target: CaptureTarget, max_edge_px: u32) -> Result<Screenshot>
     platform::screenshot(target, max_edge_px)
 }
 
+/// Capture one application without falling back to a screen region that could include other windows.
+pub fn window_screenshot(hwnd: isize, max_edge_px: u32) -> Result<Screenshot> {
+    kill_switch::check()?;
+    #[cfg(windows)]
+    return platform::window_screenshot(hwnd, max_edge_px);
+    #[cfg(not(windows))]
+    platform::screenshot(CaptureTarget::Window(hwnd), max_edge_px)
+}
+
 /// UI Automation tree of a window. `filter` keeps nodes whose name/role/automation id/class contains it
 /// (case-insensitive) plus their ancestors. The text rendering is capped at `max_chars`.
 pub fn ui_tree(hwnd: isize, max_depth: u32, filter: Option<&str>, max_chars: usize) -> Result<UiTree> {
@@ -343,15 +352,34 @@ pub fn post_click(hwnd: isize, x: i32, y: i32, button: MouseButton, double: bool
 /// and IMEs don't matter), Enter/Tab as real keys. Refused for password fields, also when Enter/Tab moves focus
 /// into one part-way. Roughly 15 ms per character; prefer `ui_action(SetValue)` or the clipboard for long text.
 pub fn keyboard_type(text: &str) -> Result<()> {
+    keyboard_type_checked(text, || Ok(()))
+}
+
+/// Check the caller's cancellation and focus requirements before typing. Windows also
+/// rechecks between characters, keeping key-down and key-up together on cancellation.
+pub fn keyboard_type_checked(text: &str, check: impl Fn() -> Result<()>) -> Result<()> {
     kill_switch::check()?;
+    check()?;
+    #[cfg(windows)]
+    return platform::keyboard_type(text, check);
+    #[cfg(not(windows))]
     platform::keyboard_type(text)
 }
 
 /// Press key combos like `ctrl+s`, `alt+f4`, `enter`, `win+r`; several may be separated by spaces
 /// (`ctrl+a ctrl+c`). Printable keys and paste shortcuts are refused while a password field has focus.
 pub fn keyboard_keys(combo: &str) -> Result<()> {
+    keyboard_keys_checked(combo, || Ok(()))
+}
+
+/// Like [`keyboard_type_checked`], with the Windows checks between whole key combinations.
+pub fn keyboard_keys_checked(combo: &str, check: impl Fn() -> Result<()>) -> Result<()> {
     kill_switch::check()?;
+    check()?;
     let combos = parse_key_combos(combo)?;
+    #[cfg(windows)]
+    return platform::keyboard_keys(&combos, check);
+    #[cfg(not(windows))]
     platform::keyboard_keys(&combos)
 }
 
@@ -413,7 +441,7 @@ pub fn appshot(hwnd: Option<isize>, include_ui_tree: bool, max_edge_px: u32) -> 
             fg.handle.parse::<isize>().map_err(|_| Error::Other("bad window handle".into()))?
         }
     };
-    let shot = screenshot(CaptureTarget::Window(hwnd), max_edge_px)?;
+    let shot = window_screenshot(hwnd, max_edge_px)?;
     let window = match shot.window.clone() {
         Some(w) => w,
         None => window_info(hwnd, &[])?,
@@ -461,6 +489,7 @@ pub fn status(enabled: bool, allowed_apps: &[String]) -> ComputerUseStatus {
     ComputerUseStatus {
         supported,
         enabled,
+        odive_full_access: false, // The engine supplies the user-level Odive preference.
         platform: std::env::consts::OS.to_string(),
         allowed_apps: allowed_apps.to_vec(),
         active_thread_id: None,

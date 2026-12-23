@@ -38,6 +38,13 @@ pub struct TurnOpts {
 
 pub async fn start_turn(engine: &Engine, p: TurnStartParams) -> EResult<TurnStartResponse> {
     let rt = engine.thread(&p.thread_id)?;
+    let odive = rt.thread().kind == ThreadKind::Odive;
+    if odive
+        && (!engine.user_settings().computer_use.enabled
+            || engine.kill_switch.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        return Err(EngineError::new(jsonrpc::error_codes::INVALID_PARAMS, "Computer use is off or stopped."));
+    }
     if p.input.is_empty() {
         return Err(EngineError::new(jsonrpc::error_codes::INVALID_PARAMS, "input is empty"));
     }
@@ -59,6 +66,13 @@ pub async fn start_turn(engine: &Engine, p: TurnStartParams) -> EResult<TurnStar
             if p.if_busy.as_deref() == Some("steer") {
                 match running.as_ref().map(|r| r.steer.send(input)) {
                     Some(Ok(())) => return Ok(TurnStartResponse { turn: None, queued: false, steered: true }),
+                    // A desktop correction must never run as a separate queued task after Stop.
+                    Some(Err(_)) if odive => {
+                        return Err(EngineError::new(
+                            jsonrpc::error_codes::THREAD_BUSY,
+                            "Odive is finishing. Send again when it is ready.",
+                        ))
+                    }
                     // the turn is past taking steering messages: queue instead
                     Some(Err(unsent)) => input = unsent.0,
                     None => unreachable!("joining means a turn holds the thread"),
@@ -394,7 +408,13 @@ pub fn inputs_text(inputs: &[UserInput]) -> String {
 }
 
 /// Build the model-facing user message from inputs.
-pub async fn build_user_message(engine: &Engine, t: &Thread, inputs: &[UserInput], vision: bool) -> ChatMessage {
+pub async fn build_user_message(
+    engine: &Engine,
+    t: &Thread,
+    inputs: &[UserInput],
+    vision: bool,
+    cancel: &CancellationToken,
+) -> ChatMessage {
     let cwd = PathBuf::from(&t.cwd);
     let mut parts: Vec<ContentPart> = Vec::new();
     let mut text = String::new();
@@ -518,7 +538,7 @@ pub async fn build_user_message(engine: &Engine, t: &Thread, inputs: &[UserInput
     if !images.is_empty() && !vision {
         // main model can't see images: describe them with the vision role
         for (label, url) in images.drain(..) {
-            let desc = describe_image(engine, t, &url, "Describe this image in detail for a coding agent that cannot see it. Transcribe any visible text, UI labels, errors and layout.").await;
+            let desc = describe_image(engine, t, &url, "Describe this image in detail for an agent that cannot see it. Transcribe any visible text, UI labels, errors and layout.", cancel).await;
             push_text(&mut text, &format!("[Image: {label}]\n{desc}"));
         }
     }
@@ -544,7 +564,13 @@ fn is_image(p: &Path) -> bool {
 }
 
 /// Ask the vision role to describe an image (used when `main` can't see).
-pub async fn describe_image(engine: &Engine, t: &Thread, url: &str, prompt: &str) -> String {
+pub async fn describe_image(
+    engine: &Engine,
+    t: &Thread,
+    url: &str,
+    prompt: &str,
+    cancel: &CancellationToken,
+) -> String {
     let Some(h) = engine.role_model(ModelRole::Vision, Some(t)).filter(|h| h.model.capabilities.vision) else {
         return "(no vision-capable model is configured, so the image could not be described; assign one to the `vision` role)".into();
     };
@@ -561,7 +587,7 @@ pub async fn describe_image(engine: &Engine, t: &Thread, url: &str, prompt: &str
         effort: Some(ReasoningEffort::None),
         ..Default::default()
     };
-    match h.client.chat(&h.model, &req, &CancellationToken::new()).await {
+    match h.client.chat(&h.model, &req, cancel).await {
         Ok(r) => r.content,
         Err(e) => format!("(image description failed: {e})"),
     }
@@ -738,10 +764,11 @@ async fn run_turn(
     let turn_index = rt.next_turn_index();
     let mut final_text = String::new();
     let t0 = turn_thread(&rt, &opts);
+    let odive = t0.kind == ThreadKind::Odive;
 
     // Undo snapshot before anything changes.
     let settings = engine.thread_settings(&t0);
-    if settings.undo_snapshots {
+    if settings.undo_snapshots && !odive {
         crate::workspace::snapshot_turn(&t0.cwd, &rt.id, &turn.id).await;
     }
 
@@ -754,7 +781,7 @@ async fn run_turn(
         main = engine.main_model(&t0);
     }
     let vision = main.as_ref().map(|h| h.model.capabilities.vision).unwrap_or(false);
-    let mut user_msg = build_user_message(engine, &t0, &input, vision).await;
+    let mut user_msg = build_user_message(engine, &t0, &input, vision, &cancel).await;
     // what the editor shows, for a message the user typed (`/ide-context`)
     if t0.ide_context && !opts.synthetic && mode != TurnMode::Review {
         if let Some(ctx) = crate::ide_context::for_thread(engine, &t0) {
@@ -872,6 +899,7 @@ async fn run_turn(
     let mut steps = 0u32;
     // Keep the prompt prefix stable while commands update the project cache.
     let mut tool_summary = None;
+    let mut redirected = None;
 
     'outer: loop {
         if cancel.is_cancelled() {
@@ -879,10 +907,10 @@ async fn run_turn(
             break;
         }
         // steering messages
-        while let Ok(inp) = steer_rx.try_recv() {
+        while let Some(inp) = redirected.take().or_else(|| steer_rx.try_recv().ok()) {
             let t = turn_thread(&rt, &opts);
             let vision = engine.main_model(&t).map(|h| h.model.capabilities.vision).unwrap_or(false);
-            let msg = build_user_message(engine, &t, &inp, vision).await;
+            let msg = build_user_message(engine, &t, &inp, vision, &cancel).await;
             let loaded = crate::extensions::activate_mcp_for_input(engine, &rt, &t, &inputs_text(&inp), &inp);
             emit_item(engine, &rt, &turn.id, ThreadItem::UserMessage { id: new_id("item"), content: inp, steer: true });
             announce_mcp(engine, &rt, &turn.id, loaded);
@@ -1003,12 +1031,22 @@ async fn run_turn(
             agent: None,
             reasoning: None,
         };
+        let step_cancel = if odive { cancel.child_token() } else { cancel.clone() };
         let res = {
             let mut sink = |ev: ChatEvent| ui.on(&ev);
-            handle.client.stream_chat(&handle.model, &req, &cancel, &mut sink).await
+            let stream = handle.client.stream_chat(&handle.model, &req, &step_cancel, &mut sink);
+            if odive {
+                crate::odive::interruptible(stream, &step_cancel, &mut steer_rx, &mut redirected).await
+            } else {
+                stream.await
+            }
         };
         if rt.thread().status == ThreadStatus::Reconnecting {
             engine.set_status(&rt, ThreadStatus::Running);
+        }
+        if redirected.is_some() {
+            ui.discard();
+            continue;
         }
         let resp = match res {
             Ok(r) => r,
@@ -1193,6 +1231,15 @@ async fn run_turn(
                 push_nudge(engine, &rt, &turn.id, turn_index, &messages).await;
                 continue;
             }
+            if odive {
+                // Close the receiver while holding the same lock as senders, so an
+                // acknowledged correction cannot disappear behind a final text reply.
+                let _running = rt.running.lock().unwrap();
+                if !steer_rx.is_empty() {
+                    continue;
+                }
+                steer_rx.close();
+            }
             final_text = content;
             break;
         }
@@ -1242,29 +1289,39 @@ async fn run_turn(
             swarm: opts.swarm.clone(),
             turn_id: turn.id.clone(),
             turn_index,
-            cancel: cancel.clone(),
+            cancel: step_cancel,
             model: handle.clone(),
             mode,
             settings: Arc::new(s.clone()),
             tools: tools.clone(),
         };
         for call in &resp.tool_calls {
-            if cancel.is_cancelled() {
+            let changed = odive && (redirected.is_some() || !steer_rx.is_empty());
+            if cancel.is_cancelled() || changed {
                 record_tool_result(
                     engine,
                     &rt,
                     &turn.id,
                     turn_index,
                     call,
-                    "Not executed: the user interrupted the turn.",
+                    if changed {
+                        "Skipped because the user changed instructions."
+                    } else {
+                        "Not executed: the user interrupted the turn."
+                    },
                     None,
                     &s,
                 )
                 .await;
                 continue;
             }
-            let outcome = toolexec::run_tool(engine, &rt, &tctx, call).await;
-            let abort = outcome.abort_turn;
+            let tool = toolexec::run_tool(engine, &rt, &tctx, call);
+            let outcome = if odive {
+                crate::odive::interruptible(tool, &tctx.cancel, &mut steer_rx, &mut redirected).await
+            } else {
+                tool.await
+            };
+            let abort = outcome.abort_turn && redirected.is_none();
             let nudge = outcome.nudge.clone();
             {
                 let mut ctx = rt.ctx.lock().await;
@@ -1404,6 +1461,9 @@ async fn after_turn(
     goal: Option<Goal>,
 ) {
     let turn = f.turn.clone();
+    if rt.thread().kind == ThreadKind::Odive {
+        engine.ext.forget_screenshot(&rt.id);
+    }
     // The turn is over but keeps the thread, marked as finishing, until `hand_over` below has
     // decided what follows. Letting go first would let a message that arrives during the work
     // here start a turn of its own, which the queued message or continuation would then run
@@ -1445,9 +1505,11 @@ async fn after_turn(
     engine.emit_context(&rt).await;
 
     // diff stats for the review pane
-    if let Some(stats) = crate::workspace::diff_stats(&thread.cwd).await {
-        engine.update_thread(&rt, |t| t.diff_stats = Some(stats));
-        engine.emitter().diff_updated(&rt.id, Some(&turn.id), stats);
+    if thread.kind != ThreadKind::Odive {
+        if let Some(stats) = crate::workspace::diff_stats(&thread.cwd).await {
+            engine.update_thread(&rt, |t| t.diff_stats = Some(stats));
+            engine.emitter().diff_updated(&rt.id, Some(&turn.id), stats);
+        }
     }
     engine.subagents.finished(&rt.id, &f.final_text, turn.status);
     if let Some(member) = swarm {
@@ -1496,7 +1558,7 @@ async fn after_turn(
             return;
         }
     }
-    if completed && f.mode == TurnMode::Default && thread.kind != ThreadKind::Subagent {
+    if completed && f.mode == TurnMode::Default && !matches!(thread.kind, ThreadKind::Subagent | ThreadKind::Odive) {
         let s = engine.thread_settings(&thread);
         if s.follow_up_suggestions {
             crate::followups::spawn_followups(engine.clone(), rt.clone(), f.final_text.clone());

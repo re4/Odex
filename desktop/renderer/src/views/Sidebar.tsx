@@ -10,6 +10,7 @@ import {
   GitBranch,
   SquarePen,
   MoreHorizontal,
+  MousePointer2,
   Pin,
   Plus,
   Search,
@@ -23,6 +24,7 @@ import * as A from '@/lib/actions'
 import { call, toast } from '@/lib/rpc'
 import { Menu, MenuItem, ProjectFolder, relativeTime } from '@/components/ui'
 import { displayKeys } from '@/lib/shortcuts'
+import { isRemote } from '@/lib/remote'
 import { ProjectEditor } from '@/views/ProjectEditor'
 import { canMoveToWorktree, openMoveToWorktree } from '@/views/MoveToWorktree'
 import { PrBadge } from '@/panels/PrBadge'
@@ -309,6 +311,7 @@ export function Sidebar({ width }: { width: number }) {
   const selectThread = useApp((s) => s.selectThread)
   const automationUnread = useApp((s) => s.automationUnread)
   const newThreadKeys = displayKeys(useApp((s) => s.settings?.shortcuts?.newThread) ?? 'Mod+N')
+  const odiveKeys = useApp((s) => s.settings?.odiveHotkey)?.replace('Control+', 'Ctrl+')
   const selectedKind = useApp((s) => (s.selectedThreadId ? s.threads[s.selectedThreadId]?.thread.kind : undefined))
 
   const { pinned, byProject, loose, unreadCount, assistantCount } = useMemo(() => {
@@ -402,6 +405,12 @@ export function Sidebar({ width }: { width: number }) {
         )}
       </div>
       <div className="sidebar-footer">
+        {!isRemote && (
+          <button className="nav-item" onClick={() => void A.openOdive()} title="Open Odive to get help in desktop apps">
+            <MousePointer2 size={17} /> Odive
+            {odiveKeys && <span className="nav-shortcut ellipsis" aria-hidden="true">{odiveKeys}</span>}
+          </button>
+        )}
         <EndpointStatus />
         <div className="row">
           <button className={`nav-item grow ${ui.view === 'settings' ? 'active' : ''}`} onClick={() => A.openSettings('general')} title="Settings (Ctrl+,)">

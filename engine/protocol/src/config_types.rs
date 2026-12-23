@@ -422,6 +422,9 @@ pub struct ComputerUseToml {
     /// Prefer background (non-intrusive) automation; default true.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefer_background: Option<bool>,
+    // Start new Odive tasks in Act with full desktop access.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub odive_full_access: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]

@@ -19,6 +19,7 @@ import { AutomationsView } from '@/views/AutomationsView'
 import { AssistantView } from '@/views/AssistantView'
 import { SearchView } from '@/views/SearchView'
 import { QuickChat } from '@/views/QuickChat'
+import { Odive } from '@/views/Odive'
 import { AskOdex } from '@/components/AskOdex'
 import { ImageLightbox } from '@/components/ImageLightbox'
 import { DoctorHost } from '@/views/DoctorModal'
@@ -54,6 +55,7 @@ function applyTheme(): void {
 
 /** The Quick Chat window (`?quickchat=1`): thread view + composer for one projectless chat. */
 const QUICK_CHAT = new URLSearchParams(location.search).has('quickchat')
+const ODIVE = new URLSearchParams(location.search).has('odive')
 
 function PromptHost() {
   const [p, setP] = useState<{ title: string; initial: string; resolve: (v: string | null) => void } | null>(null)
@@ -219,10 +221,13 @@ export function App() {
       window.odex.onNativeTheme(() => applyTheme()),
       window.odex.onKillSwitch((on) => useApp.setState({ killSwitch: on })),
       window.odex.updates.onState((u) => useApp.setState({ update: u })),
-      window.odex.onDeepLink((url) => void handleDeepLink(url)),
+      window.odex.onDeepLink((url) => { if (!ODIVE) void handleDeepLink(url) }),
       window.odex.onCommand((c) => {
+        if (ODIVE) return
         if (c.command === 'newThread') void useApp.getState().selectThread(null)
         if (c.command === 'quickChat') void window.odex.win.quickChat()
+        if (c.command === 'computerUseSettings') A.openSettings('computer-use')
+        if (c.command === 'modelsSettings') A.openSettings('models')
         if (c.command === 'openThread' && c.threadId) void useApp.getState().selectThread(c.threadId)
         if (c.command === 'nextAttention') nextAttention()
       }),
@@ -345,9 +350,11 @@ export function App() {
     }),
     [setUi],
   )
-  useShortcuts(handlers)
+  // The floating assistant owns its own shortcuts and must never switch into a coding thread.
+  useShortcuts(ODIVE ? {} : handlers)
 
   if (!settings) return <div className="app" />
+  if (ODIVE) return <><Odive /><Toasts /></>
   if (QUICK_CHAT) {
     return (
       <QuickChat>

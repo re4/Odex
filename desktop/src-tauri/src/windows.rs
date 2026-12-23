@@ -1,4 +1,4 @@
-//! App windows: the main window, pop-outs and Quick Chat.
+//! App windows: the main window, pop-outs, Quick Chat and Odive.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -13,12 +13,15 @@ use crate::{engine, paths, settings, Desktop};
 
 pub const MAIN: &str = "main";
 pub const QUICK_CHAT: &str = "quickchat";
+pub const ODIVE: &str = "odive";
+const ODIVE_WIDTH: f64 = 510.0;
 const POPOUT_PREFIX: &str = "popout-";
 
 /// Windows that host the Odex UI (as opposed to in-app browser tabs).
 pub fn is_app_label(label: &str) -> bool {
     label == MAIN
         || label == QUICK_CHAT
+        || label == ODIVE
         || label.starts_with(POPOUT_PREFIX)
         || label.starts_with(crate::remote::LABEL_PREFIX)
 }
@@ -38,6 +41,8 @@ struct Bounds {
 #[derive(Default)]
 pub struct Wins {
     popouts: AtomicU32,
+    #[cfg(windows)]
+    marker: AtomicU32,
     /// The main window's last restored (not maximized) bounds, in logical pixels.
     normal: Mutex<Option<Bounds>>,
     /// Deep links that arrived before the main window could take them.
@@ -377,6 +382,124 @@ pub fn open_quick_chat(d: &Arc<Desktop>) {
     }
 }
 
+/// WebView2 creation has to run off the UI thread, including from tray and hotkey callbacks.
+pub fn launch_odive(d: &Arc<Desktop>) {
+    let d = d.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Err(e) = open_odive(&d) {
+            tracing::warn!("Could not open Odive: {e}");
+        }
+    });
+}
+
+pub fn open_odive(d: &Arc<Desktop>) -> tauri::Result<()> {
+    if let Some(w) = d.app.get_window(ODIVE) {
+        w.unminimize()?;
+        w.show()?;
+        w.set_focus()?;
+        d.hub.emit_to(ODIVE, "odex:command", &json!({"command": "focusOdive"}));
+        return Ok(());
+    }
+    let zoom = d.settings.zoom();
+    let mut b = builder(d, ODIVE, &[("odive", "1")])
+        .title("Odive")
+        .decorations(false)
+        .always_on_top(true)
+        .resizable(false)
+        .maximizable(false)
+        .inner_size(ODIVE_WIDTH * zoom, 148.0 * zoom);
+    let screen = d.app.cursor_position().ok().and_then(|p| d.app.monitor_from_point(p.x, p.y).ok().flatten());
+    if let Some(m) = screen.or_else(|| d.app.primary_monitor().ok().flatten()) {
+        let area = m.work_area();
+        let s = m.scale_factor();
+        b = b.position(
+            area.position.x as f64 / s + (area.size.width as f64 / s - ODIVE_WIDTH * zoom).max(0.) / 2.,
+            area.position.y as f64 / s + 18.,
+        );
+    }
+    let w = b.build()?;
+    finish(d, &w);
+    Ok(())
+}
+
+/// Match the native window to the compact bar or expanded transcript.
+pub fn size_odive(d: &Desktop, height: f64) {
+    if let Some(w) = d.app.get_window(ODIVE) {
+        let zoom = zoom_of(d, ODIVE);
+        let mut size = tauri::LogicalSize::new(ODIVE_WIDTH * zoom, height.clamp(90., 560.) * zoom);
+        if let Ok(Some(m)) = w.current_monitor() {
+            let area = m.work_area();
+            let scale = m.scale_factor();
+            size.width = size.width.min(area.size.width as f64 / scale);
+            size.height = size.height.min(area.size.height as f64 / scale - 24.);
+            // Keep the composer reachable when a reply expands a bar dragged near the bottom.
+            if let Ok(pos) = w.outer_position() {
+                let bottom = area.position.y + area.size.height as i32;
+                let y = pos.y.min(bottom - (size.height * scale).ceil() as i32).max(area.position.y);
+                if y != pos.y {
+                    let _ = w.set_position(tauri::PhysicalPosition::new(pos.x, y));
+                }
+            }
+        }
+        let _ = w.set_size(size);
+    }
+}
+
+/// This click-through ring has no host bridge or app capability. The screenshot
+/// in the transcript remains available on all platforms after the ring fades.
+#[cfg(windows)]
+pub fn point_odive(d: &Arc<Desktop>, x: i32, y: i32) -> tauri::Result<()> {
+    let generation = d.wins.marker.fetch_add(1, Ordering::SeqCst) + 1;
+    let w = match d.app.get_webview_window("odive-marker") {
+        Some(w) => w,
+        None => {
+            let mut b = WebviewWindowBuilder::new(&d.app, "odive-marker", WebviewUrl::App("odive-marker.html".into()))
+                .title("")
+                .decorations(false)
+                .transparent(true)
+                .shadow(false)
+                .always_on_top(true)
+                .skip_taskbar(true)
+                .resizable(false)
+                .focused(false)
+                .focusable(false)
+                .visible(false)
+                .inner_size(56., 56.)
+                .additional_browser_args(&browser_args());
+            if let Some(dir) = paths::user_data_override() {
+                b = b.data_directory(dir.join("webview"));
+            }
+            b.build()?
+        }
+    };
+    if d.app.get_window(ODIVE).is_none() {
+        return w.destroy();
+    }
+    w.set_ignore_cursor_events(true)?;
+    let scale = d.app.monitor_from_point(x.into(), y.into())?.map(|m| m.scale_factor()).unwrap_or(1.);
+    let half = (28. * scale).round() as i32;
+    w.set_position(tauri::PhysicalPosition::new(x - half, y - half))?;
+    if d.wins.marker.load(Ordering::SeqCst) == generation && !d.kill_switch.load(Ordering::SeqCst) {
+        w.show()?;
+    }
+    let d = d.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+        if d.wins.marker.load(Ordering::SeqCst) == generation {
+            let _ = w.hide();
+        }
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn clear_odive_point(d: &Desktop) {
+    d.wins.marker.fetch_add(1, Ordering::SeqCst);
+    if let Some(w) = d.app.get_window("odive-marker") {
+        let _ = w.hide();
+    }
+}
+
 /// Show (creating it if needed) and focus the main window.
 pub fn show_main(d: &Arc<Desktop>) -> Option<Window> {
     let w = match d.app.get_window(MAIN) {
@@ -482,6 +605,20 @@ pub fn on_window_event(d: &Arc<Desktop>, label: &str, event: &WindowEvent) {
             d.browser.window_closing(d, label);
         }
         WindowEvent::Destroyed => {
+            if label == ODIVE {
+                if let Some(scope) = d.browser.scope(label) {
+                    if let Some(id) = scope.strip_prefix("thread:") {
+                        d.engine.interrupt_odive(id);
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    clear_odive_point(d);
+                    if let Some(marker) = d.app.get_window("odive-marker") {
+                        let _ = marker.destroy();
+                    }
+                }
+            }
             d.wins.zoom.lock().unwrap().remove(label);
             d.hub.detach(label);
             d.remotes.close(label);
@@ -546,6 +683,8 @@ mod tests {
     fn knows_its_own_windows() {
         assert!(is_app_label("main") && is_app_label("quickchat") && is_app_label("popout-3"));
         assert!(is_app_label("remote-1"));
+        assert!(is_app_label(ODIVE));
+        assert!(!is_app_label("odive-marker"));
         assert!(!is_app_label("browser-b1"));
     }
 }

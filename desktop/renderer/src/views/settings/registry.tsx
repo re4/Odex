@@ -44,7 +44,7 @@ export const SETTINGS_PANELS: SettingsPanelDef[] = [
   { id: 'skills', label: 'Skills', group: 'Integrations', component: SkillsSettings, keywords: 'skill.md' },
   { id: 'plugins', label: 'Plugins', group: 'Integrations', component: PluginsSettings, keywords: 'extensions marketplace' },
   { id: 'hooks', label: 'Hooks', group: 'Integrations', component: HooksSettings, keywords: 'pretooluse posttooluse stop trust' },
-  { id: 'computer-use', label: 'Computer use', group: 'Integrations', component: ComputerUseSettings, keywords: 'desktop control apps kill switch appshot' },
+  { id: 'computer-use', label: 'Computer use', group: 'Integrations', component: ComputerUseSettings, keywords: 'desktop control apps kill switch appshot Odive hotkey voice spoken language dictation GPU Nemotron' },
   { id: 'browser', label: 'Browser', group: 'Integrations', component: BrowserSettings, keywords: 'web sites history cookies' },
   { id: 'git', label: 'Git', group: 'Advanced', component: GitSettings, keywords: 'branch prefix force push commit message pull request github token pr' },
   { id: 'code-review', label: 'Code review', group: 'Advanced', component: CodeReviewSettings, keywords: 'review instructions guidelines reviewer model detached pop out' },

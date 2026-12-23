@@ -75,6 +75,7 @@ fn on_menu(id: &str) {
         }
         "new-thread" => windows::command_main(&d, "newThread", None),
         "quick-chat" => windows::open_quick_chat(&d),
+        "odive" => windows::launch_odive(&d),
         "attention" => windows::command_main(&d, "nextAttention", None),
         "kill" => {
             tauri::async_runtime::spawn(async move { engine::toggle_kill_switch(&d, None).await });
@@ -131,6 +132,7 @@ pub fn refresh(d: &Arc<Desktop>) {
             .text("show", "Show Odex")
             .text("new-thread", "New thread")
             .text("quick-chat", "Quick chat")
+            .text("odive", "Open Odive")
             .separator()
             .item(&MenuItemBuilder::with_id("running", format!("Running: {running}")).enabled(false).build(app)?);
         if let Some(u) = &usage_label {

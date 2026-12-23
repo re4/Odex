@@ -1,0 +1,14 @@
+{
+  "build": {
+    "beforeDevCommand": "node scripts/prepare-speech.mjs && npm run dev:ui",
+    "beforeBuildCommand": "node scripts/prepare-speech.mjs && npm run build:ui"
+  },
+  "bundle": {
+    "windows": {
+      "nsis": { "compression": "zlib" }
+    },
+    "resources": {
+      "windows/nemotron/": "speech/"
+    }
+  }
+}

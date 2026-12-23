@@ -25,6 +25,7 @@ mod secrets;
 mod settings;
 mod shell;
 mod shortcuts;
+#[cfg(windows)]
 mod speech;
 mod terminals;
 mod tray;
@@ -80,7 +81,7 @@ pub fn try_desktop() -> Option<Arc<Desktop>> {
     DESKTOP.get().cloned()
 }
 
-const HOTKEY_SETTINGS: [&str; 3] = ["killSwitchHotkey", "appshotHotkey", "quickChatHotkey"];
+const HOTKEY_SETTINGS: [&str; 4] = ["killSwitchHotkey", "appshotHotkey", "quickChatHotkey", "odiveHotkey"];
 
 /// Merge a settings patch, save it, tell every window and apply what the host acts on.
 pub fn apply_settings(d: &Arc<Desktop>, patch: settings::SettingsMap) -> settings::SettingsMap {

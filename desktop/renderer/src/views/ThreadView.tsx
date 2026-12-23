@@ -249,6 +249,7 @@ export function ThreadHeader({ thread: t }: { thread: Thread }) {
         {t.name || t.preview || 'New thread'}
       </span>
       {t.kind === 'side' && <span className="badge">side chat</span>}
+      {t.kind === 'odive' && <span className="badge accent">Odive · {t.permissionMode === 'read-only' ? 'Guide' : 'Act'}</span>}
       {t.kind === 'subagent' && <span className="badge">subagent</span>}
       {t.kind === 'assistant' && (
         <button className="badge accent" style={{ cursor: 'pointer' }} title="Back to the assistant page" onClick={() => A.openAssistant()}>

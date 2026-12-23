@@ -22,6 +22,11 @@ const PERMISSION_HINT: Record<PermissionMode, string> = {
   auto: 'Edits and runs commands in the workspace sandbox; asks for network and outside access',
   'full-access': 'No sandbox or Odex approvals, including browser actions and downloads. Use only for trusted work.',
 }
+const ODIVE_PERMISSION_HINT: Record<PermissionMode, string> = {
+  'read-only': 'Guide can inspect windows and point without clicking or typing.',
+  auto: 'Act follows your computer use approval settings.',
+  'full-access': 'Act can control desktop apps without approval prompts. Coding permissions stay separate.',
+}
 /** What each thinking mode trades (keyed by the mode's label). */
 const THINKING_HINT: Record<string, string> = {
   Off: 'answers directly, fastest',
@@ -299,9 +304,11 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   const thinkingLevel = thinkingLevels.find((l) => effort != null && l.efforts.includes(effort))
   const explicitEffort = thread ? thread.effort : homeEffort
   const perm: PermissionMode = thread?.permissionMode ?? homePerm
+  const permissionHints = thread?.kind === 'odive' ? ODIVE_PERMISSION_HINT : PERMISSION_HINT
   const project = projects.find((p) => p.id === (thread ? thread.projectId : ui.newThreadProjectId))
   const ta = useRef<HTMLTextAreaElement>(null)
   const [dictating, setDictating] = useState(false)
+  const [caption, setCaption] = useState('')
   function insertSpeech(text: string) {
     const field = ta.current
     if (!field) return
@@ -972,7 +979,9 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
   }
   async function setPerm(p: PermissionMode) {
     if (p === 'full-access') {
-      const ok = await A.confirmDialog('Full access', 'The agent will run commands without a sandbox and without asking. It can change or delete anything your account can. Continue?', 'Allow full access', true)
+      const ok = await A.confirmDialog('Full access', thread?.kind === 'odive'
+        ? 'Odive can inspect windows, click and type without asking. Continue?'
+        : 'The agent will run commands without a sandbox and without asking. It can change or delete anything your account can. Continue?', 'Allow full access', true)
       if (!ok) return
     }
     if (thread) await call('thread/update', { threadId: thread.id, permissionMode: p })
@@ -1023,7 +1032,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
       case 'permission':
         return (Object.keys(PERMISSION_LABEL) as PermissionMode[]).map((p) => ({
           label: PERMISSION_LABEL[p],
-          hint: PERMISSION_HINT[p],
+          hint: permissionHints[p],
           checked: p === perm,
           danger: p === 'full-access',
           onSelect: () => void setPerm(p),
@@ -1068,7 +1077,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
         return []
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [picker, models, modelKey, removedModels, hasEndpoints, effort, explicitEffort, perm, projects, ui.newThreadProjectId, ui.newThreadRunMode, model, branches, homeBranch, currentBranch, envs, envId, defaultEnvId])
+  }, [picker, models, modelKey, removedModels, hasEndpoints, effort, explicitEffort, perm, permissionHints, projects, ui.newThreadProjectId, ui.newThreadRunMode, model, branches, homeBranch, currentBranch, envs, envId, defaultEnvId])
 
   const canSend = !!draft.trim() || attachments.length > 0
   const chip = (kind: string, icon: React.ReactNode, label: React.ReactNode, title: string) => (
@@ -1190,6 +1199,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
             }
           }}
         />
+        {dictating && caption && <div role="status" aria-label="Live transcript" className="voice-caption">{caption}</div>}
         <div className={dictating ? 'composer-bar dictating' : 'composer-bar'}>
           <button
             className="icon-btn"
@@ -1223,7 +1233,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
           )}
           <div className="composer-submit">
             {threadId && !dictating && <ContextRing threadId={threadId} />}
-            {window.odex.platform === 'win32' && <Dictation key={threadId ?? 'home'} onActive={setDictating} onText={insertSpeech} />}
+            {window.odex.platform === 'win32' && <Dictation key={threadId ?? 'home'} onActive={setDictating} onText={insertSpeech} onPreview={setCaption} />}
             {running && (!canSend || dictating) ? (
               <button className="send-btn stop" aria-label="Stop" title="Stop (Esc)" onClick={() => threadId && void A.interrupt(threadId)}>
                 <Square size={12} fill="currentColor" />
@@ -1240,7 +1250,7 @@ export function Composer({ threadId, autoFocus = true, placeholder, homeTools }:
         {!threadId && project?.isGit && chip('runMode', homeRunMode === 'worktree' ? <GitBranch size={14} /> : <Monitor size={14} />, homeRunMode === 'worktree' ? 'Worktree' : 'Local', 'Where the thread runs')}
         {envs.length > 0 && envName && chip('environment', <Boxes size={14} />, envName, 'Environment (setup script and variables)')}
         <IdeChip threadId={threadId} cwd={threadId ? undefined : (project?.folders[project.primary] ?? project?.folders[0])} />
-        {chip('permission', <ShieldCheck size={14} />, PERMISSION_LABEL[perm], PERMISSION_HINT[perm])}
+        {chip('permission', <ShieldCheck size={14} />, PERMISSION_LABEL[perm], permissionHints[perm])}
       </div>
       {settingGoal && <GoalEditor threadId={threadId} initialText={attachments.length || draft.startsWith('/') ? '' : draft} onClose={() => setSettingGoal(false)} />}
       {picker && pickerItems.length > 0 && <Menu anchor={picker.anchor} items={pickerItems} above={!homeTools?.contains(picker.anchor)} onClose={() => setPicker(null)} minWidth={240} />}

@@ -12,4 +12,4 @@ require_approval?: boolean | null, kill_switch?: string | null,
 /**
  * Prefer background (non-intrusive) automation; default true.
  */
-prefer_background?: boolean | null, };
+prefer_background?: boolean | null, odive_full_access?: boolean | null, };

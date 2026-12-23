@@ -68,6 +68,9 @@ pub fn tool_specs(
     profile: ToolProfile,
     mode: TurnMode,
 ) -> Vec<ToolSpec> {
+    if t.kind == ThreadKind::Odive {
+        return crate::odive::tools(t, s, mode);
+    }
     let window = handle.map(|h| h.context_window).unwrap_or(32768);
     let small = window <= specs::SMALL_WINDOW;
     let mut tools = if small { specs::compact(cfg!(windows)) } else { specs::builtin(profile, cfg!(windows)) };
@@ -1346,6 +1349,7 @@ async fn view_image(o: &Out<'_>) -> ToolOutcome {
             &t,
             &url,
             "Describe this image in detail for a coding agent. Transcribe visible text.",
+            &o.tctx.cancel,
         )
         .await;
         ToolOutcome {

@@ -198,7 +198,11 @@ const api = {
       if (scope === currentBrowserScope) cb()
     }),
   },
-  transcribe: (pcm: string) => call<string>('speech:transcribe', pcm),
+  speechWarm: () => call<void>('speech:warm'),
+  speechPreview: (pcm: string, live: boolean, language: string, id: string, offset: number) =>
+    call<{ text: string; device?: 'cpu' | 'vulkan'; reset?: boolean }>('speech:preview', pcm, live, language, id, offset),
+  transcribe: (pcm: string, live = false, language?: string, id?: string) =>
+    call<string>('speech:transcribe', pcm, live, language, id),
   testNotification: () => call<void>('notifications:test'),
   dialog: {
     openFolder: (opts?: { multi?: boolean }) => call<string[]>('dialog:openFolder', opts),
@@ -266,6 +270,11 @@ const api = {
     newWindow: (threadId?: string, panel?: 'review') => call<void>('win:new', threadId ?? null, panel),
     /** Open (or focus) the Quick Chat window. */
     quickChat: () => call<void>('win:quickChat'),
+    odive: () => call<void>('win:odive'),
+    odiveHeight: (height: number) => call<void>('win:odiveHeight', height),
+    odiveSettings: (section: 'computer-use' | 'models' = 'computer-use') => call<void>('win:odiveSettings', section),
+    odiveClear: () => call<void>('win:odiveClear'),
+    minimize: () => call<void>('win:minimize'),
     /** Open a window whose engine runs on `host`, over ssh. `command` starts the engine there (default: `odex-engine app-server`). */
     openRemote: (host: string, command?: string) => call<string>('remote:open', host, command ?? null),
     /** Show a thread in the main window. */
@@ -392,7 +401,7 @@ function installDragFallback(): void {
 function installChrome(): void {
   // styles that depend on where the window's caption buttons are key off this
   document.documentElement.dataset.platform = boot.platform
-  installWindowControls()
+  if (boot.label !== 'odive') installWindowControls()
   installDragFallback()
   // No browser context menu: the UI shows its own menus where it has them.
   // (Development builds keep it on Shift+right-click, for Inspect.)

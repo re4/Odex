@@ -564,6 +564,17 @@
 .composer-bar.dictating > :not(.composer-submit) {
   display: none;
 }
+.voice-caption {
+  color: var(--fg-muted);
+  border-left: 2px solid var(--accent);
+  padding-left: 10px;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column-reverse;
+}
 .dictating .composer-submit,
 .voice-controls {
   flex: 1;

@@ -3,11 +3,21 @@ import { Camera, OctagonX, RefreshCw, ShieldCheck } from 'lucide-react'
 import type { ComputerUseStatus, ComputerUseToml, WindowInfo } from '@shared/index'
 import { useApp } from '@/store/app'
 import { call, toast } from '@/lib/rpc'
+import { isRemote } from '@/lib/remote'
 import * as A from '@/lib/actions'
 import { Toggle } from '@/components/ui'
 import { Row, useSetting } from '@/views/settings/GeneralSettings'
 import { ListEditor, useConfig } from '@/views/settings/BrowserSettings'
 import '@/styles/browser.css'
+
+// Nemotron 3.5's transcription-ready and broad-coverage locales. The other
+// eight tokenizer locales require fine-tuning before they can be used.
+const voiceLanguages = [
+  'ar-AR', 'bg-BG', 'zh-CN', 'hr-HR', 'cs-CZ', 'da-DK', 'nl-NL', 'en-GB', 'en-US', 'et-EE',
+  'fi-FI', 'fr-CA', 'fr-FR', 'de-DE', 'hi-IN', 'hu-HU', 'it-IT', 'ja-JP', 'ko-KR', 'nb-NO',
+  'pl-PL', 'pt-BR', 'pt-PT', 'ro-RO', 'ru-RU', 'sk-SK', 'es-ES', 'es-US', 'sv-SE', 'tr-TR', 'uk-UA', 'vi-VN',
+]
+const languageNames = new Intl.DisplayNames(['en'], { type: 'language' })
 
 /**
  * Put something into the composer: go back to the thread (or home) view if
@@ -36,7 +46,7 @@ function HotkeyInput(props: { value: string; onSave: (v: string) => void; label:
       style={{ width: 220 }}
       value={v}
       aria-label={props.label}
-      placeholder="Control+Alt+Escape"
+      placeholder="Off"
       onChange={(e) => setV(e.target.value)}
       onBlur={save}
       onKeyDown={(e) => {
@@ -57,6 +67,9 @@ export function ComputerUseSettings() {
   const activeThread = useApp((s) => (s.computerUseActive.threadId ? s.threads[s.computerUseActive.threadId]?.thread : undefined))
   const [killHotkey, setKillHotkey] = useSetting('killSwitchHotkey')
   const [shotHotkey, setShotHotkey] = useSetting('appshotHotkey')
+  const [odiveHotkey, setOdiveHotkey] = useSetting('odiveHotkey')
+  const [speechLanguage, setSpeechLanguage] = useSetting('speechLanguage')
+  const [speechGpu, setSpeechGpu] = useSetting('speechGpu')
 
   const refreshStatus = useCallback(() => {
     call('computerUse/status', {})
@@ -163,7 +176,12 @@ export function ComputerUseSettings() {
       <Row label="Let the agent control apps on this computer" hint="Adds screenshot, UI tree, UI actions, mouse, keyboard, window and clipboard tools to new turns.">
         <Toggle checked={enabled} disabled={!cfg} onChange={(v) => void setConfig('enabled', v)} label="Enable computer use" />
       </Row>
-      <Row label="Ask before each action" hint="Recommended. When off, the agent acts on allowed apps without asking (the kill switch still works).">
+      {!isRemote && (
+        <Row label="Full access for Odive" hint="Start new Odive tasks in Act. Odive can inspect windows, click and type without approval prompts. Turn this off to start in Guide and use normal approvals in Act. Coding chats keep their own permissions.">
+          <Toggle checked={cu.odive_full_access ?? true} disabled={!cfg} onChange={(v) => void setConfig('odive_full_access', v)} label="Full access for Odive" />
+        </Row>
+      )}
+      <Row label="Ask before each action" hint="Applies to tasks without Full access. When off, the agent acts on allowed apps without asking. The kill switch always works.">
         <Toggle
           checked={requireApproval}
           disabled={!cfg}
@@ -179,13 +197,32 @@ export function ComputerUseSettings() {
       </Row>
       <div style={{ padding: '10px 0', borderBottom: '1px solid var(--border)' }}>
         <div>Allowed apps</div>
-        <div className="xs subtle">Executable names the agent may control, e.g. notepad.exe. Every other app is off limits.</div>
-        <ListEditor label="Allowed apps" items={cu.allowed_apps} onChange={(v) => void setConfig('allowed_apps', v)} placeholder="notepad.exe" empty="No apps allowed yet." normalize={(x) => x.trim()} />
+        <div className="xs subtle">Add executable names such as notepad.exe. With Full access, Odive can control all eligible apps when the list is empty, or only the apps listed here.</div>
+        <ListEditor label="Allowed apps" items={cu.allowed_apps} onChange={(v) => void setConfig('allowed_apps', v)} placeholder="notepad.exe" empty="No apps listed." normalize={(x) => x.trim()} />
       </div>
 
-      <h3 className="section-title" style={{ marginTop: 20 }}>
-        Hotkeys
-      </h3>
+      {!isRemote && window.odex.platform === 'win32' && <>
+        <h3 className="section-title" style={{ marginTop: 20 }}>Voice input</h3>
+        <Row label="Spoken language" hint="Odive and dictation use Nemotron 3.5 offline. Choose a language to help with short phrases. Changes apply next time you start the mic.">
+          <select className="select" aria-label="Spoken language" value={speechLanguage ?? 'auto'}
+            onChange={(e) => setSpeechLanguage(e.target.value)}>
+            <option value="auto">Detect automatically</option>
+            {voiceLanguages.map((code) => (
+              <option key={code} value={code}>{code === 'ar-AR' ? 'Arabic' : languageNames.of(code)}</option>
+            ))}
+          </select>
+        </Row>
+        <Row label="Use GPU for voice" hint="Stream on a compatible Vulkan GPU when available. Short phrases get a separate CPU check.">
+          <Toggle checked={speechGpu ?? true} onChange={setSpeechGpu} label="Use GPU for voice" />
+        </Row>
+      </>}
+      <h3 className="section-title" style={{ marginTop: 20 }}>Hotkeys</h3>
+      {!isRemote && (
+        <Row label="Open Odive" hint="Bring the floating assistant to the front from any app. Clear the shortcut to turn it off.">
+          <HotkeyInput value={odiveHotkey ?? ''} onSave={setOdiveHotkey} label="Odive hotkey" />
+          <button className="btn" onClick={() => void A.openOdive()}>Open Odive</button>
+        </Row>
+      )}
       <Row label="Kill switch" hint="Global hotkey that stops all computer and browser actions at once">
         <HotkeyInput value={killHotkey ?? ''} onSave={(v) => setKillHotkey(v)} label="Kill switch hotkey" />
       </Row>

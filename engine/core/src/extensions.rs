@@ -32,6 +32,10 @@ pub struct Extensions {
 }
 
 impl Extensions {
+    pub(crate) fn forget_screenshot(&self, thread_id: &str) {
+        self.last_shot.lock().unwrap().remove(thread_id);
+    }
+
     pub fn new(token_store: std::path::PathBuf) -> (Self, tokio::sync::mpsc::UnboundedReceiver<McpEvent>) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         (
@@ -108,7 +112,7 @@ fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
     ToolSpec { name: name.into(), description: description.into(), parameters }
 }
 
-fn computer_specs() -> Vec<ToolSpec> {
+pub(crate) fn computer_specs() -> Vec<ToolSpec> {
     let window = json!({"type": "string", "description": "Window handle from window(op=list), or an app name like \"notepad.exe\"."});
     vec![
         spec(
@@ -362,6 +366,9 @@ pub fn activate_mcp_for_input(
     text: &str,
     inputs: &[UserInput],
 ) -> Vec<(String, String)> {
+    if t.kind == ThreadKind::Odive {
+        return vec![];
+    }
     let view = mcp_view(engine, Some(rt));
     if view.dormant.is_empty() {
         return vec![];
@@ -517,7 +524,10 @@ pub async fn run_extra_tool(
     if name.starts_with("browser_") {
         return Some(browser_call(engine, rt, tctx, call, args, summary).await);
     }
-    if matches!(name, "screenshot" | "ui_tree" | "ui_action" | "mouse" | "keyboard" | "window" | "clipboard" | "wait") {
+    if matches!(
+        name,
+        "screenshot" | "ui_tree" | "ui_action" | "mouse" | "keyboard" | "window" | "clipboard" | "wait" | "point"
+    ) {
         return Some(computer_call(engine, rt, tctx, call, args, summary).await);
     }
     None
@@ -961,6 +971,7 @@ async fn browser_call(
                 &t,
                 img,
                 "Describe this web page screenshot for a coding agent: layout, visible text, errors.",
+                &tctx.cancel,
             )
             .await;
             text.push_str(&format!("\nScreenshot (described by the vision model):\n{desc}"));
@@ -1038,6 +1049,45 @@ async fn computer_call(
     }
     let action = call.name.clone();
     let allowed = cu.allowed_apps.clone();
+    let thread = rt.thread();
+    let odive = thread.kind == ThreadKind::Odive;
+    let odive_full = odive && thread.permission_mode == PermissionMode::FullAccess;
+    let all_apps = odive_full && allowed.is_empty();
+    if odive {
+        if let Err(e) = crate::odive::validate(&action, args, &thread, tctx.mode) {
+            return outcome(call, summary, format!("Error: {e}"), false);
+        }
+        if action == "wait" {
+            let ms = args["ms"].as_u64().unwrap_or(500).min(30_000);
+            return tokio::select! {
+                _ = tctx.cancel.cancelled() => outcome(call, summary, "Wait interrupted.".into(), false),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => outcome(call, summary, "Waited.".into(), true),
+            };
+        }
+        if action == "point" {
+            let Some(shot) = engine.ext.last_shot.lock().unwrap().get(&rt.id).cloned() else {
+                return outcome(call, summary, "Take a window screenshot first.".into(), false);
+            };
+            let arguments = match crate::odive::point(&shot, args, tctx.model.model.coordinate_space) {
+                Ok(marker) => marker,
+                Err(e) => return outcome(call, summary, format!("Error: {e}"), false),
+            };
+            let text = format!("Highlighted {} in the window preview.", arguments["label"]);
+            let item = ThreadItem::ComputerUse {
+                id: format!("item_{}", call.id),
+                action,
+                arguments,
+                status: ItemStatus::Completed,
+                app: shot.window.map(|w| w.app),
+                output: Some(text.clone()),
+                before_image: None,
+                after_image: thumb(&shot.png),
+            };
+            engine.emitter().item_started(&rt.id, &tctx.turn_id, &item);
+            complete_item(engine, rt, &tctx.turn_id, item);
+            return outcome(call, summary, text, true);
+        }
+    }
     // resolve the target window
     let win = match args.get("window").and_then(|w| w.as_str()) {
         Some(w) => match tokio::task::spawn_blocking({
@@ -1047,6 +1097,22 @@ async fn computer_call(
         })
         .await
         {
+            Ok(Ok(w)) if odive && (w.handle != args["window"] || w.pid == std::process::id()) => {
+                return outcome(
+                    call,
+                    summary,
+                    "That window is unavailable to Odive. List windows again.".into(),
+                    false,
+                );
+            }
+            Ok(Ok(w)) if odive_full && !all_apps && !w.allowed => {
+                return outcome(
+                    call,
+                    summary,
+                    format!("Error: {} is outside the configured Allowed apps list.", w.app),
+                    false,
+                );
+            }
             Ok(Ok(w)) => Some(w),
             Ok(Err(e)) => return outcome(call, summary, format!("Error: {e}"), false),
             Err(e) => return outcome(call, summary, format!("Error: {e}"), false),
@@ -1062,19 +1128,30 @@ async fn computer_call(
         .unwrap_or_else(|| "desktop".into());
     let item_id = format!("item_{}", call.id);
     // per-app access + per-action approval
+    let capture = move |h, size| {
+        if odive {
+            odex_computer_use::window_screenshot(h, size)
+        } else {
+            odex_computer_use::screenshot(odex_computer_use::CaptureTarget::Window(h), size)
+        }
+    };
     let app_allowed = win.as_ref().map(|w| w.allowed).unwrap_or(
         action == "wait" || (action == "window" && args["op"].as_str() == Some("list")) || action == "clipboard",
     );
-    let session_ok = rt.session_allow.lock().unwrap().apps.contains(&app.to_lowercase());
-    let needs = (!app_allowed || (cu.require_approval && is_input))
+    // Agreeing to inspection in Guide must never silently grant input in Act.
+    let session_key =
+        if odive && !is_input { format!("odive-view:{}", app.to_lowercase()) } else { app.to_lowercase() };
+    let session_ok = rt.session_allow.lock().unwrap().apps.contains(&session_key);
+    // Skip constructing the approval (including its screenshot) in Odive Full
+    // access. This does not grant the app to any other mode or session.
+    let needs = !odive_full
         && !session_ok
-        && rt.thread().permission_mode != PermissionMode::FullAccess
-        || (!app_allowed && !session_ok);
+        && (!app_allowed || (cu.require_approval && is_input && thread.permission_mode != PermissionMode::FullAccess));
     if needs && action != "wait" {
         let shot = win
             .as_ref()
             .and_then(|w| w.handle.parse::<isize>().ok())
-            .and_then(|h| odex_computer_use::screenshot(odex_computer_use::CaptureTarget::Window(h), 800).ok())
+            .and_then(|h| capture(h, 800).ok())
             .map(|s| s.data_url());
         let kind = ApprovalKind::ComputerUse {
             app: app.clone(),
@@ -1085,7 +1162,7 @@ async fn computer_call(
         match approval::request(engine, rt, &tctx.turn_id, Some(item_id.clone()), kind, &tctx.cancel).await {
             ApprovalDecision::Approve | ApprovalDecision::Custom { .. } => {}
             ApprovalDecision::ApproveForSession => {
-                rt.session_allow.lock().unwrap().apps.insert(app.to_lowercase());
+                rt.session_allow.lock().unwrap().apps.insert(session_key);
             }
             ApprovalDecision::Deny { feedback } => {
                 return outcome(
@@ -1105,13 +1182,11 @@ async fn computer_call(
             }
         }
     }
+    if tctx.cancel.is_cancelled() || (odive && !engine.user_settings().computer_use.enabled) {
+        return outcome(call, summary, "The user stopped the turn.".into(), false);
+    }
     let hwnd = win.as_ref().and_then(|w| w.handle.parse::<isize>().ok());
-    let before = if is_input {
-        hwnd.and_then(|h| odex_computer_use::screenshot(odex_computer_use::CaptureTarget::Window(h), 960).ok())
-            .and_then(|s| thumb(&s.png))
-    } else {
-        None
-    };
+    let before = if is_input { hwnd.and_then(|h| capture(h, 960).ok()).and_then(|s| thumb(&s.png)) } else { None };
     let takeover = matches!(action.as_str(), "mouse" | "keyboard");
     if is_input {
         engine.emitter().raw(
@@ -1134,14 +1209,26 @@ async fn computer_call(
     let mut located: Option<(f64, f64)> = None;
     if action == "mouse" && a.get("x").is_none() {
         if let (Some(target), Some(shot)) = (a.get("target").and_then(|t| t.as_str()), last.as_ref()) {
-            located = locate(engine, &t_for_vision, shot, target).await;
+            located = locate(engine, &t_for_vision, shot, target, &tctx.cancel).await;
         }
     }
+    let cancel = tctx.cancel.clone();
     let res: Result<(String, Option<odex_computer_use::Screenshot>), String> =
         tokio::task::spawn_blocking(move || -> Result<(String, Option<odex_computer_use::Screenshot>), String> {
             use odex_computer_use as cu;
+            if cancel.is_cancelled() || cu::kill_switch::is_engaged() {
+                return Err("Computer action stopped.".into());
+            }
             cu::init_dpi_awareness();
             let e = |x: cu::Error| x.to_string();
+            if odive {
+                if let (Some(h), Some(target)) = (hwnd, &win) {
+                    let now = cu::window_info(h, &allowed).map_err(e)?;
+                    if now.pid != target.pid || now.app != target.app {
+                        return Err("The target app changed. List windows again.".into());
+                    }
+                }
+            }
             match action.as_str() {
                 "screenshot" => {
                     let target = match (a["target"].as_str(), hwnd) {
@@ -1150,7 +1237,11 @@ async fn computer_call(
                         (_, Some(h)) => cu::CaptureTarget::Window(h),
                         (_, None) => cu::CaptureTarget::Screen,
                     };
-                    let shot = cu::screenshot(target, max_px).map_err(e)?;
+                    let shot = match target {
+                        cu::CaptureTarget::Window(h) => capture(h, max_px),
+                        _ => cu::screenshot(target, max_px),
+                    }
+                    .map_err(e)?;
                     Ok((
                         format!(
                             "Screenshot {}x{}{}",
@@ -1193,11 +1284,28 @@ async fn computer_call(
                         _ => return Err("give x/y (from the latest screenshot) or a target description".into()),
                     };
                     let (px, py) = cu::map_point(shot, x, y, space);
-                    if let Some(target_win) = cu::window_at(px, py, &allowed).map_err(e)? {
-                        if !target_win.allowed && !allowed.is_empty() {
-                            return Err(format!("the point is over `{}`, which is not an allowed app", target_win.app));
+                    let check_point = |x, y| -> Result<(), String> {
+                        let under = cu::window_at(x, y, &allowed).map_err(e)?;
+                        if odive {
+                            let target = win.as_ref().ok_or("A window is required.")?;
+                            let matches = |w: &WindowInfo| {
+                                w.handle == target.handle && w.pid == target.pid && w.bounds == target.bounds
+                            };
+                            if !shot.window.as_ref().is_some_and(matches) || !under.as_ref().is_some_and(matches) {
+                                return Err("The target window moved or is covered. Take a new screenshot.".into());
+                            }
                         }
-                    }
+                        if let Some(target_win) = under {
+                            if !target_win.allowed && !allowed.is_empty() {
+                                return Err(format!(
+                                    "the point is over `{}`, which is not an allowed app",
+                                    target_win.app
+                                ));
+                            }
+                        }
+                        Ok(())
+                    };
+                    check_point(px, py)?;
                     let act = match a["action"].as_str().unwrap_or("click") {
                         "move" => cu::MouseAction::Move,
                         "double_click" => cu::MouseAction::Click { button: cu::MouseButton::Left, double: true },
@@ -1209,6 +1317,9 @@ async fn computer_call(
                                 a["to_y"].as_f64().unwrap_or(y),
                                 space,
                             );
+                            if odive {
+                                check_point(tx, ty)?;
+                            }
                             cu::MouseAction::Drag { to_x: tx, to_y: ty }
                         }
                         "scroll" => cu::MouseAction::Scroll {
@@ -1226,11 +1337,22 @@ async fn computer_call(
                         cu::window_op(h, cu::WindowOp::Focus).map_err(e)?;
                         cu::expect_foreground(h).map_err(e)?;
                     }
+                    let check = || {
+                        if cancel.is_cancelled() {
+                            return Err(cu::Error::Other("Typing stopped.".into()));
+                        }
+                        if odive {
+                            if let Some(h) = hwnd {
+                                cu::expect_foreground(h)?;
+                            }
+                        }
+                        Ok(())
+                    };
                     if let Some(t) = a["text"].as_str() {
-                        cu::keyboard_type(t).map_err(e)?;
+                        cu::keyboard_type_checked(t, check).map_err(e)?;
                     }
                     if let Some(k) = a["keys"].as_str() {
-                        cu::keyboard_keys(k).map_err(e)?;
+                        cu::keyboard_keys_checked(k, check).map_err(e)?;
                     }
                     Ok(("Keyboard input sent.".into(), None))
                 }
@@ -1241,13 +1363,14 @@ async fn computer_call(
                             let ws = cu::list_windows(&allowed).map_err(e)?;
                             let lines: Vec<String> = ws
                                 .iter()
+                                .filter(|w| !odive || w.pid != std::process::id())
                                 .map(|w| {
                                     format!(
                                         "{} | {} | \"{}\"{}",
                                         w.handle,
                                         w.app,
                                         w.title,
-                                        if w.allowed { "" } else { " (not allowed)" }
+                                        if all_apps || w.allowed { "" } else { " (not allowed)" }
                                     )
                                 })
                                 .collect();
@@ -1308,10 +1431,9 @@ async fn computer_call(
             },
         );
     }
-    let after = if is_input {
+    let after = if is_input && !tctx.cancel.is_cancelled() {
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        hwnd.and_then(|h| odex_computer_use::screenshot(odex_computer_use::CaptureTarget::Window(h), 960).ok())
-            .and_then(|s| thumb(&s.png))
+        hwnd.filter(|_| !tctx.cancel.is_cancelled()).and_then(|h| capture(h, 960).ok()).and_then(|s| thumb(&s.png))
     } else {
         None
     };
@@ -1340,9 +1462,13 @@ async fn computer_call(
                 &t,
                 &url,
                 "Describe this screenshot for an agent that cannot see it: list visible UI elements with their approximate positions, all visible text, dialogs and errors.",
+                &tctx.cancel,
             )
             .await;
-            text.push_str(&format!("\nDescribed by the vision model:\n{desc}\n(Prefer ui_tree + ui_action to act; or mouse with `target` to have the vision model locate an element.)"));
+            text.push_str(&format!("\n{coord_hint}\nDescribed by the vision model:\n{desc}"));
+            if !odive {
+                text.push_str("\n(Prefer ui_tree + ui_action to act; or mouse with `target` to have the vision model locate an element.)");
+            }
         }
     }
     let item = ThreadItem::ComputerUse {
@@ -1361,7 +1487,13 @@ async fn computer_call(
 }
 
 /// Ask the vision model where `target` is in the screenshot.
-async fn locate(engine: &Engine, t: &Thread, shot: &odex_computer_use::Screenshot, target: &str) -> Option<(f64, f64)> {
+async fn locate(
+    engine: &Engine,
+    t: &Thread,
+    shot: &odex_computer_use::Screenshot,
+    target: &str,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Option<(f64, f64)> {
     let h = engine.role_model(ModelRole::Vision, Some(t)).filter(|h| h.model.capabilities.vision)?;
     let space = match h.model.coordinate_space {
         CoordinateSpace::Pixels => format!("pixel coordinates of this {}x{} image", shot.width, shot.height),
@@ -1369,7 +1501,7 @@ async fn locate(engine: &Engine, t: &Thread, shot: &odex_computer_use::Screensho
         CoordinateSpace::Normalized1 => "coordinates normalized to 0-1".into(),
     };
     let prompt = format!("Find: {target}. Reply with JSON {{\"x\": number, \"y\": number}} giving the center of that element in {space}. If it is not visible, reply {{\"x\": null, \"y\": null}}.");
-    let text = crate::turn::describe_image(engine, t, &shot.data_url(), &prompt).await;
+    let text = crate::turn::describe_image(engine, t, &shot.data_url(), &prompt, cancel).await;
     let (v, _) = odex_llm::repair::parse_lenient(&text).ok()?;
     let (mut x, mut y) = (v.get("x")?.as_f64()?, v.get("y")?.as_f64()?);
     // convert the vision model's space into the main model's space (pixels assumed)

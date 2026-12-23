@@ -47,14 +47,20 @@ pub fn screenshot(target: CaptureTarget, max_edge_px: u32) -> Result<Screenshot>
             let (w, h) = (r.width.round() as i32, r.height.round() as i32);
             (grab_screen(x, y, w, h)?, (x, y), None, None)
         }
-        CaptureTarget::Window(hwnd) => capture_window(hwnd)?,
+        CaptureTarget::Window(hwnd) => capture_window(hwnd, true)?,
     };
     encode(raw, ox, oy, max_edge_px, window, note)
 }
 
 type WindowCapture = (Raw, (i32, i32), Option<WindowInfo>, Option<String>);
 
-fn capture_window(hwnd: isize) -> Result<WindowCapture> {
+pub fn window_screenshot(hwnd: isize, max_edge_px: u32) -> Result<Screenshot> {
+    init_dpi_awareness();
+    let (raw, (ox, oy), window, note) = capture_window(hwnd, false)?;
+    encode(raw, ox, oy, max_edge_px, window, note)
+}
+
+fn capture_window(hwnd: isize, allow_screen_fallback: bool) -> Result<WindowCapture> {
     let h = require_window(hwnd)?;
     if unsafe { IsIconic(h) }.as_bool() {
         return Err(Error::Other("the window is minimized; restore it (window restore) before capturing it".into()));
@@ -83,6 +89,11 @@ fn capture_window(hwnd: isize) -> Result<WindowCapture> {
             };
             return Ok((raw, (ox, oy), Some(info), None));
         }
+    }
+    if !allow_screen_fallback {
+        return Err(Error::Other(
+            "Windows could not capture this window alone. Try a different window or use the accessibility tree.".into(),
+        ));
     }
     let raw = grab_screen(fr.left, fr.top, fr.right - fr.left, fr.bottom - fr.top)?;
     Ok((

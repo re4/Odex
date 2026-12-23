@@ -1,4 +1,5 @@
 import { memo, useEffect, useState } from 'react'
+import { OdivePoint } from './OdivePoint'
 import {
   AlertTriangle,
   Bot,
@@ -601,6 +602,7 @@ export const ItemView = memo(function ItemView({ item, turn, threadId }: { item:
         </div>
       )
     case 'computerUse':
+      if (item.action === 'point') return <div className="item"><OdivePoint item={item} /></div>
       return (
         <div className="item">
           <Collapsible icon={<Monitor size={13} />} title={`${item.action}${item.app ? ` · ${item.app}` : ''}`} right={<Status status={item.status} />} defaultOpen={!!(item.beforeImage || item.afterImage)}>
