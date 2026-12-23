@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 760 560" fill="none">
+  <defs>
+    <linearGradient id="light">
+      <stop stop-color="#83cbff" stop-opacity="0"/>
+      <stop offset=".22" stop-color="#6edcff"/>
+      <stop offset=".48" stop-color="#7289ff"/>
+      <stop offset=".73" stop-color="#b094ff"/>
+      <stop offset="1" stop-color="#d681ff" stop-opacity="0"/>
+    </linearGradient>
+    <path id="wave" d="M0 250C130 240 169 46 268 110S385 316 491 193 661 141 760 265" stroke="url(#light)"/>
+    <g id="echo">
+      <use xlink:href="#wave"/>
+      <use xlink:href="#wave" transform="translate(0 19) scale(1 .91)" opacity=".8"/>
+      <use xlink:href="#wave" transform="translate(0 38) scale(1 .82)" opacity=".7"/>
+      <use xlink:href="#wave" transform="translate(0 57) scale(1 .73)" opacity=".6"/>
+      <use xlink:href="#wave" transform="translate(0 76) scale(1 .64)" opacity=".5"/>
+      <use xlink:href="#wave" transform="translate(0 95) scale(1 .55)" opacity=".4"/>
+    </g>
+    <filter id="blur" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="9"/></filter>
+    <g id="ribbon">
+      <use xlink:href="#wave" stroke-width="14" filter="url(#blur)" opacity=".5"/>
+      <use xlink:href="#echo" stroke-width="1.5"/>
+      <use xlink:href="#echo" transform="translate(0 -13) skewX(4)" opacity=".32"/>
+      <use xlink:href="#echo" transform="translate(0 37) skewX(-9)" opacity=".42"/>
+    </g>
+    <path id="spark" fill="#d6e7ff" d="M0-6Q.5-.5 5 0 .5.5 0 6-.5.5-5 0-.5-.5 0-6"/>
+  </defs>
+  <use xlink:href="#ribbon"/>
+  <use xlink:href="#ribbon" transform="translate(760 560) scale(-1)" opacity=".9"/>
+  <use xlink:href="#spark" x="188" y="72"/>
+  <use xlink:href="#spark" x="536" y="417"/>
+  <use xlink:href="#spark" x="418" y="111"/>
+  <use xlink:href="#spark" x="297" y="465"/>
+  <g fill="#aabfff">
+    <circle cx="232" cy="146" r="2"/><circle cx="118" cy="143" r="1.4"/>
+    <circle cx="310" cy="82" r="1.2"/><circle cx="468" cy="154" r="1.8"/>
+    <circle cx="571" cy="81" r="1.8"/><circle cx="614" cy="154" r="1.4"/>
+    <circle cx="160" cy="403" r="2"/><circle cx="232" cy="448" r="1.2"/>
+    <circle cx="379" cy="418" r="1.6"/><circle cx="467" cy="499" r="1.3"/>
+    <circle cx="639" cy="356" r="1.6"/><circle cx="574" cy="466" r="1.8"/>
+  </g>
+</svg>

@@ -207,7 +207,9 @@ h1 span, h2 span {
   letter-spacing: .01em;
 }
 .meta a { font: inherit; }
-.meta i { width: 3px; height: 3px; background: currentColor; opacity: .7; border-radius: 50%; }
+.meta .meet { color: #d4d8ff; font-weight: 580; }
+.meet .icon:first-child { color: #99caff; width: 17px; height: 17px; opacity: 1; }
+.meta i, .odive-note i { width: 3px; height: 3px; background: currentColor; opacity: .7; border-radius: 50%; }
 .showcase { grid-area: 2 / 1; width: min(1100px, 87%); }
 .window {
   --rim: 8px;
@@ -282,7 +284,90 @@ figcaption { margin: 32px auto 0; }
 /* Product walkthroughs */
 .section { width: min(1064px, 87%); border-top: 1px solid var(--line); padding: 112px 0; }
 .split { display: grid; grid-template-columns: .93fr 1.07fr; gap: clamp(40px, 7vw, 100px); align-items: center; }
-#goals { margin-top: 84px; }
+#odive { margin-top: 84px; }
+#odive .prose, .odive-tour { min-width: 0; }
+kbd {
+  display: inline-block;
+  padding: 3px 6px;
+  border: 1px solid #c1caff38;
+  border-radius: 5px;
+  box-shadow: 0 2px #a5adfd2a;
+  background: #151728;
+  color: #dde1ff;
+  font: 13px/1.2 var(--mono);
+  vertical-align: 1px;
+}
+.odive-steps { display: grid; margin-top: 26px; gap: 3px; }
+.odive-steps button {
+  display: grid;
+  grid-template-columns: 24px 1fr;
+  align-items: center;
+  gap: 3px 13px;
+  padding: 12px 15px;
+  text-align: left;
+  color: #d8dcf4;
+  font-weight: 560;
+  border-radius: 12px;
+  transition: background .2s, color .2s;
+}
+.odive-steps .icon { width: 20px; height: 20px; color: #969bb9; justify-self: center; }
+.odive-steps small { grid-column: 2; font-size: 14px; line-height: 1.45; color: var(--muted); font-weight: 420; }
+.odive-steps button:hover { background: #b4bbff0a; color: white; }
+.odive-steps [aria-pressed="true"] {
+  color: white;
+  background: linear-gradient(105deg, #21274e, #14162b80);
+  box-shadow: inset 0 0 0 1px #acbdf923;
+}
+.odive-steps [aria-pressed="true"] .icon { color: #9ccfff; }
+.odive-steps [aria-pressed="true"] small { color: #c8cfe9; }
+.odive-tour { width: min(100%, 510px); justify-self: center; }
+.odive-stage {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  aspect-ratio: 510 / 504;
+}
+.odive-stage::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  inset: -5% max(-21%, -6.4vw);
+  background: url("images/odive-waves.svg") center / contain no-repeat,
+    radial-gradient(ellipse closest-side at 38% 46%, #355ce58c, transparent),
+    radial-gradient(ellipse closest-side at 62% 54%, #7148eb80, transparent);
+}
+.odive-stage > * {
+  width: 100%;
+  height: auto;
+  border-radius: clamp(10px, 1.35vw, 16px);
+  box-shadow: 0 0 0 1px #b4c7ff69, 0 0 0 6px #abb7ff0f, 0 20px 48px -9px #030416c9;
+  background: #12141d;
+}
+.odive-tour figcaption, .odive-note, .odive-note a { display: flex; align-items: center; }
+.odive-tour figcaption { margin-top: 20px; gap: 14px; }
+.odive-play { min-width: 103px; min-height: 44px; justify-content: start; }
+.odive-play .icon { width: 14px; }
+.odive-tour time { font: 13px var(--mono); color: var(--muted); }
+.odive-tour progress {
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  background: #282d4d;
+  border: none;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.odive-tour progress::-webkit-progress-bar { background: transparent; }
+.odive-tour progress::-webkit-progress-value { background: linear-gradient(90deg, #73ccff, #a098ff); }
+.odive-tour progress::-moz-progress-bar { background: linear-gradient(90deg, #73ccff, #a098ff); }
+.odive-note { justify-content: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.odive-note a { color: var(--light); gap: 4px; }
+.odive-note a:hover { color: white; }
+.odive-note .icon { width: 13px; }
+
 .goal-preview {
   position: relative;
   isolation: isolate;
@@ -534,7 +619,7 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
 .missing .button { margin: auto; }
 
 @media (max-width: 1020px) {
-  .header nav { gap: 21px; }
+  .header nav { gap: 17px; }
   .shell { width: 91%; }
   .header { width: 93%; }
   .section { width: 90%; padding-block: 82px; }
@@ -568,6 +653,13 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
   .horizon { width: 138%; height: 750px; bottom: 562px; }
   .section { max-width: 560px; }
   .split, #swarm, .faq { grid-template-columns: minmax(0, 1fr); gap: 42px; }
+  #odive { gap: 12px; }
+  .odive-steps { grid-template-columns: repeat(4, 1fr); position: relative; padding-bottom: 57px; }
+  .odive-steps button { display: flex; flex-direction: column; padding: 9px 0; text-align: center; font-size: 14px; }
+  .odive-steps small { grid-column: auto; position: absolute; top: calc(100% - 44px); inset-inline: 0; pointer-events: none; text-wrap: balance; }
+  .odive-steps [aria-pressed="false"] small { display: none; }
+  .odive-stage::before { inset-inline: max(-12%, -4.9vw); }
+  .odive-tour figcaption { margin-top: 12px; }
   #swarm .prose { order: 0; }
   .chapters button { flex-direction: column; gap: 4px; font-size: 12px; }
   #walkthrough { width: 95vw; }
@@ -611,7 +703,13 @@ dialog::backdrop { background: #01020bd9; backdrop-filter: blur(9px); }
   .switcher { padding: 4px; border-radius: 14px; }
   .switcher button { font-size: 13px; padding: 0 14px; height: 36px; gap: 6px; }
   #caption { width: 92%; min-height: 4.65em; font-size: 15px; }
-  #goals { margin-top: 58px; }
+  #odive { margin-top: 58px; padding-top: 44px; }
+  #odive .eyebrow { margin-bottom: 14px; }
+  #odive-title span { display: block; width: fit-content; }
+  .odive-steps { margin-top: 20px; padding-bottom: 48px; }
+  .odive-steps small { top: calc(100% - 37px); }
+  .odive-steps button { font-size: clamp(12px, 3.5vw, 14px); }
+  .odive-note { font-size: 12px; gap: 7px; }
   .goal-preview { gap: 15px; }
   .goal-preview .switcher button { padding-inline: 10px; }
   .showcase .switcher button { padding-inline: 10px; }

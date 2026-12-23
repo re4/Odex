@@ -26,7 +26,7 @@ test('every local destination, image, font and SVG reference exists', () => {
     assert(!html.includes('{{'))
     const ids = [...html.matchAll(/ id="([^"]+)"/g)].map(match => match[1])
     assert.equal(ids.length, new Set(ids).size)
-    for (const [, link] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+    for (const [, link] of html.matchAll(/(?:src|href|poster)="([^"]+)"/g)) {
       if (link.startsWith('#')) assert(ids.includes(link.slice(1)), link)
       else if (link.startsWith('https:')) assert(['github.com', 'getodex.app', 'rogueintelligence.lol'].includes(new URL(link).hostname))
       else if (link !== '/') assert(files.includes(link.split('#')[0].replace(/^\//, '')), link)
@@ -52,6 +52,27 @@ test('the gallery and both goal views ship the current desktop captures', () => 
     assert.equal(png.readUInt32BE(16), 2560, file)
     assert.equal(png.readUInt32BE(20), 1600, file)
   }
+})
+
+test('the Odive tour has a matching capture for each stop and never needs a microphone', () => {
+  const section = index.match(/<section [^>]*id="odive"[\s\S]*?<\/section>/)[0]
+  assert(index.includes('href="#odive"'))
+  const buttons = [...section.matchAll(/aria-controls="odive-(\w+)" aria-pressed="(\w+)"/g)]
+  assert.deepEqual(buttons.map(m => m[1]), ['voice', 'act', 'guide', 'models'])
+  for (const [, step, pressed] of buttons) {
+    const tag = section.match(new RegExp('<(?:img|video) id="odive-' + step + '"[^>]+>'))[0]
+    assert.equal(pressed, step === 'voice' ? 'true' : 'false')
+    assert.equal(tag.includes(' hidden'), step !== 'voice')
+    assert(tag.includes('images/odive-' + step + '.png'))
+    assert.match(tag, /(?:alt|aria-label)="[^"]+"/)
+  }
+  assert.match(section, /<video [^>]*muted playsinline preload="none"/)
+  assert(!section.includes('autoplay'))
+  const video = readFileSync('dist/media/odive-voice.mp4')
+  assert.equal(video.toString('ascii', 4, 8), 'ftyp')
+  assert(video.indexOf('moov') > 0 && video.indexOf('moov') < video.indexOf('mdat'))
+  assert.match(read('_headers'), /Permissions-Policy: .*microphone=\(\)/)
+  assert(!read('site.js').includes('getUserMedia'))
 })
 
 test('the walkthrough is on demand, captioned and seekable', () => {

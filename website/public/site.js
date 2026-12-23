@@ -74,6 +74,70 @@ for (const button of document.querySelectorAll('[data-view]')) {
   })
 }
 
+// The first stop is a short caption recording. The others are stills from the same session.
+function odiveTour() {
+  const buttons = [...document.querySelectorAll('.odive-steps button')]
+  const panels = buttons.map(button => document.getElementById(button.getAttribute('aria-controls')))
+  const voice = panels[0]
+  const play = select('.odive-play')
+  const progress = select('.odive-tour progress')
+  const secondsPerStep = progress.max / panels.length
+  let current = 0, frame, started
+
+  function show(index) {
+    if (index === current) return
+    voice.pause()
+    panels[current].hidden = true
+    current = index
+    choose(buttons[index])
+    panels[index].hidden = false
+    reveal(panels[index])
+  }
+
+  function pause() {
+    cancelAnimationFrame(frame)
+    frame = undefined
+    voice.pause()
+    play.querySelector('use').setAttribute('href', '#play')
+    play.querySelector('span').textContent = progress.value === progress.max ? 'Replay tour' : 'Play tour'
+  }
+
+  function tick(now) {
+    progress.value = (now - started) / 1000
+    show(Math.min(panels.length - 1, Math.floor(progress.value / secondsPerStep)))
+    if (progress.value === progress.max) pause()
+    else frame = requestAnimationFrame(tick)
+  }
+
+  play.addEventListener('click', () => {
+    if (frame !== undefined) return pause()
+    if (progress.value === progress.max) {
+      progress.value = 0
+      show(0)
+    }
+    if (current === 0 && (!progress.value || !voice.ended)) {
+      if (!progress.value) voice.currentTime = 0
+      // Keep the poster and continue the tour if the browser cannot play the clip.
+      voice.play().catch(() => {})
+    }
+    play.querySelector('use').setAttribute('href', '#pause')
+    play.querySelector('span').textContent = 'Pause tour'
+    started = performance.now() - progress.value * 1000
+    frame = requestAnimationFrame(tick)
+  })
+
+  buttons.forEach((button, index) => button.addEventListener('click', () => {
+    progress.value = index * secondsPerStep
+    pause()
+    show(index)
+    if (index === 0) voice.load()
+  }))
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pause()
+  })
+}
+odiveTour()
+
 const goalScreen = select('#goal-screen')
 const goalSetup = goalScreen.alt
 for (const button of document.querySelectorAll('[data-goal]')) {

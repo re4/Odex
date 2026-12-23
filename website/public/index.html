@@ -4,13 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Odex — A desktop coding agent for RogueIntelligence and vLLM</title>
-  <meta name="description" content="Set a goal, put Swarm to work and resume from saved checkpoints in Odex. Use RogueIntelligence or your own vLLM server. Free and open source.">
+  <meta name="description" content="Build with coding agents in Odex and control your Windows apps by voice with Odive. Use RogueIntelligence or your own vLLM server. Free and open source.">
   <meta name="theme-color" content="#060711">
   <link rel="canonical" href="https://getodex.app/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://getodex.app/">
   <meta property="og:title" content="Odex — Your code. Your models.">
-  <meta property="og:description" content="Watch Odex 3.0.0 use a persistent goal and three agents to fix a game, then review the patch.">
+  <meta property="og:description" content="Meet Odive in Odex {{version}}. See live captions, bring a window back by voice and get on-screen guidance in your apps.">
   <meta property="og:image" content="https://getodex.app/images/review.png">
   <meta property="og:image:alt" content="Odex showing a completed persistent goal, passing tests and the Starfall code changes.">
   <meta name="twitter:card" content="summary_large_image">
@@ -29,6 +29,11 @@
     <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
     <symbol id="get" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
     <symbol id="play" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M5 4.6c0-1.5 1.5-2.3 2.8-1.6l13 7.4a1.86 1.86 0 0 1 0 3.2l-13 7.4C6.5 21.7 5 21 5 19.4Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></symbol>
+    <symbol id="voice" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4"/></symbol>
+    <symbol id="pointer" viewBox="0 0 24 24"><path d="m4 3 6.5 17 2.2-7.3L20 10 4 3Zm9 10 7 7"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m2 8 10-5 10 5-10 5L2 8Zm0 4.5 10 5 10-5M2 17l10 5 10-5"/></symbol>
     <symbol id="goal" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
     <symbol id="infinity" viewBox="0 0 24 24"><path d="M12 12C8.5 6.6 6.9 6 5 7a5.5 5.5 0 0 0 0 10c1.9 1 3.5.4 7-5s5.1-6 7-5a5.5 5.5 0 0 1 0 10c-1.9 1-3.5.4-7-5Z"/></symbol>
     <symbol id="history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 2 5.6M3 5v7h6m3-5v5l3 2"/></symbol>
@@ -48,6 +53,7 @@
     <a class="brand" href="#top" aria-label="Odex home"><img src="odex.svg" alt="" width="32" height="32">Odex</a>
     <nav id="links" aria-label="Main">
       <a href="#overview">Overview</a>
+      <a href="#odive">Odive</a>
       <a href="#goals">Goals</a>
       <a href="#swarm">Swarm</a>
       <a href="#setup">Setup</a>
@@ -73,12 +79,12 @@
           <img src="images/orbit.webp" width="1720" height="432" alt="" fetchpriority="high">
         </div>
         <h1 id="title">Your code. <span>Your models.</span></h1>
-        <p>Set a goal, work with a team of agents and review the diff.<br class="wide"> Sign in with RogueIntelligence or connect your own server.</p>
+        <p>Set a coding goal, work with agents or control your apps by voice.<br class="wide"> Sign in with RogueIntelligence or connect your own server.</p>
         <div class="ctas">
           <a class="button primary" href="{{installer}}"><svg class="icon"><use href="#windows"/></svg>Download for Windows</a>
           <a class="button secondary" href="media/odex-3.mp4" data-movie="0" aria-haspopup="dialog"><svg class="icon"><use href="#play"/></svg>Watch demo <time datetime="PT36S">0:36</time></a>
         </div>
-        <div class="meta"><a href="{{repo}}/releases/tag/v{{version}}">v{{version}}</a><i></i>Windows x64<i></i><a href="{{repo}}/blob/main/LICENSE">Apache 2.0</a></div>
+        <div class="meta"><a href="{{repo}}/releases/tag/v{{version}}">v{{version}}</a><i></i>Windows x64<i></i><a class="meet" href="#odive"><svg class="icon"><use href="#voice"/></svg>Meet Odive <svg class="icon"><use href="#right"/></svg></a></div>
       </div>
 
       <figure class="showcase shell" id="showcase">
@@ -98,9 +104,49 @@
       </figure>
     </section>
 
+    <section class="section split shell" id="odive" aria-labelledby="odive-title">
+      <div class="prose">
+        <div class="eyebrow"><svg class="icon"><use href="#voice"/></svg> Odive <span>New in 3.0.2</span></div>
+        <h2 id="odive-title">Talk to your <span>desktop.</span></h2>
+        <p>Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> to open Odive over your Windows apps.</p>
+        <div class="odive-steps" role="group" aria-label="Explore Odive">
+          <button type="button" aria-controls="odive-voice" aria-pressed="true">
+            <svg class="icon"><use href="#voice"/></svg>Live voice
+            <small>See captions as you speak. Pause to send.</small>
+          </button>
+          <button type="button" aria-controls="odive-act" aria-pressed="false">
+            <svg class="icon"><use href="#pointer"/></svg>Act
+            <small>Bring a window back, click a button or type.</small>
+          </button>
+          <button type="button" aria-controls="odive-guide" aria-pressed="false">
+            <svg class="icon"><use href="#eye"/></svg>Guide
+            <small>See where to click while you stay in control.</small>
+          </button>
+          <button type="button" aria-controls="odive-models" aria-pressed="false">
+            <svg class="icon"><use href="#layers"/></svg>Models
+            <small>Choose a separate model for desktop tasks.</small>
+          </button>
+        </div>
+      </div>
+      <figure class="odive-tour" aria-label="Odive on Windows">
+        <div class="odive-stage" aria-live="polite">
+          <video id="odive-voice" src="media/odive-voice.mp4" poster="images/odive-voice.png" muted playsinline preload="none" width="510" height="144" aria-label="Live voice transcribes “Bring my project window back” as the waveform moves."></video>
+          <img id="odive-act" src="images/odive-act.png" width="510" height="250" alt="Act restores the Odex window and replies “Your project window is back.”" hidden>
+          <img id="odive-guide" src="images/odive-guide.png" width="510" height="504" alt="Asked where to schedule a task, Guide circles Automations in the Odex sidebar." hidden>
+          <img id="odive-models" src="images/odive-models.png" width="510" height="363" alt="The Odive model picker offers the Odex default and two models from a demo endpoint." hidden>
+        </div>
+        <figcaption>
+          <button type="button" class="odive-play text-link"><svg class="icon"><use href="#play"/></svg><span>Play tour</span></button>
+          <progress value="0" max="16" aria-label="Odive tour progress"></progress>
+          <time datetime="PT16S">0:16</time>
+        </figcaption>
+        <div class="odive-note">Scripted replies <i></i><a href="{{repo}}#odive">Get started with Odive <svg class="icon"><use href="#external"/></svg></a></div>
+      </figure>
+    </section>
+
     <section class="section split shell" id="goals" aria-labelledby="goals-title">
       <div class="prose">
-        <div class="eyebrow"><svg class="icon"><use href="#infinity"/></svg> Persistent goals <span>New in 3.0</span></div>
+        <div class="eyebrow"><svg class="icon"><use href="#infinity"/></svg> Persistent goals</div>
         <h2 id="goals-title">Pick up where <span>you left off.</span></h2>
         <p>Choose <strong>Goal</strong> beside Plan and describe the result you want. Set a time or token budget, then turn on <strong>Persistent mode</strong> to keep the five most recent checkpoints in this chat.</p>
         <p>Pause when you need a break. The timer stops, too. When you reopen Odex, choose <strong>Resume</strong> to check the project and continue from the last checkpoint.</p>
@@ -207,6 +253,16 @@
           <p>Odex sends prompts and relevant project context to the model endpoints you configure. You can run a model locally. When you use a remote model, that server receives the context too. Check the endpoints for each <a href="{{repo}}/blob/main/docs/config.md#roles">model role</a> and any tools you connect.</p>
         </details>
         <details>
+          <summary>How much control does Odive have?</summary>
+          <p>First enable computer use in Odex. This setting applies across the app. New Odive tasks start in <strong>Act</strong> with <strong>Full access</strong>, so Odive can focus windows, click and type without approval prompts. Coding chats keep their own permissions.</p>
+          <p>Choose <strong>Guide</strong> for view-only help. To start in Guide and restore prompts in Act, turn off <strong>Settings → Computer use → Full access for Odive</strong>. Press <strong>Ctrl+Alt+Esc</strong> to stop computer use across Odex.</p>
+        </details>
+        <details>
+          <summary>Which models handle my voice and my apps?</summary>
+          <p>On Windows, Nemotron 3.5 detects your language and transcribes speech locally, using a compatible GPU when available. Live voice sends the text to your chosen model after a short pause. That model can also receive window contents and screenshots. Use the microphone button for a draft you can review before sending.</p>
+          <p>To switch Odive’s model, mute Live voice and press <strong>Ctrl+Shift+M</strong> between requests. Odive remembers your choice without changing the model in coding chats. <a href="{{repo}}/blob/main/docs/config.md#odive">See Odive settings</a>.</p>
+        </details>
+        <details>
           <summary>Can I use macOS or Linux?</summary>
           <p>The prebuilt installer is for Windows x64. For Linux or macOS, follow the <a href="{{repo}}/blob/main/docs/development.md">source build instructions</a>. You can also run the Rust engine on its own from the terminal.</p>
         </details>
@@ -219,8 +275,9 @@
           <p>Open a project and choose Swarm beside Plan, or start a message with <code>/swarm</code>. For longer projects, open Goal, turn on Persistent mode and choose 2–8 workers. They inspect each step while the lead makes the edits. <a href="{{repo}}/blob/main/docs/swarm.md">Read the guide</a>.</p>
         </details>
         <details>
-          <summary>What am I seeing in the demo?</summary>
-          <p>The video and screenshots show Odex 3.0.0 on Windows with Starfall, a sample game project. The model replies are scripted. Odex writes the code, runs the tests and displays the Git diff. The video skips waiting time and has no audio.</p>
+          <summary>How were the demos made?</summary>
+          <p>The <a href="#odive">Odive tour</a> combines a silent recording of live captions with screenshots from Odex 3.0.2 on Windows. Odive transcribed a synthetic voice, restored a test window and highlighted Automations. The tour uses scripted model replies and never accesses your microphone.</p>
+          <p>The Starfall walkthrough shows Odex 3.0.0 on Windows with a sample game project. The model replies are scripted. Odex writes the code, runs the tests and displays the Git diff. The video skips waiting time and has no audio.</p>
         </details>
       </div>
     </section>
