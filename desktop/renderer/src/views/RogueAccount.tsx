@@ -40,7 +40,7 @@ export function RogueAccount({ onChoose, onBusy, onLinked, disabled }: Props) {
   if (isRemote) return null
 
   const perform = async (kind: NonNullable<typeof action>) => {
-    if (kind === 'disconnect' && !await confirmDialog('Disconnect RogueIntelligence?', 'Revoke this device’s key and remove its models and role assignments. Your other endpoints and keys will stay in place.', 'Disconnect', true)) return
+    if (kind === 'disconnect' && !await confirmDialog('Disconnect Rogue?', 'Revoke this device’s key and remove its models and role assignments. Your other endpoints and keys will stay in place.', 'Disconnect', true)) return
     setAction(kind)
     onBusy?.(true)
     setError('')
@@ -75,11 +75,11 @@ export function RogueAccount({ onChoose, onBusy, onLinked, disabled }: Props) {
   const waiting = action === 'connect'
   const status = provider?.health === 'healthy'
   return (
-    <section className="rogue-account" aria-label="RogueIntelligence account">
+    <section className="rogue-account" aria-label="Rogue account">
       <div className="rogue-logo" aria-hidden="true" />
       <div className="rogue-description">
         <div className="row">
-          <strong>RogueIntelligence</strong>
+          <strong>Rogue</strong>
           {profile && status && <CheckCircle2 size={14} color="var(--success)" aria-label="Connected" />}
         </div>
         <div className="small muted" role="status">
@@ -93,7 +93,7 @@ export function RogueAccount({ onChoose, onBusy, onLinked, disabled }: Props) {
           <button className="btn" onClick={() => void window.odex.rogue.cancel()}><Loader2 size={14} className="spin" /> Cancel</button>
         ) : !profile ? (
           <button className="btn btn-primary" disabled={disabled || profile === undefined} onClick={() => void perform('connect')}>
-            Connect RogueIntelligence <ArrowUpRight size={14} />
+            Connect Rogue <ArrowUpRight size={14} />
           </button>
         ) : onChoose ? (
           <button className="btn btn-primary" disabled={disabled || !!action} onClick={() => void perform('refresh')}>{status ? 'Use this account' : 'Refresh models'}</button>

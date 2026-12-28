@@ -63,7 +63,7 @@ export function Onboarding() {
 
   const saveEndpoint = async () => {
     if (providerId === ROGUE_ID) {
-      setError('Use a different name. The RogueIntelligence account uses this one.')
+      setError('Use a different name. The Rogue account uses this one.')
       return
     }
     setBusy(true)
@@ -216,7 +216,7 @@ export function Onboarding() {
       {step === 'doctor' && (
         <div className="col" style={{ gap: 10 }}>
           <p style={{ margin: 0 }}>{mainModel.startsWith(ROGUE_ID + ':')
-            ? 'Your RogueIntelligence account is connected. Doctor uses paid model requests, so automatic checks are off. You can run them from Settings → Models.'
+            ? 'Your Rogue account is connected. Doctor uses paid model requests, so automatic checks are off. You can run them from Settings → Models.'
             : 'Doctor checks that your server handles streaming, tool calls and reasoning the way Odex expects.'}</p>
           {doctorRunning && (
             <div className="row">

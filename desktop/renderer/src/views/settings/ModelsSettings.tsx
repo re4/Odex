@@ -540,7 +540,7 @@ function ProviderEditor({ initial, onClose }: { initial?: ProviderInfo; onClose:
         <div className="field">
           <label htmlFor="pe-id">Id</label>
           <input id="pe-id" className="input" value={id} disabled={!!initial} onChange={(e) => setId(e.target.value.replace(/[^\w-]/g, ''))} placeholder="local" />
-          {!isRemote && id === ROGUE_ID && <span className="hint">This ID is reserved for RogueIntelligence sign-in. Choose another name.</span>}
+          {!isRemote && id === ROGUE_ID && <span className="hint">This ID is reserved for Rogue sign-in. Choose another name.</span>}
         </div>
         <div className="field">
           <label htmlFor="pe-name">Display name</label>

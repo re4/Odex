@@ -42,6 +42,30 @@ fn keys(reg: &ModelRegistry) -> Vec<String> {
     reg.list().into_iter().map(|m| m.key).collect()
 }
 
+#[test]
+fn previously_linked_rogue_accounts_move_to_the_new_origin_only() {
+    use odex_config::ROGUE_PROVIDER_ID as ID;
+    let legacy = "https://rogueintelligence.lol/v1";
+    let cfg = settings(&[(ID, legacy), ("manual", legacy)], |cfg| {
+        cfg.model_providers.get_mut(ID).unwrap().name = Some("RogueIntelligence".into());
+        cfg.model_providers.get_mut("manual").unwrap().name = Some("My server".into());
+    });
+    assert_eq!(cfg.providers[ID].name, "Rogue");
+    assert_eq!(cfg.providers[ID].base_url, "https://rogue.st/v1");
+    assert_eq!(cfg.providers["manual"].base_url, legacy);
+    assert_eq!(cfg.providers["manual"].name, "My server");
+
+    let reg = ModelRegistry::new(cfg, Presets::builtin(), None);
+    assert!(reg.set_secret(&secret_key_for_provider(ID), Some("linked-device".into())));
+    assert!(reg.client(ID).unwrap().has_api_key());
+    assert!(!reg.client("manual").unwrap().has_api_key());
+
+    let edited = "https://rogueintelligence.lol/v1/custom";
+    reg.update_settings(settings(&[(ID, edited)], |_| {}));
+    assert_eq!(reg.providers()[0].base_url, edited);
+    assert!(!reg.client(ID).unwrap().has_api_key());
+}
+
 #[tokio::test]
 async fn linked_account_does_not_replace_an_existing_vllm_or_send_its_key_elsewhere() {
     use odex_config::{ROGUE_API, ROGUE_PROVIDER_ID};

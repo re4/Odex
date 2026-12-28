@@ -43,9 +43,18 @@ impl ResolvedProvider {
         while base_url.ends_with('/') {
             base_url.pop();
         }
+        let mut name = p.name.clone().unwrap_or_else(|| id.to_string());
+        // Resolve previously linked accounts before the registry checks the key's destination.
+        // Keep custom providers and edited URLs exactly as configured.
+        if id == crate::ROGUE_PROVIDER_ID && base_url == "https://rogueintelligence.lol/v1" {
+            base_url = crate::ROGUE_API.to_owned();
+            if name == "RogueIntelligence" {
+                name = "Rogue".to_owned();
+            }
+        }
         Self {
             id: id.to_string(),
-            name: p.name.clone().unwrap_or_else(|| id.to_string()),
+            name,
             base_url,
             api_key,
             headers: p.headers.clone(),

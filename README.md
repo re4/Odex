@@ -19,7 +19,9 @@
   <a href="docs/development.md">Build from source</a>
 </p>
 
-Odex is a desktop coding agent. Connect a [RogueIntelligence account](https://rogueintelligence.lol/odex/connect), [vLLM](docs/vllm-setup.md) or another server that supports the OpenAI Chat Completions API. Open a repository, describe a bug and review the Git diff beside the conversation.
+Odex is a desktop coding agent. Connect a [Rogue account](https://rogue.st/odex/connect), [vLLM](docs/vllm-setup.md) or another server that supports the OpenAI Chat Completions API. Open a repository, describe a bug and review the Git diff beside the conversation.
+
+[Odex 3.0.3](https://github.com/re4/Odex/releases/tag/v3.0.3) moves linked Rogue accounts to [rogue.st](https://rogue.st) automatically. Your device key and model choices carry over. If you added Rogue manually, set its API base URL to `https://rogue.st/v1`.
 
 ## Odive
 
@@ -145,17 +147,17 @@ Workers start read-only. You can give each one a different model, message it whi
 Windows 11 is the primary desktop platform. You can use hosted models and self-hosted endpoints side by side.
 
 1. **[Download Odex](https://github.com/re4/Odex/releases/latest)** or [build it locally](docs/development.md#desktop).
-2. **Choose a model.** Select **Connect RogueIntelligence** and approve Odex in your browser. For your own server, enter its API base URL, such as `http://localhost:8000/v1`, and select **Test connection**. Choose your coding model from the list.
+2. **Choose a model.** Select **Connect Rogue** and approve Odex in your browser. For your own server, enter its API base URL, such as `http://localhost:8000/v1`, and select **Test connection**. Choose your coding model from the list.
 3. **Open a project.** Choose a permission mode and a folder. To explore first, try `/plan Trace the checkout flow and tell me which tests cover shipping.`
 
 <details>
-<summary><strong>Connect an existing RogueIntelligence account</strong></summary>
+<summary><strong>Connect an existing Rogue account</strong></summary>
 
-In **Settings → Models & Endpoints**, choose **Connect RogueIntelligence**. Check the account in your browser and choose **Allow and connect**. Odex saves a dedicated key on this computer and adds the available models alongside your existing endpoints. Choose which model to use in the composer.
+In **Settings → Models & Endpoints**, choose **Connect Rogue**. Check the account in your browser and choose **Allow and connect**. Odex saves a dedicated key on this computer and adds the available models alongside your existing endpoints. Choose which model to use in the composer.
 
-![RogueIntelligence approval screen with a demo account](docs/images/rogue-connect.png)
+![Rogue approval screen with a demo account](docs/images/rogue-connect.png)
 
-Rogue model requests use your wallet. To remove access, select **Disconnect** in Odex or revoke the device in [API keys](https://rogueintelligence.lol/keys).
+Rogue model requests use your wallet. To remove access, select **Disconnect** in Odex or revoke the device in [API keys](https://rogue.st/keys).
 
 </details>
 

@@ -28,7 +28,7 @@ test('every local destination, image, font and SVG reference exists', () => {
     assert.equal(ids.length, new Set(ids).size)
     for (const [, link] of html.matchAll(/(?:src|href|poster)="([^"]+)"/g)) {
       if (link.startsWith('#')) assert(ids.includes(link.slice(1)), link)
-      else if (link.startsWith('https:')) assert(['github.com', 'getodex.app', 'rogueintelligence.lol'].includes(new URL(link).hostname))
+      else if (link.startsWith('https:')) assert(['github.com', 'getodex.app', 'rogue.st'].includes(new URL(link).hostname))
       else if (link !== '/') assert(files.includes(link.split('#')[0].replace(/^\//, '')), link)
     }
   }
@@ -94,7 +94,8 @@ test('the walkthrough is on demand, captioned and seekable', () => {
 })
 
 test('setup offers browser sign-in and a separate local vLLM guide', () => {
-  assert(index.includes('href="https://rogueintelligence.lol/odex/connect"'))
+  assert(index.includes('href="https://rogue.st/odex/connect"'))
+  assert(index.includes('href="https://rogue.st/models"'))
   assert(index.includes('docs/vllm-setup.md'))
   assert(index.includes('http://localhost:8000/v1'))
 })

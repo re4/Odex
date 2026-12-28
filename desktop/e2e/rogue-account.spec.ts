@@ -6,11 +6,11 @@ import { engineReady, host, launch, startMock } from './harness'
 const openAccount = async (page: Page) => {
   await engineReady(page)
   await host(page, 'deeplink', 'odex://settings/models')
-  await expect(page.getByRole('region', { name: 'RogueIntelligence account' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Rogue account' })).toBeVisible()
 }
 
 async function startLogin(page: Page) {
-  await page.getByRole('button', { name: 'Connect RogueIntelligence' }).click()
+  await page.getByRole('button', { name: 'Connect Rogue' }).click()
   await expect(page.getByText('Approve in your browser to finish connecting.')).toBeVisible()
   let link = ''
   await expect.poll(async () => {
@@ -19,6 +19,7 @@ async function startLogin(page: Page) {
     return link
   }).not.toBe('')
   const url = new URL(link)
+  expect(url.pathname).toBe('/odex/connect')
   const query = url.searchParams
   expect(query.get('client_id')).toBe('odex-desktop')
   expect(query.get('code_challenge_method')).toBe('S256')
@@ -37,12 +38,12 @@ test('canceling Rogue sign-in leaves vLLM untouched', async () => {
     const config = path.join(app.home, 'config.toml')
     const original = fs.readFileSync(config, 'utf8')
     const url = await startLogin(app.page)
-    if (!process.env.ODEX_ROGUE_DEMO) expect(url.origin).toBe('https://rogueintelligence.lol')
+    if (!process.env.ODEX_ROGUE_DEMO) expect(url.origin).toBe('https://rogue.st')
     const redirect = url.searchParams.get('redirect_uri')!
     const forged = await fetch(redirect + '?code=invalid&state=unrelated')
     expect(forged.status).toBe(400)
     await app.page.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await expect(app.page.getByRole('button', { name: 'Connect RogueIntelligence' })).toBeEnabled()
+    await expect(app.page.getByRole('button', { name: 'Connect Rogue' })).toBeEnabled()
     expect(fs.readFileSync(config, 'utf8')).toBe(original)
     await expect(app.page.getByText('Mock vLLM', { exact: true }).first()).toBeVisible()
   } finally {
@@ -55,7 +56,7 @@ test('canceling Rogue sign-in leaves vLLM untouched', async () => {
 // constant points to a local RI_DEMO server. Production has no URL override.
 test.use({ channel: 'msedge' })
 const demoTest = process.env.ODEX_ROGUE_DEMO ? test : test.skip
-demoTest('approve in Rogue, restart with a sealed key, then revoke only this device', async ({ page: browser }, info) => {
+demoTest('approve in Rogue, upgrade a saved connection, then revoke only this device', async ({ page: browser }, info) => {
   const mock = await startMock([])
   let app = await launch({ mockUrl: mock.url, theme: 'dark' })
   try {
@@ -87,13 +88,19 @@ demoTest('approve in Rogue, restart with a sealed key, then revoke only this dev
     }
     expect(await keys()).toHaveLength(1)
     await app.close({ keep: true })
+    // Simulate upgrading a linked account, keeping its original encrypted device key.
+    const saved = fs.readFileSync(config, 'utf8')
+    expect(saved).toContain(url.origin + '/v1')
+    fs.writeFileSync(config, saved.replace(url.origin + '/v1', 'https://rogueintelligence.lol/v1'))
     app = await launch({ reuse: app })
     await openAccount(app.page)
     await expect(app.page.getByText(/alex@example.com · Odex Desktop/)).toBeVisible()
     await expect(app.page.locator('.rogue-account [aria-label="Connected"]')).toBeVisible()
+    await app.page.getByRole('button', { name: 'Manage keys' }).click()
+    await expect.poll(() => host<string[]>(app.page, 'recorded', 'external')).toContain('https://rogue.st/keys')
     await app.page.getByRole('button', { name: 'Disconnect', exact: true }).click()
     await app.page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click()
-    await expect(app.page.getByRole('button', { name: 'Connect RogueIntelligence' })).toBeEnabled()
+    await expect(app.page.getByRole('button', { name: 'Connect Rogue' })).toBeEnabled()
     expect(await keys()).toHaveLength(0)
     const after = fs.readFileSync(config, 'utf8')
     expect(after).toContain('mock:mock-coder')
@@ -127,7 +134,7 @@ demoTest('first run returns from browser login and offers Rogue models', async (
     expect((await browser.request.delete(url.origin + '/api/keys/' + key!.id)).status()).toBe(204)
     await app.page.getByRole('button', { name: 'Disconnect', exact: true }).click()
     await app.page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click()
-    await expect(app.page.getByRole('button', { name: 'Connect RogueIntelligence' })).toBeEnabled()
+    await expect(app.page.getByRole('button', { name: 'Connect Rogue' })).toBeEnabled()
   } finally {
     await app.close()
   }

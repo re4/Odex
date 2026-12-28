@@ -63,17 +63,17 @@ async fn exchange(http: &Client, host: &str, redirect: &str, code: &str, verifie
         ])
         .send()
         .await
-        .map_err(|_| CallError::new("Could not reach RogueIntelligence. Check your connection and try again."))?;
+        .map_err(|_| CallError::new("Could not reach Rogue. Check your connection and try again."))?;
     if !response.status().is_success() {
         let message = match response.status() {
             StatusCode::TOO_MANY_REQUESTS => "Too many sign-in attempts. Try again in a few minutes.",
-            StatusCode::UNAUTHORIZED => "Your RogueIntelligence session changed. Sign in again.",
-            StatusCode::NOT_FOUND => "This RogueIntelligence gateway needs the Odex connection update.",
-            _ => "RogueIntelligence could not issue a key. Check your API key limit and start sign-in again.",
+            StatusCode::UNAUTHORIZED => "Your Rogue session changed. Sign in again.",
+            StatusCode::NOT_FOUND => "This Rogue gateway needs the Odex connection update.",
+            _ => "Rogue could not issue a key. Check your API key limit and start sign-in again.",
         };
         return Err(CallError::new(message));
     }
-    let invalid = || CallError::new("RogueIntelligence returned an invalid sign-in response.");
+    let invalid = || CallError::new("Rogue returned an invalid sign-in response.");
     let grant: Grant = response.json().await.map_err(|_| invalid())?;
     if !grant
         .access_token
@@ -90,7 +90,7 @@ async fn revoke(http: &Client, host: &str, key: &str) -> Result<(), CallError> {
     match response.map(|r| r.status()) {
         // A key revoked on the website is already unusable.
         Ok(StatusCode::NO_CONTENT | StatusCode::UNAUTHORIZED) => Ok(()),
-        _ => Err(CallError::new("Could not revoke your Odex key. Your connection is still saved. Try again or revoke it in RogueIntelligence → API keys.")),
+        _ => Err(CallError::new("Could not revoke your Odex key. Your connection is still saved. Try again or revoke it in Rogue → API keys.")),
     }
 }
 
@@ -118,7 +118,7 @@ async fn save(d: &Desktop, grant: &Grant) -> CallResult {
             "provider/upsert",
             json!({
                 "id":ID, "apiKey":grant.access_token,
-                "provider":{"name":"RogueIntelligence","base_url":ROGUE_API,"wire_api":"chat","enabled":true}
+                "provider":{"name":"Rogue","base_url":ROGUE_API,"wire_api":"chat","enabled":true}
             }),
         )
         .await;
@@ -160,7 +160,7 @@ async fn connect(d: &Desktop, label: &str, http: &Client) -> CallResult {
     let result = save(d, &grant).await;
     if result.is_err() && revoke(http, origin(), &grant.access_token).await.is_err() {
         return Err(CallError::new(format!(
-            "Odex could not save the connection. Revoke {} in RogueIntelligence → API keys.",
+            "Odex could not save the connection. Revoke {} in Rogue → API keys.",
             grant.key_name
         )));
     }
@@ -192,7 +192,7 @@ pub async fn command(d: &Desktop, label: &str, cmd: &str) -> CallResult {
         "rogue:connect" => connect(d, label, &http).await,
         "rogue:disconnect" => {
             if !secrets::has(PROFILE) {
-                return Err(CallError::new("No RogueIntelligence account is connected."));
+                return Err(CallError::new("No Rogue account is connected."));
             }
             if let Some(key) = secrets::get(&secret_id()) {
                 revoke(&http, origin(), &key).await?;

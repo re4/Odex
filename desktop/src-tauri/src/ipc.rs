@@ -379,7 +379,7 @@ async fn route(d: &Arc<Desktop>, label: &str, cmd: &str, a: &Args) -> CallResult
     match cmd {
         "rogue:connect" | "rogue:cancel" | "rogue:account" | "rogue:disconnect" => {
             if d.remotes.get(label).is_some() {
-                return Err(CallError::new("Connect your RogueIntelligence account from a local Odex window."));
+                return Err(CallError::new("Connect your Rogue account from a local Odex window."));
             }
             crate::rogue::command(d, label, cmd).await
         }

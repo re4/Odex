@@ -23,7 +23,7 @@ pub const DEFAULT_PROVIDER_ID: &str = "local";
 /// The managed account key is scoped to this provider and origin. Manual
 /// OpenAI-compatible endpoints keep their own names and credentials.
 pub const ROGUE_PROVIDER_ID: &str = "rogue-account";
-pub const ROGUE_API: &str = "https://rogueintelligence.lol/v1";
+pub const ROGUE_API: &str = "https://rogue.st/v1";
 
 /// Load and parse a config file; a missing file is an empty config.
 pub fn load_file(path: &Path) -> anyhow::Result<(ConfigToml, Vec<String>)> {

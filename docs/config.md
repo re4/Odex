@@ -135,9 +135,11 @@ You are a careful pair programmer working in the user's project through tools.
 
 ## `[model_providers.<id>]`
 
-For hosted models, open **Settings → Models & Endpoints → Connect RogueIntelligence** in a local desktop window. Sign in on `rogueintelligence.lol` and approve the request on the same computer. Odex adds `rogue-account`, discovers the available models and encrypts a dedicated API key in its local secret store. Keep that provider ID for the managed account. You can add vLLM servers independently with **Add endpoint**.
+For hosted models, open **Settings → Models & Endpoints → Connect Rogue** in a local desktop window. Sign in on `rogue.st` and approve the request on the same computer. Odex adds `rogue-account`, discovers the available models and encrypts a dedicated API key in its local secret store. Keep that provider ID for the managed account. You can add vLLM servers independently with **Add endpoint**.
 
-Choosing a Rogue model sends its prompt and relevant project context to RogueIntelligence and uses your account balance. **Disconnect** revokes this device’s key and removes its endpoint. To revoke a lost device, use [RogueIntelligence API keys](https://rogueintelligence.lol/keys) and match the **Odex Desktop** name shown in settings. Signing out of the browser alone leaves desktop access active.
+Odex automatically uses `https://rogue.st/v1` for accounts linked through earlier versions. Model selections and the dedicated device key stay in place. If you added Rogue as a manual endpoint, edit its API base URL yourself.
+
+Choosing a Rogue model sends its prompt and relevant project context to Rogue and uses your account balance. **Disconnect** revokes this device’s key and removes its endpoint. To revoke a lost device, use [Rogue API keys](https://rogue.st/keys) and match the **Odex Desktop** name shown in settings. Signing out of the browser alone leaves desktop access active.
 
 Odex fits screenshots and other image attachments to Rogue’s limit of 2 MiB per image and 2,048 pixels per side. It preserves the original and tries a lossless PNG before using JPEG for large screenshots. This also applies to images in saved chats, so you can use **Retry** after an image size error. If an attachment is empty or unreadable, paste a fresh copy. Direct vLLM connections keep the original image unless the endpoint reports the same limits.
 
